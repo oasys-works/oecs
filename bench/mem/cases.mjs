@@ -1,0 +1,438 @@
+import { arenaSpan } from "./arena.mjs";
+
+export let sink;
+
+const N = 1000;
+
+/** Each case does `ops` operations for each `run()`. `bytes` is the heap budget for
+ * one operation, and `copied` is the budget of bytes that a builtin copies. */
+export function hot(lib) {
+	const { ECS, SCHEDULE, eventKey } = lib;
+	const cases = [];
+	const add = (name, setup, budget = {}) =>
+		cases.push({ name, setup, bytes: 0, copied: 0, ...budget });
+
+	const base = () => {
+		const ecs = new ECS({ memory: { entities: 8 * N, columnCapacity: 8 * N } });
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" });
+		const Tag = ecs.registerTag();
+		const body = ecs.template(Pos({ x: 1, y: 1 }), Vel({ vx: 1, vy: 1 }));
+		const ids = ecs.spawnMany(body, N);
+		ecs.addComponent(ids[0], Tag).removeComponent(ids[0], Tag);
+		return { ecs, Pos, Vel, Tag, body, ids };
+	};
+	const each = (ids, op) => ({
+		ops: ids.length,
+		run: () => {
+			for (let i = 0; i < ids.length; i++) op(ids[i], i);
+		}
+	});
+	const loop = (ops, op) => ({
+		ops,
+		run: () => {
+			for (let i = 0; i < ops; i++) op(i);
+		}
+	});
+
+	add("query/forEachColumns", () => {
+		const { ecs, Pos, Vel } = base();
+		const q = ecs.query(Pos, Vel);
+		const cb = (cols, count) => {
+			const { x } = cols.mut(Pos);
+			const { vx } = cols.read(Vel);
+			for (let i = 0; i < count; i++) x[i] += vx[i];
+		};
+		return loop(N, () => q.forEachColumns(cb));
+	});
+	add("query/forEachArchetype", () => {
+		const { ecs, Pos } = base();
+		const q = ecs.query(Pos);
+		const cb = (arch) => {
+			sink = arch.getColumnRead(Pos, "x");
+		};
+		return loop(N, () => q.forEachArchetype(cb));
+	});
+	add("query/forEachEntity", () => {
+		const { ecs, Pos } = base();
+		const q = ecs.query(Pos);
+		const cb = (e) => {
+			sink = e;
+		};
+		return loop(100, () => q.forEachEntity(cb));
+	});
+	add("query/forEachIds", () => {
+		const { ecs, Pos } = base();
+		const q = ecs.query(Pos);
+		const cb = (ids, count) => {
+			sink = ids[count - 1];
+		};
+		return loop(N, () => q.forEachIds(cb));
+	});
+	add("query/changed", () => {
+		const { ecs, Pos } = base();
+		const q = ecs.query(Pos).changed(Pos);
+		const cb = (_, count) => {
+			sink = count;
+		};
+		return loop(N, () => q.forEachColumns(cb));
+	});
+	add("query/resolve_cached", () => {
+		const { ecs, Pos, Vel } = base();
+		return loop(N, () => {
+			sink = ecs.query(Pos, Vel);
+		});
+	});
+	add("query/compose_not", () => {
+		const { ecs, Pos, Tag } = base();
+		const q = ecs.query(Pos);
+		return loop(N, () => {
+			sink = q.not(Tag);
+		});
+	});
+
+	add("access/getField", () => {
+		const { ecs, Pos, ids } = base();
+		let s = 0;
+		return each(ids, (e) => {
+			s = (s + ecs.getField(e, Pos, "x")) | 0;
+		});
+	});
+	add("access/setField", () => {
+		const { ecs, Pos, ids } = base();
+		return each(ids, (e, i) => ecs.setField(e, Pos, "x", i));
+	});
+	add("access/cursor", () => {
+		const { ecs, Pos, ids } = base();
+		const pos = ecs.cursor(Pos);
+		return each(ids, (e, i) => {
+			pos.at(e);
+			pos.x = i;
+		});
+	});
+	add(
+		"access/refRead",
+		() => {
+			const { ecs, Pos, ids } = base();
+			return each(ids, (e) => {
+				sink = ecs.refRead(Pos, e);
+			});
+		},
+		{ bytes: 56, accepted: "one accessor for each call, use a cursor in a loop" }
+	);
+	add("access/hasComponent", () => {
+		const { ecs, Pos, ids } = base();
+		return each(ids, (e) => {
+			sink = ecs.hasComponent(e, Pos);
+		});
+	});
+
+	add("struct/spawn_despawn", () => {
+		const { ecs, body } = base();
+		return loop(N, () => ecs.despawn(ecs.spawn(body)));
+	});
+	add("struct/add_remove_tag", () => {
+		const { ecs, Tag, ids } = base();
+		return each(ids, (e) => ecs.addComponent(e, Tag).removeComponent(e, Tag));
+	});
+	add("struct/add_remove_valued", () => {
+		const { ecs, Pos, ids } = base();
+		const Hp = ecs.registerComponent({ hp: "f64" });
+		const values = { hp: 1 };
+		return each(ids, (e) => ecs.addComponent(e, Hp, values).removeComponent(e, Hp));
+	});
+	add("struct/spawnMany", () => {
+		const { ecs, body } = base();
+		return {
+			ops: N,
+			run: () => {
+				const made = ecs.spawnMany(body, N);
+				for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+			}
+		};
+	});
+
+	add("frame/update_10systems", () => {
+		const { ecs, Pos, Vel } = base();
+		const q = ecs.query(Pos, Vel);
+		for (let k = 0; k < 10; k++) {
+			const cb = (cols, count) => {
+				const { x } = cols.mut(Pos);
+				const { vx } = cols.read(Vel);
+				for (let i = 0; i < count; i++) x[i] += vx[i];
+			};
+			const fn = () => q.forEachColumns(cb);
+			ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ reads: [Vel], writes: [Pos], fn }));
+		}
+		ecs.startup();
+		return loop(50, () => ecs.update(0.016));
+	});
+	add("frame/deferred_spawn_despawn", () => {
+		const { ecs, Pos } = base();
+		const item = Pos({ x: 1, y: 1 });
+		const pending = new Array(100).fill(0);
+		let spawn = true;
+		const fn = (ctx) => {
+			for (let i = 0; i < 100; i++) {
+				if (spawn) pending[i] = ctx.commands.spawn(item);
+				else ctx.commands.despawn(pending[i]);
+			}
+			spawn = !spawn;
+		};
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ writes: [Pos], fn }));
+		ecs.startup();
+		const run = () => {
+			for (let i = 0; i < 10; i++) {
+				ecs.update(0.016);
+				ecs.update(0.016);
+			}
+		};
+		return { ops: 1000, run };
+	});
+
+	const plugged = () => {
+		const plugins = [lib.snapshots(), lib.events(), lib.relations(), lib.observers()];
+		const ecs = ECS.create({
+			deterministic: true,
+			memory: { entities: 8 * N, columnCapacity: 8 * N },
+			plugins
+		});
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
+		return { ecs, Pos, ids };
+	};
+	add("sparse/cursor", () => {
+		const { ecs, ids } = base();
+		const Spark = ecs.registerSparseComponent({ v: "f64" });
+		for (const e of ids) ecs.addSparse(e, Spark, { v: 1 });
+		const spark = ecs.sparseCursor(Spark);
+		return each(ids, (e, i) => {
+			spark.at(e);
+			spark.v = i;
+		});
+	});
+	add("sparse/add_remove", () => {
+		const { ecs, ids } = base();
+		const Mark = ecs.registerSparseTag();
+		return each(ids, (e) => {
+			ecs.addSparse(e, Mark);
+			ecs.removeSparse(e, Mark);
+		});
+	});
+	add("rel/targetOf", () => {
+		const { ecs, ids } = plugged();
+		const ChildOf = ecs.relations.register();
+		for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[i >> 1]);
+		return each(ids, (e) => {
+			sink = ecs.relations.targetOf(e, ChildOf);
+		});
+	});
+	add("rel/sourcesOf", () => {
+		const { ecs, ids } = plugged();
+		const ChildOf = ecs.relations.register();
+		for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[i >> 1]);
+		return each(ids, (e) => {
+			sink = ecs.relations.sourcesOf(e, ChildOf);
+		});
+	});
+	add("event/emit", () => {
+		const { ecs } = plugged();
+		const Hit = eventKey("Hit");
+		ecs.events.register(Hit, ["amount"]);
+		ecs.startup();
+		const values = { amount: 3 };
+		const run = () => {
+			for (let i = 0; i < N; i++) ecs.events.emit(Hit, values);
+			ecs.update(0.016);
+		};
+		return { ops: N, run };
+	});
+	add("snap/stateHash", () => {
+		const { ecs } = plugged();
+		return loop(10, () => {
+			sink = ecs.snapshots.stateHash();
+		});
+	});
+	return cases;
+}
+
+/** Each case does work that ends where it began. Live memory must not grow. */
+export function leaks(lib) {
+	const { ECS, SCHEDULE, eventKey } = lib;
+	const cases = [];
+	const add = (name, setup, accepted) => cases.push({ name, setup, accepted });
+
+	const world = () => {
+		const plugins = [lib.snapshots(), lib.events(), lib.relations(), lib.observers()];
+		const ecs = ECS.create({ deterministic: true, memory: { entities: 4096 }, plugins });
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const Tag = ecs.registerTag();
+		const body = ecs.template(Pos({ x: 1, y: 1 }));
+		return { ecs, Pos, Tag, body, arena: () => arenaSpan(ecs) };
+	};
+	const batch = (ecs, body, n = 20) => Array.from({ length: n }, () => ecs.spawn(body));
+	const drop = (ecs, ids) => ids.forEach((e) => ecs.despawn(e));
+
+	add("leak/spawn_despawn", () => {
+		const { ecs, body, arena } = world();
+		return { arena, cycle: () => drop(ecs, batch(ecs, body)) };
+	});
+	add("leak/add_remove", () => {
+		const { ecs, body, Tag, arena } = world();
+		const ids = batch(ecs, body);
+		const cycle = () => ids.forEach((e) => ecs.addComponent(e, Tag).removeComponent(e, Tag));
+		return { arena, cycle };
+	});
+	add("leak/sparse_despawn", () => {
+		const { ecs, body, arena } = world();
+		const Spark = ecs.registerSparseComponent({ v: "i32" });
+		const cycle = () => {
+			const ids = batch(ecs, body);
+			for (const e of ids) ecs.addSparse(e, Spark, { v: 1 });
+			drop(ecs, ids);
+		};
+		return { arena, cycle };
+	});
+	add("leak/deferred_frame", () => {
+		const { ecs, Pos, arena } = world();
+		let ids = [];
+		const fn = (ctx) => {
+			for (const e of ids) ctx.commands.despawn(e);
+			ids = Array.from({ length: 20 }, () => ctx.commands.spawn(Pos({ x: 1, y: 1 })));
+		};
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ writes: [Pos], fn }));
+		ecs.startup();
+		return { arena, cycle: () => ecs.update(0.016) };
+	});
+	add("leak/system_add_remove", () => {
+		const { ecs, Pos, arena } = world();
+		const cycle = () => {
+			const s = ecs.registerSystem({ reads: [Pos], fn: () => {} });
+			ecs.addSystems(SCHEDULE.UPDATE, s);
+			ecs.removeSystem(s);
+		};
+		return { arena, cycle };
+	});
+	add("leak/query_same_terms", () => {
+		const { ecs, Pos, Tag, arena } = world();
+		const cycle = () => {
+			sink = ecs.query(Pos).not(Tag).includeDisabled();
+		};
+		return { arena, cycle };
+	});
+	add("leak/query_changed", () => {
+		const { ecs, Pos, arena } = world();
+		const cycle = () => {
+			sink = ecs.query(Pos).changed(Pos);
+		};
+		return { arena, cycle };
+	});
+	add("leak/template_same_set", () => {
+		const { ecs, Pos, Tag, arena } = world();
+		const cycle = () => {
+			sink = ecs.template(Pos({ x: 1, y: 2 }), Tag);
+		};
+		return { arena, cycle };
+	});
+	add("leak/cursor_and_ref", () => {
+		const { ecs, Pos, body, arena } = world();
+		const e = ecs.spawn(body);
+		const cycle = () => {
+			sink = ecs.cursor(Pos).at(e);
+			sink = ecs.refRead(Pos, e);
+		};
+		return { arena, cycle };
+	});
+	add("leak/relation_link_unlink", () => {
+		const { ecs, body, arena } = world();
+		const R = ecs.relations.register();
+		const [a, b] = batch(ecs, body, 2);
+		const cycle = () => ecs.relations.add(a, R, b).remove(a, R);
+		return { arena, cycle };
+	});
+	for (const onDeleteTarget of ["orphan", "clear", "delete"]) {
+		add(`leak/relation_target_dies_${onDeleteTarget}`, () => {
+			const { ecs, body, arena } = world();
+			const R = ecs.relations.register({ onDeleteTarget });
+			const cycle = () => {
+				const [src, tgt] = batch(ecs, body, 2);
+				ecs.relations.add(src, R, tgt);
+				ecs.despawn(tgt);
+				if (ecs.isAlive(src)) ecs.despawn(src);
+			};
+			return { arena, cycle };
+		});
+	}
+	for (const compact of [false, true]) {
+		add(
+			`leak/multi_dead_targets${compact ? "_compact" : ""}`,
+			() => {
+				const { ecs, body, arena } = world();
+				const R = ecs.relations.register({ multi: true });
+				const src = ecs.spawn(body);
+				const cycle = () => {
+					const tgt = ecs.spawn(body);
+					ecs.relations.add(src, R, tgt);
+					ecs.despawn(tgt);
+					if (compact) ecs.relations.compact();
+				};
+				return { arena, cycles: 50, cycle };
+			},
+			compact ? "orphan keeps the dead handle" : "call relations.compact()"
+		);
+	}
+	add("leak/relation_live_source", () => {
+		const { ecs, body, arena } = world();
+		const R = ecs.relations.register();
+		const src = ecs.spawn(body);
+		const cycle = () => {
+			const tgt = ecs.spawn(body);
+			ecs.relations.add(src, R, tgt);
+			ecs.despawn(tgt);
+		};
+		return { arena, cycle };
+	});
+	add("leak/observer_dispose", () => {
+		const { ecs, Pos, arena } = world();
+		return { arena, cycle: () => ecs.observe(Pos, { onAdd: () => {} }).dispose() };
+	});
+	add("leak/hook_unsubscribe", () => {
+		const { ecs, arena } = world();
+		const cycle = () => {
+			ecs.onTransact(() => () => {})();
+			ecs.subscribeLayout({ setLayout() {} })();
+		};
+		return { arena, cycle };
+	});
+	add("leak/event_frame", () => {
+		const { ecs, arena } = world();
+		const Hit = eventKey("Hit");
+		ecs.events.register(Hit, ["amount"]);
+		ecs.startup();
+		const cycle = () => {
+			for (let i = 0; i < 50; i++) ecs.events.emit(Hit, { amount: i });
+			ecs.update(0.016);
+		};
+		return { arena, cycle };
+	});
+	add("leak/capture_restore", () => {
+		const { ecs, body, arena } = world();
+		batch(ecs, body);
+		return { arena, cycles: 100, cycle: () => ecs.snapshots.restore(ecs.snapshots.capture()) };
+	});
+	add("leak/transact", () => {
+		const { ecs, body, arena } = world();
+		batch(ecs, body);
+		ecs.startup();
+		return { arena, cycles: 100, cycle: () => ecs.transact(0.016) };
+	});
+	add("leak/world_dispose", () => {
+		const cycle = () => {
+			const { ecs, body } = world();
+			batch(ecs, body);
+			ecs.dispose();
+		};
+		return { cycles: 100, cycle };
+	});
+	return cases;
+}
