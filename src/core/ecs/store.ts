@@ -70,7 +70,12 @@ import {
 } from "./sparse_store";
 // Type-only, and every one of these is a seam the core declares and a plugin
 // implements. The bodies live under `src/plugins`, which the core never names.
-import type { RelationDef, RelationHooks, RelationServiceHost } from "./relation";
+import type {
+	RelationDef,
+	RelationHooks,
+	RelationServiceHost,
+	RelationStoreView
+} from "./relation";
 import type { EventHooks } from "./event";
 import { ResourceRegistry } from "./resource_registry";
 import { QueryRegistry } from "./query_registry";
@@ -1357,6 +1362,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			h = fnv1aStepWord(h, s);
 			h = fnv1aStepWord(h, store.size);
 			const idxs = store.canonicalIndices();
+			const fieldCount = store.fieldNames.length;
 			for (let i = 0; i < idxs.length; i++) {
 				const index = idxs[i];
 				// Fold the source entity index so identical rows on different
@@ -1364,17 +1370,25 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				// the digest (the destroy and purge path drops stale indices, so a
 				// recycled slot can't smuggle a previous occupant's data in).
 				h = fnv1aStepWord(h, index);
-				const row = store.getRow(index)!;
-				for (let f = 0; f < row.length; f++) {
+				for (let f = 0; f < fieldCount; f++) {
 					// f64 field → two little-endian u32 words, matching the dense
 					// column path's explicit LE byte order (architecture-stable).
-					F64_HASH_SCRATCH.setFloat64(0, row[f], true);
+					F64_HASH_SCRATCH.setFloat64(0, store.memberField(index, f), true);
 					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(0, true));
 					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(4, true));
 				}
 			}
 		}
 
+		if (this._relations !== null) h = this._foldRelations(h, this._relations.stores);
+
+		// A world with no provider keeps the digest it had before this seam.
+		if (this._storages.length > 0) h = this._foldStorages(h);
+		return h >>> 0;
+	}
+
+	// The closure captures `h`. An int32 there is a small integer, and a uint32 would be boxed.
+	private _foldRelations(digest: number, rels: readonly RelationStoreView[]): number {
 		// Fold multi-relation forward target sets. Their *values* live in the
 		// relation store's side map, not the sparse store (which carries only
 		// multi membership as a tag), so the sparse loop above misses them.
@@ -1383,28 +1397,25 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// index, targets ascending by id) so add and remove history doesn't perturb
 		// the digest. The relation id is folded as a header, mirroring the
 		// sparse-store and archetype headers.
-		const rels = this._relations === null ? [] : this._relations.stores;
+		let h = digest | 0;
 		for (let r = 0; r < rels.length; r++) {
 			const rs = rels[r];
 			if (rs.exclusive) continue; // exclusive targets already folded via their sparse field
 			// Fold the relation id header even for an empty multi relation (mirrors
 			// the sparse-store and archetype headers): a relation present on one
 			// side but empty on the other still perturbs the digest.
-			h = fnv1aStepWord(h, r);
+			h = fnv1aStepWord(h, r) | 0;
 			// Canonical source and target ordering and the empty-set skip live solely in
 			// `forEachCanonicalTargetSet`, shared with
 			// `snapshotRelations` and `pairsOf`, so the three can't disagree. Fold
 			// the source index + target count, then each target id (full EntityID,
 			// generation included, matching the exclusive sparse-field path).
-			rs.forEachCanonicalTargetSet((idx, targets) => {
-				h = fnv1aStepWord(h, idx);
-				h = fnv1aStepWord(h, targets.length);
-				for (let t = 0; t < targets.length; t++) h = fnv1aStepWord(h, targets[t]);
+			rs.forEachCanonicalTargetSet((idx, targets, count) => {
+				h = fnv1aStepWord(h, idx) | 0;
+				h = fnv1aStepWord(h, count) | 0;
+				for (let t = 0; t < count; t++) h = fnv1aStepWord(h, targets[t]) | 0;
 			});
 		}
-
-		// A world with no provider keeps the digest it had before this seam.
-		if (this._storages.length > 0) h = this._foldStorages(h);
 		return h >>> 0;
 	}
 

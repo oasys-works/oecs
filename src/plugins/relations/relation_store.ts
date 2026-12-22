@@ -68,6 +68,7 @@ import {
 	type OnDeleteTarget,
 	type RelationStoreView
 } from "../../core/ecs/relation";
+import { sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
 
 /** Empty field-value row for a multi relation's membership **tag**, its
  * backing sparse component has no fields, so any `setRow` value object yields
@@ -372,6 +373,8 @@ class MultiRelationStore extends RelationStore {
 	 * so destroy-purge, which has the freed index, can drop it in O(1). An
 	 * entry is removed the moment its set empties. */
 	private readonly _forward = new Map<number, Set<number>>();
+	private _sourceScratch = new Uint32Array(0);
+	private _targetScratch = new Uint32Array(0);
 
 	constructor(sparse: SparseComponentDef, store: SparseComponentStore, policy: OnDeleteTarget) {
 		super(false, sparse, store, policy);
@@ -443,23 +446,34 @@ class MultiRelationStore extends RelationStore {
 
 	public forEachCanonicalTargetSet(cb: CanonicalTargetSetFn): void {
 		// Canonical source order = ascending index. Canonical target order =
-		// ascending id (in `targetsAt`), and an empty set is skipped. This is the
+		// ascending id, and an empty set is skipped. This is the
 		// one place that ordering + skip-empty lives, `stateHash`,
 		// `snapshotRelations`, and `pairsOf` all fold through here, so they can
 		// no longer disagree on the empty-set branch (a latent divergence:
 		// `snapshotRelations` used to emit a 0-target record).
-		const idxs = Array.from(this._forward.keys()).sort((a, b) => a - b);
-		for (let i = 0; i < idxs.length; i++) {
-			const targets = this.targetsAt(idxs[i]);
-			if (targets.length === 0) continue;
-			cb(idxs[i], targets);
+		const forward = this._forward;
+		const sourceCount = forward.size;
+		const sources = withCapacity(this._sourceScratch, sourceCount);
+		this._sourceScratch = sources;
+		let s = 0;
+		for (const idx of forward.keys()) sources[s++] = idx;
+		sortPrefix(sources, sourceCount);
+		for (let i = 0; i < sourceCount; i++) {
+			const set = forward.get(sources[i])!;
+			if (set.size === 0) continue;
+			const targets = withCapacity(this._targetScratch, set.size);
+			this._targetScratch = targets;
+			let t = 0;
+			for (const tgt of set) targets[t++] = tgt;
+			sortPrefix(targets, t);
+			cb(sources[i], targets, t);
 		}
 	}
 
 	public forEachCanonicalPair(createId: MakeSourceID, cb: CanonicalPairFn): void {
-		this.forEachCanonicalTargetSet((idx, targets) => {
+		this.forEachCanonicalTargetSet((idx, targets, count) => {
 			const src = createId(idx);
-			for (let t = 0; t < targets.length; t++) cb(src, targets[t]);
+			for (let t = 0; t < count; t++) cb(src, unsafeCast<EntityID>(targets[t]));
 		});
 	}
 
@@ -532,7 +546,7 @@ export function snapshotRelations(relations: readonly RelationStoreView[]): Uint
 	// empty-set skip both live in `forEachCanonicalTargetSet`,
 	// exclusive relations yield nothing (they ride the sparse snapshot), so an
 	// exclusive relation contributes only its header here.
-	const perRelation: ([number, readonly EntityID[]][] | null)[] = new Array(relations.length);
+	const perRelation: ([number, Uint32Array][] | null)[] = new Array(relations.length);
 	let total = 4; // relationCount
 	for (let r = 0; r < relations.length; r++) {
 		total += RELATION_HEADER_BYTES;
@@ -541,8 +555,10 @@ export function snapshotRelations(relations: readonly RelationStoreView[]): Uint
 			perRelation[r] = null;
 			continue;
 		}
-		const sets: [number, readonly EntityID[]][] = [];
-		rs.forEachCanonicalTargetSet((idx, targets) => sets.push([idx, targets]));
+		const sets: [number, Uint32Array][] = [];
+		rs.forEachCanonicalTargetSet((idx, targets, count) =>
+			sets.push([idx, targets.slice(0, count)])
+		);
 		perRelation[r] = sets;
 		total += MULTI_SOURCE_COUNT_BYTES;
 		for (let i = 0; i < sets.length; i++) {
@@ -571,7 +587,7 @@ export function snapshotRelations(relations: readonly RelationStoreView[]): Uint
 			view.setUint32(off, targets.length, true);
 			off += 4;
 			for (let t = 0; t < targets.length; t++) {
-				view.setFloat64(off, targets[t] as number, true);
+				view.setFloat64(off, targets[t], true);
 				off += F64_BYTES;
 			}
 		}

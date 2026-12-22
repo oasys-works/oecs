@@ -106,9 +106,14 @@ export type RelationOptions =
 export const RELATION_TARGET_FIELD = "target";
 
 /** Receives one canonical `(source index, sorted targets)` set during a fold
- * over a multi relation's forward sets. Targets are ascending by id. Empty sets
- * are never yielded (see `forEachCanonicalTargetSet`). */
-export type CanonicalTargetSetFn = (sourceIndex: number, targets: readonly EntityID[]) => void;
+ * over a multi relation's forward sets. Targets are ascending by id, valid in
+ * `[0, count)`, and scratch: the next set reuses the array. Empty sets are
+ * never yielded (see `forEachCanonicalTargetSet`). */
+export type CanonicalTargetSetFn = (
+	sourceIndex: number,
+	targets: Uint32Array,
+	count: number
+) => void;
 
 /** Receives one canonical `(source, target)` pair during a fold over a
  * relation's forward links. Sources ascend by entity index, each source's

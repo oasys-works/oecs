@@ -274,21 +274,41 @@ export function hot(lib) {
 		},
 		{ bytes: 230, accepted: "one view for each dense column" }
 	);
-	add("snap/stateHash_1000_sparse", () => {
-		const { ecs, ids } = plugged();
-		const Mark = ecs.registerSparseComponent({ v: "i32" });
-		for (const e of ids) ecs.addSparse(e, Mark, { v: 1 });
-		return loop(10, () => {
-			sink = ecs.snapshots.stateHash();
-		});
+	const digest = (name, bytes, fill) =>
+		add(
+			name,
+			() => {
+				const { ecs, ids } = plugged();
+				fill(ecs, ids);
+				return loop(10, () => {
+					sink = ecs.snapshots.stateHash();
+				});
+			},
+			{ bytes, accepted: "a few views for each store, and none for each member" }
+		);
+	digest("snap/stateHash_1000_sparse", 450, (ecs, ids) => {
+		const Mark = ecs.registerSparseComponent({ v: "i32", w: "u32" });
+		for (const e of ids) ecs.addSparse(e, Mark, { v: 1, w: 4e9 });
 	});
-	add("snap/stateHash_1000_multi", () => {
-		const { ecs, ids } = plugged();
+	digest("snap/stateHash_1000_six_types", 520, (ecs, ids) => {
+		const All = ecs.registerSparseComponent({
+			c: "i32",
+			d: "u32",
+			e: "i16",
+			f: "u16",
+			g: "i8",
+			h: "u8"
+		});
+		const row = { c: -2e9, d: 4e9, e: -3e4, f: 6e4, g: -100, h: 200 };
+		for (const e of ids) ecs.addSparse(e, All, row);
+	});
+	digest("snap/stateHash_1000_exclusive", 450, (ecs, ids) => {
+		const Parent = ecs.relations.register();
+		for (const e of ids) ecs.relations.add(e, Parent, ids[0]);
+	});
+	digest("snap/stateHash_1000_multi", 620, (ecs, ids) => {
 		const Likes = ecs.relations.register({ multi: true });
 		for (const e of ids) ecs.relations.add(e, Likes, ids[0]);
-		return loop(10, () => {
-			sink = ecs.snapshots.stateHash();
-		});
 	});
 	return cases;
 }

@@ -33,6 +33,29 @@ export function emptyArray(array: unknown[]): void {
 	for (let i = array.length; i > 0; i--) array.pop();
 }
 
+export function withCapacity(scratch: Uint32Array, count: number): Uint32Array {
+	if (scratch.length >= count) return scratch;
+	return new Uint32Array(Math.max(count, scratch.length * 2));
+}
+
+const INSERTION_SORT_LIMIT = 24;
+
+export function sortPrefix(array: Uint32Array, count: number): void {
+	if (count > INSERTION_SORT_LIMIT) {
+		array.subarray(0, count).sort();
+		return;
+	}
+	for (let i = 1; i < count; i++) {
+		const value = array[i];
+		let j = i - 1;
+		while (j >= 0 && array[j] > value) {
+			array[j + 1] = array[j];
+			j--;
+		}
+		array[j + 1] = value;
+	}
+}
+
 /**
  * O(K) LSD radix sort of entity ids by their 20-bit dense index (two 10-bit
  * passes), in place. This is the canonical within-observer order, *never* a

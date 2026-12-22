@@ -51,11 +51,12 @@ import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
 import type { ComponentSchema } from "./component";
 import { MAX_INDEX } from "./entity";
 import { fieldGids, NO_COLUMN, type AccessorColumns } from "./ref";
-import { writeElem } from "./row_kinds";
+import { readElemOf, writeElem } from "./row_kinds";
 // Declared two directories up, so the snapshot plugin's own rollup graph
 // can bind to the same class this module throws instead of copying it.
 import { SparseRestoreError } from "../restore_errors";
 import { keepPrefix, putPrefix } from "./saved_state";
+import { sortPrefix, withCapacity } from "./utils/arrays";
 
 export { SparseRestoreError };
 
@@ -100,6 +101,8 @@ const INITIAL_CAPACITY = 64;
 /** The largest index capacity a store can reach: every entity index fits. */
 const CAPACITY_LIMIT = MAX_INDEX + 1;
 
+const NO_INDICES = new Uint32Array(0);
+
 const EMPTY_ROW: readonly number[] = Object.freeze([]);
 
 /** What `SparseComponentStore.saveMembers` copies. */
@@ -143,6 +146,7 @@ export class SparseComponentStore {
 	/** The member indices, valid in `[0, _size)`. */
 	private _dense: Uint32Array;
 	private _size = 0;
+	private _canonical: Uint32Array = NO_INDICES;
 	/** The row ticks, one for each entity index, or `null` until `trackTicks`.
 	 * The row grain of change detection for a sparse component: `setField` and
 	 * a mutable cursor's `at` stamp the member's entry, and a join zeroes it,
@@ -229,13 +233,15 @@ export class SparseComponentStore {
 	 * ordering for `stateHash`, snapshot and restore. The native
 	 * `indices` order is insertion and swap order and would make two worlds with
 	 * identical contents reached by different add and remove histories diverge, so
-	 * the cold determinism paths sort here. Allocates a sorted copy each call,
-	 * so never call it on the hot query path. Indices are 20-bit entity indices,
-	 * so the subtraction comparator can't overflow. */
-	public canonicalIndices(): number[] {
-		const out = new Array<number>(this._size);
-		for (let i = 0; i < this._size; i++) out[i] = this._dense[i];
-		return out.sort((a, b) => a - b);
+	 * the cold determinism paths sort here. Sorts on each call, so never call it
+	 * on the hot query path. The result is scratch, and the next call reuses it. */
+	public canonicalIndices(): Uint32Array {
+		const size = this._size;
+		const out = withCapacity(this._canonical, size);
+		this._canonical = out;
+		for (let i = 0; i < size; i++) out[i] = this._dense[i];
+		sortPrefix(out, size);
+		return out.subarray(0, size);
 	}
 
 	/** The field-value row for `index` (length = field count, `[]` for a tag),
@@ -307,6 +313,11 @@ export class SparseComponentStore {
 	public getField(index: number, fieldIdx: number): number | undefined {
 		if (!(this._pos[index] >= 0)) return undefined;
 		return this._cols[fieldIdx][index];
+	}
+
+	// One access site for each column type. A shared site makes V8 box each value.
+	public memberField(index: number, fieldIdx: number): number {
+		return readElemOf(this._cols[fieldIdx], index);
 	}
 
 	/** Write one field, and stamp the row tick with `tick` when the store keeps
