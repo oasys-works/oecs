@@ -194,6 +194,20 @@ export function hot(lib) {
 		return { ops: 1000, run };
 	});
 
+	add("frame/deferred_replace", () => {
+		const { ecs, Pos, ids } = base();
+		const item = Pos({ x: 1, y: 1 });
+		const fn = (ctx) => {
+			for (let i = 0; i < N; i++) {
+				ctx.commands.remove(ids[i], Pos);
+				ctx.commands.add(ids[i], item);
+			}
+		};
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ writes: [Pos], fn }));
+		ecs.startup();
+		return { ops: 5 * N, run: () => loop(5, () => ecs.update(0.016)).run() };
+	});
+
 	const plugged = () => {
 		const plugins = [lib.snapshots(), lib.events(), lib.relations(), lib.observers()];
 		const ecs = ECS.create({
@@ -241,7 +255,7 @@ export function hot(lib) {
 				sink = ecs.relations.sourcesOf(e, ChildOf);
 			});
 		},
-		{ bytes: 570, accepted: "a sorted array for each call, use forEachSource in a loop" }
+		{ bytes: 126, accepted: "a sorted array for each call, use forEachSource in a loop" }
 	);
 	add("rel/forEachSource", () => {
 		const { ecs, ids } = plugged();
@@ -252,6 +266,23 @@ export function hot(lib) {
 		};
 		return each(ids, (e) => ecs.relations.forEachSource(e, ChildOf, cb));
 	});
+	add(
+		"rel/hierarchy",
+		() => {
+			const { ecs, Pos, ids } = plugged();
+			const ChildOf = ecs.relations.register();
+			for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[(i - 1) >> 2]);
+			const q = ecs.query(Pos).hierarchy(ChildOf);
+			const cb = (e) => {
+				sink = e;
+			};
+			return { ops: 5 * N, run: () => loop(5, () => q.forEachEntity(cb)).run() };
+		},
+		{
+			bytes: 56,
+			accepted: "the ordered ids stay local to the call, so a callback can start a pass"
+		}
+	);
 	add("event/emit", () => {
 		const { ecs } = plugged();
 		const Hit = eventKey("Hit");

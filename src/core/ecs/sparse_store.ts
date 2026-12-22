@@ -56,7 +56,7 @@ import { readElemOf, writeElem } from "./row_kinds";
 // can bind to the same class this module throws instead of copying it.
 import { SparseRestoreError } from "../restore_errors";
 import { keepPrefix, putPrefix } from "./saved_state";
-import { sortPrefix, withCapacity } from "./utils/arrays";
+import { INSERTION_SORT_LIMIT, sortPrefix, withCapacity } from "./utils/arrays";
 
 export { SparseRestoreError };
 
@@ -100,6 +100,8 @@ const INITIAL_CAPACITY = 64;
 
 /** The largest index capacity a store can reach: every entity index fits. */
 const CAPACITY_LIMIT = MAX_INDEX + 1;
+
+const CANONICAL_SCAN_RATIO = 8;
 
 const NO_INDICES = new Uint32Array(0);
 
@@ -239,6 +241,11 @@ export class SparseComponentStore {
 		const size = this._size;
 		const out = withCapacity(this._canonical, size);
 		this._canonical = out;
+		if (size > INSERTION_SORT_LIMIT && this._cap <= size * CANONICAL_SCAN_RATIO) {
+			const pos = this._pos;
+			for (let i = 0, n = 0; n < size; i++) if (pos[i] >= 0) out[n++] = i;
+			return out.subarray(0, size);
+		}
 		for (let i = 0; i < size; i++) out[i] = this._dense[i];
 		sortPrefix(out, size);
 		return out.subarray(0, size);

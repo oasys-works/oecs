@@ -275,8 +275,7 @@ const MUTANTS = [
 	{
 		id: "multi-targetsof-unsorted",
 		what: "multi targetsOf drops its deterministic ascending sort",
-		find: `    out.sort((a, b) => a - b);
-    return out;
+		find: `    return sortIds(out);
   }
   hasIndex(index) {`,
 		to: `    return out;

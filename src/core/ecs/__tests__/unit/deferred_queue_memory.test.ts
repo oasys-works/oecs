@@ -129,6 +129,24 @@ describe("Deferred queue memory", () => {
 		burst(300_000);
 		expect((await heapAfterGc()) - before).toBeLessThan(2_000_000);
 	});
+
+	it("gives back the buffers of one very large frame that adds and removes one component", async () => {
+		const { Mark, spawn, frame } = setup();
+		const [e] = spawn(1);
+		const burst = (n: number): void =>
+			frame((ctx) => {
+				for (let i = 0; i < n; i++) ctx.commands.add(e, Mark).remove(e, Mark);
+			});
+		const buffers = async (): Promise<number> => {
+			await heapAfterGc();
+			return process.memoryUsage().arrayBuffers;
+		};
+		burst(100);
+		const before = await buffers();
+		burst(300_000);
+		burst(1);
+		expect((await buffers()) - before).toBeLessThan(500_000);
+	});
 });
 
 describe("Deferred queues after a longer frame", () => {

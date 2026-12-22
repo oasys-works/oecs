@@ -596,6 +596,31 @@ export function makeSuite(lib, filter = "") {
 			{ iters: 600 * 2000 }
 		);
 	}
+	{
+		const ecs = new ECS(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
+		ecs.addSystems(
+			SCHEDULE.UPDATE,
+			ecs.registerSystem({
+				writes: [Pos],
+				fn: (ctx) => {
+					for (let i = 0; i < N; i++) {
+						ctx.commands.remove(ids[i], Pos);
+						ctx.commands.add(ids[i], Pos({ x: 1, y: 1 }));
+					}
+				}
+			})
+		);
+		ecs.startup();
+		add(
+			"cmd/replace_10000",
+			() => {
+				for (let f = 0; f < 10; f++) ecs.update(0.016);
+			},
+			{ iters: 10 * N }
+		);
+	}
 
 	// ────────────────────────────────────────────────────────────────────────
 	// 8. Relations.
@@ -629,6 +654,17 @@ export function makeSuite(lib, filter = "") {
 				sink = s;
 			},
 			{ iters: 5 * 2000 }
+		);
+		const tree = ecs.query(Pos).hierarchy(ChildOf);
+		add(
+			"rel/hierarchy",
+			() => {
+				for (let r = 0; r < 5; r++)
+					tree.forEachEntity((e) => {
+						sink = e;
+					});
+			},
+			{ iters: 5 * N }
 		);
 	}
 
@@ -817,6 +853,20 @@ export function makeSuite(lib, filter = "") {
 			"digest/stateHash",
 			() => {
 				for (let r = 0; r < 10; r++) sink = ecs.snapshots.stateHash();
+			},
+			{ iters: 10 * N }
+		);
+		const mixed = makeWorld({ ...PRESIZED, deterministic: true });
+		const Late = mixed.registerSparseComponent({ v: "i32" });
+		const members = mixed.spawnMany(
+			mixed.template(mixed.registerComponent({ x: "i32" })({ x: 1 })),
+			N
+		);
+		for (let i = 0; i < N; i++) mixed.addSparse(members[(i * 7919) % N], Late, { v: i });
+		add(
+			"digest/stateHash_mixedOrder",
+			() => {
+				for (let r = 0; r < 10; r++) sink = mixed.snapshots.stateHash();
 			},
 			{ iters: 10 * N }
 		);

@@ -157,6 +157,8 @@ export interface RelationServiceHost {
 	sparseStoreOf(def: SparseComponentDef): SparseComponentStore;
 	sparseStores(): readonly SparseComponentStore[];
 	generations(): Int32Array;
+	/** Every entity index in use is below this. */
+	entitySpan(): number;
 	entityArchetypes(): Int32Array;
 	entityRows(): Int32Array;
 	archetypes(): readonly Archetype[];

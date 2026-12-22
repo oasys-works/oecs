@@ -63,13 +63,16 @@ export class RelationService implements RelationHooks {
 	// pass, so `forEachHierarchyMatch` allocating two 1024-entry histograms and
 	// an `out` array per call would be per-tick GC churn. `radixSortByIndex` fully
 	// consumes these three before any `cb` fires, so unlike
-	// the call-local `matched`, `buckets`, `depthMemo` and `visiting` (which stay
+	// the call-local `matched` and `buckets` (which stay
 	// live across the emit loop and would corrupt under a re-entrant callback) they
 	// are safe to share as instance state. The observers plugin keeps the same
 	// scratch privately, so this one cannot be shared with it.
 	private _hierarchyRadixOut = new Uint32Array(1024);
 	private readonly _hierarchyRadixC0 = new Int32Array(1024);
 	private readonly _hierarchyRadixC1 = new Int32Array(1024);
+	private _depth = new Int32Array(0);
+	private readonly _path: number[] = [];
+	private _depthBase = 1;
 
 	constructor(private readonly _host: RelationServiceHost) {}
 
@@ -566,8 +569,8 @@ export class RelationService implements RelationHooks {
 	 * and the bucket append is stable, each depth band stays index-ascending.
 	 * Tuned for the motivating per-tick case (transform propagation): the radix
 	 * scratch is reused instance state (`_hierarchyRadix*`), so a per-tick pass
-	 * churns no histograms. The working set (`matched`, `buckets`, `depthMemo`
-	 * and `visiting`) is still allocated per call, as it must stay call-local for
+	 * churns no histograms. The working set (`matched` and
+	 * `buckets`) is still allocated per call, as it must stay call-local for
 	 * re-entrancy.
 	 *
 	 * Exclusive-only, a multi relation throws `RELATION_MODE_MISMATCH` in `DEV`
@@ -602,8 +605,8 @@ export class RelationService implements RelationHooks {
 		// 2. Sort by entity index, the canonical within-band (secondary) order.
 		//    Reuses instance radix scratch (`_hierarchyRadix*`): it is fully
 		//    consumed here, before any `cb` fires, so it is safe to share across
-		//    calls even under a re-entrant callback, unlike `matched`, `buckets`,
-		//    `depthMemo` and `visiting` below, which stay call-local.
+		//    calls even under a re-entrant callback, unlike `matched` and `buckets`,
+		//    which stay call-local.
 		this._hierarchyRadixOut = radixSortByIndex(
 			matched,
 			this._hierarchyRadixOut,
@@ -612,15 +615,25 @@ export class RelationService implements RelationHooks {
 		);
 		// 3. Bucket by depth (the primary order). Stable append over an
 		//    index-ascending input keeps each band index-ascending. Depth is memoised
-		//    across the whole batch (`depthMemo`); `visiting` is the per-walk cycle
-		//    guard, emptied after each walk so it is safe to share.
+		//    across the whole batch (`_depth`), which also
+		//    holds the per-walk cycle guard. No `cb` fires while it is in use.
 		const store = this._host.sparseStoreOf(rs.sparse);
-		const depthMemo = new Map<number, number>();
-		const visiting = new Set<number>();
+		const span = this._host.entitySpan();
+		if (this._depth.length < span) {
+			this._depth = new Int32Array(Math.max(span, this._depth.length * 2));
+			this._depthBase = 1;
+		}
+		// A pass writes at most `base + span`, and `base - 1` of the next pass is above that.
+		if (this._depthBase > 0x7fffffff - 2 * span - 4) {
+			this._depth.fill(0);
+			this._depthBase = 1;
+		}
+		const base = this._depthBase + 1;
+		this._depthBase = base + span + 1;
 		const buckets: number[][] = [];
 		for (let i = 0; i < matched.length; i++) {
 			const id = matched[i];
-			const d = this._hierarchyDepthOf(getEntityIndex(id as EntityID), store, depthMemo, visiting);
+			const d = this._hierarchyDepthOf(getEntityIndex(id as EntityID), store, base);
 			if (d > maxDepth) continue;
 			let bucket = buckets[d];
 			if (bucket === undefined) {
@@ -639,27 +652,24 @@ export class RelationService implements RelationHooks {
 	}
 
 	/** Depth of entity index `idx` in the exclusive-relation tree backing `store`
-	 * (root = 0), for `forEachHierarchyMatch`. Memoised across the batch (`memo`),
+	 * (root = 0), for `forEachHierarchyMatch`. Memoised across the batch (`_depth`),
 	 * so a shared ancestor chain is walked once. Walks upward via the backing store's
 	 * target field 0 (mirroring `ancestorsOf`), stopping at: a root (no target), an
 	 * already-memoised node, or a dangling or dead parent (the child is then treated as
 	 * a root, never advance through a recycled slot, the ABA `ancestorsOf` guards).
-	 * `visiting` flags the nodes on the current upward path to catch a cycle,
-	 * `RELATION_CYCLE` in `DEV`, treated as a root in production, and is emptied
-	 * on the way back down so it can be reused for the next entity. */
-	private _hierarchyDepthOf(
-		idx: number,
-		store: SparseComponentStore,
-		memo: Map<number, number>,
-		visiting: Set<number>
-	): number {
-		const path: number[] = [];
+	 * `base - 1` flags the nodes on the current upward path to catch a cycle,
+	 * `RELATION_CYCLE` in `DEV`, treated as a root in production, and the unwind
+	 * replaces it with the depth. */
+	private _hierarchyDepthOf(idx: number, store: SparseComponentStore, base: number): number {
+		const depth = this._depth;
+		const path = this._path;
+		let n = 0;
 		let cur = idx;
-		let base = 0; // depth of `cur` once the walk stops
+		let stop: number;
 		for (;;) {
-			const known = memo.get(cur);
-			if (known !== undefined) {
-				base = known;
+			const known = depth[cur];
+			if (known >= base) {
+				stop = known;
 				break;
 			}
 			// Live parent index, or -1 when `cur` is a root or its parent is dead.
@@ -670,11 +680,10 @@ export class RelationService implements RelationHooks {
 				if (this._host.isAlive(nextId)) parent = getEntityIndex(nextId);
 			}
 			if (parent === -1) {
-				memo.set(cur, 0);
-				base = 0;
+				stop = depth[cur] = base;
 				break;
 			}
-			if (visiting.has(parent)) {
+			if (depth[parent] === base - 1) {
 				if (DEV) {
 					throw new ECSError(
 						ECS_ERROR.RELATION_CYCLE,
@@ -682,24 +691,16 @@ export class RelationService implements RelationHooks {
 					);
 				}
 				// Production: break the cycle, treat `cur` as a root.
-				memo.set(cur, 0);
-				base = 0;
+				stop = depth[cur] = base;
 				break;
 			}
-			path.push(cur);
-			visiting.add(cur);
+			path[n++] = cur;
+			depth[cur] = base - 1;
 			cur = parent;
 		}
-		// Unwind: `cur` (the stop node) has depth `base`. `path` is
-		// [start, …, child-of-cur], so the last entry is base+1, the next base+2, …
-		let d = base;
-		for (let k = path.length - 1; k >= 0; k--) {
-			d += 1;
-			memo.set(path[k], d);
-			visiting.delete(path[k]);
-		}
-		// ! safe: `idx` is now memoised, either it was the stop node, or it was
-		// pushed onto `path` and assigned in the unwind above.
-		return memo.get(idx)!;
+		// Unwind: `cur` (the stop node) has depth `stop`. `path` is
+		// [start, …, child-of-cur], so the last entry is stop+1, the next stop+2, …
+		while (n > 0) depth[path[--n]] = ++stop;
+		return depth[idx] - base;
 	}
 }

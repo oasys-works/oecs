@@ -68,7 +68,7 @@ import {
 	type OnDeleteTarget,
 	type RelationStoreView
 } from "../../core/ecs/relation";
-import { sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
+import { sortIds, sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
 
 /** Empty field-value row for a multi relation's membership **tag**, its
  * backing sparse component has no fields, so any `setRow` value object yields
@@ -188,8 +188,7 @@ export abstract class RelationStore implements RelationStoreView {
 		set.forEach((s) => {
 			out[i++] = unsafeCast<EntityID>(s);
 		});
-		out.sort((a, b) => (a as number) - (b as number));
-		return out;
+		return sortIds(out);
 	}
 
 	public forEachSource(tgt: EntityID, cb: (src: EntityID) => void): void {
@@ -436,8 +435,7 @@ class MultiRelationStore extends RelationStore {
 		set.forEach((t) => {
 			out[i++] = unsafeCast<EntityID>(t);
 		});
-		out.sort((a, b) => (a as number) - (b as number));
-		return out;
+		return sortIds(out);
 	}
 
 	public hasIndex(index: number): boolean {

@@ -102,6 +102,40 @@ describe("stateHash of sparse and relation data", () => {
 		expect(build(true)).toBe(build(false));
 	});
 
+	it("does not depend on the order in which members joined", () => {
+		const build = (order: number[]) => {
+			const world = make();
+			const S = world.registerSparseComponent({ v: "i32" });
+			const ids = Array.from({ length: 2000 }, () => world.spawn());
+			for (const i of order) world.addSparse(ids[i], S, { v: i });
+			return world.snapshots.stateHash();
+		};
+		for (const step of [1, 4, 40, 150]) {
+			const members = Array.from({ length: Math.floor(2000 / step) }, (_, i) => i * step);
+			const mixed = scrambled(members.length).map((i) => members[i]);
+			expect(new Set(mixed).size).toBe(members.length);
+			expect(build(mixed)).toBe(build(members));
+		}
+	});
+
+	it("keeps the digest of dense columns of each width and an odd row count", () => {
+		const world = make();
+		const Wide = world.registerComponent({
+			a: "i8",
+			b: "u8",
+			c: "i16",
+			d: "u16",
+			e: "i32",
+			f: "u32"
+		});
+		for (let i = 0; i < 203; i++) {
+			world.spawnBundle(
+				Wide({ a: -i, b: i, c: -i * 100, d: i * 300, e: -i * 1_000_003, f: i * 20_000_003 })
+			);
+		}
+		expect(world.snapshots.stateHash()).toBe(1832646212);
+	});
+
 	const FOLDS = [
 		"stateHash",
 		"_foldRelations",

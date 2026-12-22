@@ -38,7 +38,7 @@ export function withCapacity(scratch: Uint32Array, count: number): Uint32Array {
 	return new Uint32Array(Math.max(count, scratch.length * 2));
 }
 
-const INSERTION_SORT_LIMIT = 24;
+export const INSERTION_SORT_LIMIT = 24;
 
 export function sortPrefix(array: Uint32Array, count: number): void {
 	if (count > INSERTION_SORT_LIMIT) {
@@ -54,6 +54,25 @@ export function sortPrefix(array: Uint32Array, count: number): void {
 		}
 		array[j + 1] = value;
 	}
+}
+
+export function sortIds<T extends number>(ids: T[]): T[] {
+	const count = ids.length;
+	if (count > INSERTION_SORT_LIMIT) {
+		const sorted = Uint32Array.from(ids).sort();
+		for (let i = 0; i < count; i++) ids[i] = sorted[i] as T;
+		return ids;
+	}
+	for (let i = 1; i < count; i++) {
+		const value = ids[i];
+		let j = i - 1;
+		while (j >= 0 && ids[j] > value) {
+			ids[j + 1] = ids[j];
+			j--;
+		}
+		ids[j + 1] = value;
+	}
+	return ids;
 }
 
 /**

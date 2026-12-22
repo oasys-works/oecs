@@ -106,7 +106,7 @@ export type {
 import type { ObserverHost } from "./observer";
 import type { ChangeFeed } from "./change_feed";
 import { ECS_ERROR, ECSError } from "./utils/error";
-import { emptyArray } from "./utils/arrays";
+import { MAX_KEPT_ENTRIES, emptyArray } from "./utils/arrays";
 import { pluginMissingError, pluginInstalledTwiceError } from "./utils/plugin_error";
 import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
@@ -281,6 +281,14 @@ export interface StoreOptions {
 	deterministic?: boolean;
 }
 
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+function foldWords(digest: number, words: Uint32Array): number {
+	let h = digest | 0;
+	for (let w = 0; w < words.length; w++) h = Math.imul(h ^ words[w], FNV1A_PRIME);
+	return h;
+}
+
 export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// --- Entity ID management ---
 	// Generational slot allocation (generations view, high-water, free-list,
@@ -431,6 +439,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			pushSparseStore: (fieldNames, fieldTypes) => this._pushSparseStore(fieldNames, fieldTypes),
 			sparseStoreOf: (def) => this._sparseStoreOf(def),
 			sparseStores: () => this._sparseStores,
+			entitySpan: () => this._entityAllocator.highWater,
 			generations: () => this._entityAllocator.generations,
 			entityArchetypes: () => this._entityArchetypes,
 			entityRows: () => this._entityRows,
@@ -1333,6 +1342,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			for (let j = 0; j < cols.length; j++) {
 				const buf = cols[j].buf;
 				const lenBytes = len * buf.BYTES_PER_ELEMENT;
+				if (LITTLE_ENDIAN && (buf.byteOffset & 3) === 0 && (lenBytes & 3) === 0) {
+					h = foldWords(h, new Uint32Array(buf.buffer, buf.byteOffset, lenBytes >>> 2));
+					continue;
+				}
 				const view = new Uint8Array(buf.buffer, buf.byteOffset, lenBytes);
 				const wordCount = lenBytes >>> 2;
 				let k = 0;
@@ -2438,63 +2451,114 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._deferred.flushStructural();
 	}
 
+	private _settleRemoved = new Uint8Array(0);
+	private _settleSlots = new Int32Array(0);
+	private _settleWins = new Uint8Array(0);
+	private _settleDrop = new Uint8Array(0);
+
 	private _settleCommandOrder(): void {
 		const { addIds, addDefs, addValues, removeIds, removeDefs, removeAt } = this._deferred;
 		const addLen = this._deferred.addLen;
 		const removeLen = this._deferred.removeLen;
 		const metas = this._componentMetas;
 		const compCount = metas.length;
-		const removed = new Uint8Array(compCount);
+		if (this._settleRemoved.length < compCount) this._settleRemoved = new Uint8Array(compCount);
+		const removed = this._settleRemoved.fill(0);
 		for (let i = 0; i < removeLen; i++) removed[removeDefs[i].id as number] = 1;
-		let shared = false;
-		for (let i = 0; i < addLen && !shared; i++) shared = removed[addDefs[i].id as number] === 1;
+		let shared = 0;
+		for (let i = 0; i < addLen; i++) shared += removed[addDefs[i].id as number];
 
-		if (shared) {
-			const keyOf = (id: EntityID, def: ComponentDef): number =>
-				(id as number) * compCount + (def.id as number);
-			const lastAdd = new Map<number, number>();
-			for (let i = 0; i < addLen; i++)
-				if (removed[addDefs[i].id as number] === 1) lastAdd.set(keyOf(addIds[i], addDefs[i]), i);
-			const addWins = new Map<number, boolean>();
+		if (shared > 0) {
+			// Open addressing. A slot holds the last add of its pair plus one, and the verdict.
+			let size = 16;
+			while (size < shared * 2) size *= 2;
+			if (this._settleSlots.length < size) {
+				this._settleSlots = new Int32Array(size);
+				this._settleWins = new Uint8Array(size);
+			} else {
+				this._settleSlots.fill(0, 0, size);
+				this._settleWins.fill(0, 0, size);
+			}
+			const slots = this._settleSlots;
+			const wins = this._settleWins;
+			const mask = size - 1;
+			const find = (id: EntityID, cid: number): number => {
+				let s = Math.imul((id as number) ^ (cid << 24), 0x9e3779b1);
+				s = (s ^ (s >>> 15)) & mask;
+				for (;;) {
+					const a = slots[s];
+					if (a === 0 || (addIds[a - 1] === id && (addDefs[a - 1].id as number) === cid)) return s;
+					s = (s + 1) & mask;
+				}
+			};
+			for (let i = 0; i < addLen; i++) {
+				const cid = addDefs[i].id as number;
+				if (removed[cid] === 1) slots[find(addIds[i], cid)] = i + 1;
+			}
 			const collecting = this._structuralObserverCount > 0;
 			const ev = this._obsEvents;
+			let keptRemoves = removeLen;
 			for (let i = removeLen - 1; i >= 0; i--) {
 				const id = removeIds[i];
 				const def = removeDefs[i];
-				const key = keyOf(id, def);
-				const add = lastAdd.get(key);
-				if (add === undefined || addWins.has(key)) continue;
-				const wins = add >= removeAt[i];
-				addWins.set(key, wins);
-				if (!wins || !collecting || !this.isAlive(id) || !this.hasComponent(id, def)) continue;
 				const cid = def.id as number;
-				if (metas[cid].obsRem) {
-					ev.remComp[ev.remLen] = cid;
-					ev.remEid[ev.remLen] = id as number;
-					ev.remLen++;
+				const slot = find(id, cid);
+				const add = slots[slot];
+				if (add === 0) {
+					removeIds[--keptRemoves] = id;
+					removeDefs[keptRemoves] = def;
+					continue;
 				}
-				if (metas[cid].obsAdd) {
-					ev.addComp[ev.addLen] = cid;
-					ev.addEid[ev.addLen] = id as number;
-					ev.addLen++;
+				if (wins[slot] === 0) {
+					wins[slot] = add - 1 >= removeAt[i] ? 1 : 2;
+					if (wins[slot] === 1 && collecting && this.isAlive(id) && this.hasComponent(id, def)) {
+						if (metas[cid].obsRem) {
+							ev.remComp[ev.remLen] = cid;
+							ev.remEid[ev.remLen] = id as number;
+							ev.remLen++;
+						}
+						if (metas[cid].obsAdd) {
+							ev.addComp[ev.addLen] = cid;
+							ev.addEid[ev.addLen] = id as number;
+							ev.addLen++;
+						}
+					}
+				}
+				if (wins[slot] === 2) {
+					removeIds[--keptRemoves] = id;
+					removeDefs[keptRemoves] = def;
 				}
 			}
-
+			if (keptRemoves > 0) {
+				for (let i = keptRemoves; i < removeLen; i++) {
+					removeIds[i - keptRemoves] = removeIds[i];
+					removeDefs[i - keptRemoves] = removeDefs[i];
+				}
+				this._deferred.removeLen = removeLen - keptRemoves;
+			}
+			// A dropped add leaves its verdict in the slot, so resolve every verdict before the compaction.
+			const drop =
+				this._settleDrop.length >= addLen
+					? this._settleDrop
+					: (this._settleDrop = new Uint8Array(addLen * 2));
+			for (let i = 0; i < addLen; i++) {
+				const cid = addDefs[i].id as number;
+				drop[i] = removed[cid] === 1 && wins[find(addIds[i], cid)] === 2 ? 1 : 0;
+			}
 			let kept = 0;
 			for (let i = 0; i < addLen; i++) {
-				if (addWins.get(keyOf(addIds[i], addDefs[i])) === false) continue;
+				if (drop[i] === 1) continue;
 				addIds[kept] = addIds[i];
 				addDefs[kept] = addDefs[i];
 				addValues[kept++] = addValues[i];
 			}
 			this._deferred.truncateAdds(kept);
-			kept = 0;
-			for (let i = 0; i < removeLen; i++) {
-				if (addWins.get(keyOf(removeIds[i], removeDefs[i])) === true) continue;
-				removeIds[kept] = removeIds[i];
-				removeDefs[kept++] = removeDefs[i];
+			// Twice the limit is the table of the largest queue that is kept.
+			if (size > 2 * MAX_KEPT_ENTRIES) {
+				this._settleSlots = new Int32Array(0);
+				this._settleWins = new Uint8Array(0);
 			}
-			this._deferred.removeLen = kept;
+			if (addLen > MAX_KEPT_ENTRIES) this._settleDrop = new Uint8Array(0);
 		}
 		// No pair is in both queues now, so any add queued from here on is the later one.
 		removeAt.fill(0, 0, this._deferred.removeLen);
