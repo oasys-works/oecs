@@ -1166,6 +1166,179 @@ const MUTANTS = [
 		devOnly: true,
 		find: `      if (DEV) accessCheck.assertDomainRead(domain);`,
 		to: `      if (false) accessCheck.assertDomainRead(domain);`
+	},
+	{
+		id: "the-rollback-keeps-the-rows",
+		what: "a rollback leaves the rows of each archetype as the failed frame left them",
+		first: "transact",
+		find: `      for (let i = 0; i < live.length; i++) live[i].loadRows(void 0);
+      const moved = host.shrinkColumns(this._rowCapacities);
+      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`,
+		to: `      const moved = false;
+      for (let i = archCount; i < live.length; i++) live[i].loadRows(void 0);`
+	},
+	{
+		id: "the-rollback-keeps-a-new-archetype-full",
+		what: "a rollback leaves the rows in an archetype that the failed frame made",
+		first: "transact",
+		find: `      for (let i = 0; i < live.length; i++) live[i].loadRows(void 0);
+      const moved = host.shrinkColumns(this._rowCapacities);
+      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`,
+		to: `      const moved = false;
+      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`
+	},
+	{
+		id: "the-rollback-drops-the-archetype-ticks",
+		what: "a rollback leaves the change tick of each column as the failed frame set it",
+		first: "transact",
+		find: `      this.changedTick[this.columnIds[i]] = save.ticks[i];`,
+		to: `      void save.ticks[i];`
+	},
+	{
+		id: "the-rollback-keeps-the-generations",
+		what: "a rollback leaves the generations of the destroyed entities",
+		first: "transact",
+		find: `      putPrefix(host.generations(), this._generations, highWater);`,
+		to: `      void this._generations;`
+	},
+	{
+		id: "the-rollback-keeps-the-free-list",
+		what: "a rollback leaves the free list and the live count of the failed frame",
+		first: "transact",
+		find: `      allocator.restoreHostState(free, aliveCount);`,
+		to: `      void free;`
+	},
+	{
+		id: "the-rollback-keeps-the-sparse-members",
+		what: "a rollback leaves the sparse stores as the failed frame left them",
+		first: "transact",
+		find: `        stores[i].loadMembers(i < sparseCount ? this._members[i] : void 0);`,
+		to: `        void sparseCount;`
+	},
+	{
+		id: "the-rollback-skips-the-reverse-index",
+		what: "a rollback does not build the reverse index of an exclusive relation",
+		first: "transact",
+		find: `      for (let r = 0; r < relationCount; r++) rels[r].rebuildReverse(createId);`,
+		to: `      void relationCount;`
+	},
+	{
+		id: "the-rollback-keeps-the-change-records",
+		what: "a rollback leaves the deferred queues and the change records of the failed frame",
+		first: "transact",
+		find: `      scheduling();`,
+		to: `      void scheduling;`
+	},
+	{
+		id: "the-rollback-skips-the-hooks",
+		what: "a rollback calls no onTransact hook",
+		first: "transact",
+		find: `      for (const put of hooks) attempt(put);`,
+		to: `      void hooks;`
+	},
+	{
+		id: "the-rollback-skips-the-plugin-stores",
+		what: "a rollback leaves the stores of a plugin",
+		first: "transact",
+		find: `      for (const [storage, bytes] of storages) attempt(() => storage.restore(bytes));`,
+		to: `      void storages;`
+	},
+	{
+		id: "the-rollback-keeps-the-run-ticks",
+		what: "a rollback leaves the last run tick of each system",
+		first: "transact",
+		find: `        this._lastRunTicks[i] = saved[i];`,
+		to: `        void saved[i];`
+	},
+	{
+		id: "the-rollback-keeps-the-observer-baseline",
+		what: "a rollback leaves the tick that each onSet observer last read",
+		first: "transact",
+		find: `      for (const [entry, tick] of baselines) entry.lastSetTick = tick;`,
+		to: `      void baselines;`
+	},
+	{
+		id: "the-rollback-keeps-the-observer-batches",
+		what: "a rollback leaves the observer calls that the failed flush had queued",
+		first: "transact",
+		find: `      this._clearBuckets(this._remBuckets);
+      this._clearBuckets(this._disBuckets);`,
+		to: `      void 0;`
+	},
+	{
+		id: "the-rollback-drops-the-host-commands",
+		what: "a rollback does not return the drained host commands",
+		first: "transact",
+		find: `      for (const cmd of saved) this._pending.push(cmd);`,
+		to: `      void saved;`
+	},
+	{
+		id: "the-rollback-keeps-the-recorded-commands",
+		what: "a rollback leaves the failed frame in the command log",
+		first: "transact",
+		find: `        recorded?.();`,
+		to: `        void recorded;`
+	},
+	{
+		id: "the-rollback-keeps-the-resources",
+		what: "a rollback leaves the resources that the failed frame wrote",
+		first: "transact",
+		find: `      this._values.clear();
+      for (const [key, value] of saved) this._values.set(key, value);`,
+		to: `      void saved;`
+	},
+	{
+		id: "transact-hides-the-error",
+		what: "a transact that rolled back does not throw",
+		first: "transact",
+		find: `        if (failed.length === 0) throw err;`,
+		to: `        if (failed.length === 0) return;`
+	},
+	{
+		id: "the-rollback-loses-the-queued-events",
+		what: "a rollback does not return the events that the host queued before the frame",
+		first: "transact",
+		find: `      for (const put of channels) put();`,
+		to: `      void channels;`
+	},
+	{
+		id: "the-rollback-never-clears-the-events",
+		what: "an event that a rollback returned stays for the next frame as well",
+		first: "transact",
+		find: `      for (const id of dirty) this._dirtyChannels.push(id);`,
+		to: `      void dirty;`
+	},
+	{
+		id: "the-pool-hides-a-kernel-fault",
+		what: "a kernel that throws in a worker does not fail the frame",
+		first: "transact",
+		find: `    if (failed !== 0) {
+      throw new ECSError(
+        "PARALLEL_KERNEL_FAILED"`,
+		to: `    if (false) {
+      throw new ECSError(
+        "PARALLEL_KERNEL_FAILED"`
+	},
+	{
+		id: "the-rollback-keeps-the-issued-indices",
+		what: "a rollback leaves the high-water mark of the entity indices",
+		first: "transact",
+		find: `      allocator.setHighWater(highWater);`,
+		to: `      void highWater;`
+	},
+	{
+		id: "the-rollback-keeps-the-claimed-memory",
+		what: "a rollback leaves the columns at the size that the failed frame gave them",
+		first: "transact",
+		find: `      const moved = host.shrinkColumns(this._rowCapacities);`,
+		to: `      const moved = false;`
+	},
+	{
+		id: "a-shrunk-store-grows-from-the-buffer-end",
+		what: "a store that gave memory back places the next column at the end of the buffer",
+		first: "transact",
+		find: `  if (old._shrunk === true || `,
+		to: `  if (`
 	}
 ];
 
@@ -1213,6 +1386,8 @@ const BATTERY = [
 	// pool is inert there. The worker itself runs the sources of the tree, and a
 	// mutant lives in the bundle. So this case reads the host half alone.
 	{ name: "workers", args: ["--workers"] },
+	// each tick fails and is retried. No other case calls `ecs.transact`.
+	{ name: "transact", args: ["--transact"] },
 	// the probes of the API surface. This case is last for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore
@@ -1300,7 +1475,10 @@ for (const m of MUTANTS) {
 	fs.writeFileSync(file, baseSrc.replace(m.find, m.to));
 
 	let caughtBy = null;
-	for (const c of BATTERY) {
+	// `first` names the case that should catch this mutant. The rest still run when it
+	// does not, so the hint saves time and cannot hide an escape.
+	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
+	for (const c of cases) {
 		const r = runOracle(file, c.args);
 		if (!r.ok) {
 			caughtBy = { case: c.name, ...reason(r.out) };

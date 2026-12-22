@@ -53,7 +53,7 @@
  * them, and it does not ignore them.
  */
 import { ROOT, MAX_PORTS, NO_SLOT, PORTS, TYPE_NAME, applyRewrite, reduces } from "./spec.mjs";
-import { mirrorF32Of, mirrorOf, mixDefaults, mixSchema } from "./mirror.mjs";
+import { MIRROR_INT_FIELDS, mirrorF32Of, mirrorOf, mixDefaults, mixSchema } from "./mirror.mjs";
 import { fingerprintEcs } from "./fingerprint.mjs";
 import { ageStepI32 } from "./kernels.mjs";
 import { aos } from "./aos.mjs";
@@ -76,6 +76,34 @@ const SLOT_F = ["s0", "s1", "s2"];
  * cohort that closes that gap. It has a limit, because the check is one call for
  * each id and for each relation. */
 const DEAD_COHORT = 64;
+
+/** The point after the last observer call of a tick. */
+export const LAST_POINT = "settle";
+
+/** Each place where a tick can throw. The `transact` arm must reach all of them. */
+export const FAULT_SITES = [
+	"link",
+	"rewrite-flush",
+	"rewrite",
+	"redex-add",
+	"redex-remove",
+	"cascade",
+	"entity-set",
+	"archetype-set",
+	"sparse-set",
+	"disable",
+	"enable",
+	"maintain",
+	"plugin-store",
+	"promote",
+	"epoch-roll",
+	"age",
+	"mark",
+	"unlink",
+	"kernel",
+	"memory-cap",
+	LAST_POINT
+];
 
 export class EcsNet {
 	/**
@@ -447,12 +475,14 @@ export class EcsNet {
 				}
 				this.observedRedex.add(e);
 				this.observerAdds++;
+				this._point("redex-add");
 			},
 			onRemove: (e) => {
 				if (!this.observedRedex.delete(e)) {
 					throw new Error(`observer: onRemove for ${e}, which was not queued`);
 				}
 				this.observerRemoves++;
+				this._point("redex-remove");
 			}
 		});
 
@@ -480,6 +510,7 @@ export class EcsNet {
 						throw new Error(`observer: record onRemove for ${e}, which was not logged`);
 					}
 					this.recordRemoves++;
+					this._point("cascade");
 				}
 			});
 		}
@@ -498,6 +529,7 @@ export class EcsNet {
 			onSet: (e) => {
 				this.setEntities.add(e);
 				this.setEntityCalls++;
+				this._point("entity-set");
 			}
 		});
 		// The same observer on `Seen`. Its records come from `cols.ticks` in a chunk
@@ -527,6 +559,7 @@ export class EcsNet {
 			access: { reads: [], writes: [] },
 			onSet: (e) => {
 				this.watchSetEntities.add(e);
+				this._point("sparse-set");
 			}
 		});
 		// An `onSet` observer with the granularity of an archetype fires one time for
@@ -556,6 +589,7 @@ export class EcsNet {
 			access: { reads: [], writes: [] },
 			onSet: (arch) => {
 				this.setAgeArchIds.add(arch.id);
+				this._point("archetype-set");
 			}
 		});
 
@@ -584,12 +618,14 @@ export class EcsNet {
 				}
 				this.observedDisabled.add(e);
 				this.disableCalls++;
+				this._point("disable");
 			},
 			onEnable: (e) => {
 				if (!this.observedDisabled.delete(e)) {
 					throw new Error(`observer: onEnable for ${e}, which was not quarantined`);
 				}
 				this.enableCalls++;
+				this._point("enable");
 			},
 			onRemove: (e) => {
 				this.observedDisabled.delete(e);
@@ -605,6 +641,13 @@ export class EcsNet {
 		this.EpochSignal = signalKey("net-epoch-roll");
 		ecs.events.register(this.RewriteEvent, ["rule", "a", "b"]);
 		ecs.events.registerSignal(this.EpochSignal);
+		// The host queues these before each tick, so a tick that fails must return them.
+		this.HostEvent = eventKey("net-host");
+		this.HostSignal = signalKey("net-host-signal");
+		ecs.events.register(this.HostEvent, ["n"]);
+		ecs.events.registerSignal(this.HostSignal);
+		this.drainedHostEvents = [];
+		this.drainedHostSignals = 0;
 		this.drainedEvents = [];
 		this.drainedSignals = 0;
 		/** The count of the commands that the harness put into the host queue. The
@@ -638,6 +681,7 @@ export class EcsNet {
 				// Both directions, both stores: the relation carries the endpoint agent,
 				// the column carries the port index on that agent.
 				ctx.addRelation(a, self.P[p], b);
+				self._point("link");
 				ctx.setField(a, self.Slot, SLOT_F[p], q);
 				ctx.addRelation(b, self.P[q], a);
 				ctx.setField(b, self.Slot, SLOT_F[q], p);
@@ -695,6 +739,7 @@ export class EcsNet {
 				// the following `setLink` calls address live rows, and fires the
 				// structural observers for everything queued so far.
 				self._ctx.flush();
+				self._point("rewrite-flush");
 			},
 			onLoop() {
 				self.loops++;
@@ -810,6 +855,7 @@ export class EcsNet {
 						this._chainTail = rec;
 						this.recByRef.set(step.rec, rec);
 					}
+					this._point("rewrite");
 				}
 				this._plan = [];
 				this._ctx = null;
@@ -879,6 +925,7 @@ export class EcsNet {
 						// so its expected set holds the disabled members as well.
 						this.watchStamped.add(e);
 					}
+					this._point("maintain");
 				}
 				// `_touched` stays for `net-aos`, which runs next and clears it.
 			}
@@ -917,6 +964,7 @@ export class EcsNet {
 						// purge takes the record first. The branch keeps the rule whole.
 						pair.remove(e);
 					}
+					this._point("plugin-store");
 				}
 				this._touched.clear();
 			}
@@ -943,6 +991,7 @@ export class EcsNet {
 				this.qFresh.forEachEntity((e) => {
 					ctx.commands.remove(e, this.Fresh);
 					ctx.commands.add(e, this.Age, float ? { ticks: 0, fticks: 0 } : { ticks: 0 });
+					this._point("promote");
 				});
 			}
 		});
@@ -988,6 +1037,7 @@ export class EcsNet {
 							}
 							// A signal is an event with no field. It counts the rolls.
 							ctx.emit(this.EpochSignal);
+							this._point("epoch-roll");
 						}
 					});
 
@@ -1032,6 +1082,7 @@ export class EcsNet {
 						const f = c.fticks;
 						for (let i = 0; i < count; i++) f[i] += dt;
 					}
+					this._point("age");
 				});
 			}
 		});
@@ -1275,6 +1326,7 @@ export class EcsNet {
 					ctx.markChanged(e, this.Touch);
 				}
 				this.markCalls += this._marks.length;
+				if (this._marks.length > 0) this._point("mark");
 			}
 		});
 
@@ -1324,6 +1376,7 @@ export class EcsNet {
 							ctx.removeRelation(rec, this.Produced, tgt);
 							this.unlinkAfter = ctx.hasRelation(rec, this.Produced);
 							this.unlinkCalls++;
+							this._point("unlink");
 						}
 					});
 
@@ -1341,6 +1394,8 @@ export class EcsNet {
 					this.drainedEvents.push([r.rule[i], r.a[i], r.b[i]]);
 				}
 				this.drainedSignals = ctx.readEvents(this.EpochSignal).length;
+				this.drainedHostEvents = ctx.readEvents(this.HostEvent).n.slice();
+				this.drainedHostSignals = ctx.readEvents(this.HostSignal).length;
 			}
 		});
 
@@ -1418,7 +1473,42 @@ export class EcsNet {
 			}
 		});
 
+		// Junk that a failed tick leaves behind and the retried tick never writes. With
+		// the same writes in both, a rollback that kept a change mark would look right.
+		const faultJunk = ecs.registerSystem({
+			name: "net-fault-junk",
+			reads: [],
+			writes: [this.Touch],
+			resourceWrites: [this.PhaseRes],
+			sparseWrites: [this.Watch],
+			spawns: [[this.TAG[ROOT], this.Slot, this.Touch, this.Seen, this.Quar, this.Mix, this.Fresh]],
+			fn: (ctx) => {
+				if (this.fault === null) return;
+				if (this.fault.site === "memory-cap") this._exceedCap(ctx);
+				const agents = [];
+				this.qAgentsAll.forEachEntity((e) => agents.push(e));
+				for (const e of agents) {
+					ctx.updateField(e, this.Touch, "seq", inc);
+					if (ctx.hasSparse(e, this.Watch)) ctx.setSparseField(e, this.Watch, "hits", 77);
+				}
+				ctx.setResource(this.PhaseRes, 99);
+				ctx.emit(this.EpochSignal);
+				ctx.emit(this.HostEvent, { n: -1 });
+				ctx.emit(this.HostSignal);
+			}
+		});
+
 		this._pendingRoll = null;
+		// The driver swaps this for a tick that fails and is retried.
+		this.step = null;
+		this.fault = null;
+		this.hostTouch = false;
+		this.faultKernel = false;
+		this.faultCap = false;
+		// The harness keeps its own state beside the world, so a rollback must return it.
+		ecs.onTransact(() => this._saveHarness());
+		// `aos` installs after `observers`, so this runs after the last `onSet` call.
+		ecs.aos.onSettle(() => this._point(LAST_POINT));
 		// PRE_UPDATE holds the apply system of the write seam at its head, because
 		// `installHostCommandSeam` ran first. The two systems below therefore read the
 		// state of the quarantine from before this tick's toggles, because a deferred
@@ -1465,7 +1555,8 @@ export class EcsNet {
 			{ system: verifyRead, ordering: { after: [ageTick] } },
 			// the row grain. It must run after each write of `Mix` of this tick. Every
 			// one of those is in UPDATE, so any place in POST_UPDATE serves.
-			rowGrainRead
+			rowGrainRead,
+			{ system: faultJunk, ordering: { after: [changeRead, verifyRead, rowGrainRead] } }
 		);
 		ecs.addSystems(this.censusPrePhase, censusPre);
 		ecs.addSystems(this.censusPostPhase, censusPost);
@@ -1695,8 +1786,170 @@ export class EcsNet {
 		// The one `Produced` pair that `net-unlink` removes on this tick, or `null`.
 		this._unlink = unlink;
 		if (quar !== null) this._enqueueQuarantine(quar);
-		this.ecs.update(1);
+		// A write from the host that changes no value. A failed tick reports it, and the
+		// retried tick must report it again.
+		if (this.hostTouch) {
+			for (const a of marks) {
+				const e = this.byRef.get(a);
+				if (e !== undefined) this.ecs.updateField(e, this.Touch, "seq", (v) => v);
+			}
+		}
+		for (const n of this.hostEvents()) this.ecs.events.emit(this.HostEvent, { n });
+		this.ecs.events.emit(this.HostSignal);
+		if (this.step === null) this.ecs.update(1);
+		else this.step();
 		this._tick++;
+	}
+
+	/** The values that the host queues before the tick `_tick`. */
+	hostEvents(tick = this._tick) {
+		return Array.from({ length: 1 + (tick % 3) }, (_, i) => tick * 10 + i);
+	}
+
+	// ── the faults ──────────────────────────────────────────────────────────
+	/** Turn the fault at the byte cap on. It makes the archetypes of `_exceedCap` now,
+	 * because `stateHash` folds an empty one, and a run with no fault never makes them. */
+	prepareCapFault(armed) {
+		const { ecs } = this;
+		const e = ecs.spawn();
+		ecs.addComponent(e, this.TAG[ROOT]);
+		ecs.addComponent(e, this.Slot, { s0: NO_SLOT, s1: NO_SLOT, s2: NO_SLOT });
+		ecs.addComponent(e, this.Touch, { seq: 0 });
+		ecs.addComponent(e, this.Seen, { n: 0 });
+		ecs.addComponent(e, this.Quar, { count: 0 });
+		ecs.addComponent(e, this.Mix, this._mixDefaults);
+		ecs.addComponent(e, this.Fresh);
+		ecs.despawn(e);
+		this.faultCap = armed;
+	}
+
+	/** Spawn until the store refuses to grow. The caller must have declared a cap. */
+	_exceedCap(ctx) {
+		for (let batch = 0; batch < 64; batch++) {
+			for (let i = 0; i < 1024; i++) {
+				ctx.commands.spawn(
+					this.TAG[ROOT],
+					this.Slot({ s0: NO_SLOT, s1: NO_SLOT, s2: NO_SLOT }),
+					this.Touch({ seq: 0 }),
+					this.Seen({ n: 0 }),
+					this.Quar({ count: 0 }),
+					this.Mix(this._mixDefaults),
+					this.Fresh
+				);
+			}
+			ctx.flush();
+		}
+	}
+
+	/**
+	 * A place where the driver can make a tick throw. `fault.seen` counts the calls
+	 * of each site, and the armed call throws `fault.error`.
+	 */
+	_point(site) {
+		const fault = this.fault;
+		if (fault === null) return;
+		const n = fault.seen.get(site) ?? 0;
+		fault.seen.set(site, n + 1);
+		if (site === fault.site && n === fault.at) throw fault.error;
+	}
+
+	/**
+	 * Save each field that a tick can change, and give the call that returns it.
+	 * A collection goes back in place, because the closures of the systems hold it.
+	 */
+	_saveHarness() {
+		const undo = [];
+		for (const key of Object.keys(this)) {
+			const live = this[key];
+			undo.push(() => {
+				this[key] = live;
+			});
+			if (live instanceof Set || live instanceof Map) {
+				const kept = [...live];
+				undo.push(() => {
+					live.clear();
+					if (live instanceof Set) for (const v of kept) live.add(v);
+					else for (const [k, v] of kept) live.set(k, v);
+				});
+			} else if (Array.isArray(live)) {
+				const kept = live.slice();
+				undo.push(() => {
+					live.length = 0;
+					for (const v of kept) live.push(v);
+				});
+			} else if (ArrayBuffer.isView(live)) {
+				const kept = live.slice();
+				undo.push(() => live.set(kept));
+			}
+		}
+		for (const store of [this.kin, this.pair]) {
+			const { purgedRecords, removed } = store;
+			undo.push(() => Object.assign(store, { purgedRecords, removed }));
+		}
+		return () => {
+			for (const put of undo) put();
+		};
+	}
+
+	/**
+	 * The state of the world as named lists, in row order. The driver compares two of
+	 * these around a tick that failed. It reads the ECS alone, so it needs no model,
+	 * and it covers the float arm, which has no `stateHash`.
+	 */
+	imprint() {
+		const ecs = this.ecs;
+		const ids = (query) => {
+			const out = [];
+			query.forEachEntity((e) => out.push(e));
+			return out;
+		};
+		const agents = ids(this.qAgentsAll);
+		const fields = this.float ? [...MIRROR_INT_FIELDS, "mf32"] : MIRROR_INT_FIELDS;
+		const relations = [
+			...this.P,
+			...(this.prov === null
+				? []
+				: [this.InEpoch, this.Produced, this.EpochAncestors, this.PrevRec])
+		];
+		const out = {
+			"entity count": [ecs.entityCount],
+			"state hash": this.hashable ? [ecs.snapshots.stateHash()] : [],
+			"agent rows": agents,
+			"enabled rows": ids(this.qAgents),
+			"Redex rows": ids(this.qRedexAll),
+			"Tainted rows": ids(this.qTainted),
+			"Watch members": ids(this.qWatchAll),
+			"Watch.hits": ids(this.qWatchAll).map((e) => ecs.getSparseField(e, this.Watch, "hits")),
+			"Fresh flags": agents.map((e) => ecs.hasComponent(e, this.Fresh)),
+			"Age.ticks": agents.map((e) =>
+				ecs.hasComponent(e, this.Age) ? ecs.getField(e, this.Age, "ticks") : -1
+			),
+			"Age.fticks": this.float
+				? agents.map((e) =>
+						ecs.hasComponent(e, this.Age) ? ecs.getField(e, this.Age, "fticks") : -1
+					)
+				: [],
+			"Touch.seq": agents.map((e) => ecs.getField(e, this.Touch, "seq")),
+			"Seen.n": agents.map((e) => ecs.getField(e, this.Seen, "n")),
+			"Quar.count": agents.map((e) => ecs.getField(e, this.Quar, "count")),
+			Slot: agents.flatMap((e) => SLOT_F.map((f) => ecs.getField(e, this.Slot, f))),
+			Mix: agents.flatMap((e) => fields.map((f) => ecs.getField(e, this.Mix, f))),
+			"Kin records": this.kin.members().flatMap((e) => [e, this.kin.get(e, "seq")]),
+			"Pair records": this.pair.members().flatMap((e) => [e, this.pair.get(e, "seq")]),
+			"phase resource": [ecs.resources.get(this.PhaseRes)],
+			"queued host commands": [this.queue.pendingCount]
+		};
+		relations.forEach((rel, i) => {
+			out[`pairs of relation ${i}`] = ecs.relations
+				.pairsOf(rel)
+				.map(([s, t]) => `${s}>${t}`)
+				.sort();
+		});
+		if (this.prov !== null) {
+			out["Record rows"] = ids(this.qRecords);
+			out["Epoch rows"] = ids(this.qEpochs);
+		}
+		return out;
 	}
 
 	/**

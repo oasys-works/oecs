@@ -7,12 +7,12 @@
  * closed form, the invariant of the confluence, a short run with much change, and each
  * layer for the change detection, the row partition, the write seam and the deep walks.
  *
- * This file is not part of `pnpm test`, and it is not part of the release gate.
+ * This file is part of `pnpm verify`, and it is not part of `pnpm test`.
  * The root `vitest.config.ts` collects `src/**` and nothing else, and a file outside
  * the `include` list of a configuration cannot run, not even by its name. Run this
  * file through the configuration next to it:
  *
- *   pnpm exec vitest run --config bench/net-oracle/vitest.config.ts
+ *   pnpm test:oracle
  *
  * The reason to keep a vitest file at all, beside `run.mjs`: vitest resolves the
  * sources in `src/` directly, and it defines `__DEV__ = true`. Therefore this file
@@ -41,7 +41,16 @@ import { observers } from "../../src/plugins/observers";
 import { workers } from "../../src/plugins/workers";
 import { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
-import { confluence, lockstep, memoryArms, refOnly, runCase, workersArm } from "./driver.mjs";
+import {
+	confluence,
+	lockstep,
+	memoryArms,
+	refOnly,
+	runCase,
+	transactArms,
+	workersArm
+} from "./driver.mjs";
+import { FAULT_SITES } from "./world.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import { PROBES } from "./surface.mjs";
 
@@ -462,6 +471,23 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 		// The pool took every pass, and the body of the system never ran there.
 		expect(r.pooled.ageSequentialRuns).toBe(0);
 		expect(r.sequential.ageSequentialRuns).toBe(r.sequential.ticks);
+	});
+
+	it("a run where each tick fails and is retried equals a run with no fault", async () => {
+		const r = await transactArms(lib, {
+			spec: assertNetSpecValid(dupTree(5)),
+			cap: 2 * 1024 * 1024,
+			seed: 1,
+			maxBatch: 4,
+			verifyEvery: 1,
+			snapEvery: 8,
+			steps: 100000
+		});
+		expect(r.faults.size).toBe(FAULT_SITES.length);
+		for (const { clean, faulty } of r.arms) {
+			expect(faulty.finalHash).toBe(clean.finalHash);
+			expect(faulty.faults.get("settle")).toBe(faulty.ticks);
+		}
 	});
 });
 

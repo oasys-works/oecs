@@ -135,6 +135,7 @@
  *   node bench/net-oracle/run.mjs --surface            # the probes for the API surface
  *   node bench/net-oracle/run.mjs --memory             # the store base, the cap and the fixed buffer
  *   node bench/net-oracle/run.mjs --workers            # one system across a pool
+ *   node bench/net-oracle/run.mjs --transact           # each tick fails, goes back, and is retried
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -179,6 +180,8 @@
  *                  the case does not fit inside
  *   --workers      run the arm for the pool alone: the age bump of the net as a
  *                  `js` kernel across two workers, against the same run with no pool
+ *   --transact     run the arms for `ecs.transact` alone: each tick fails two times
+ *                  and is retried, against the same run with no fault
  *   --quiet        less per-case detail
  *
  * The default build is a development build, and the released package is not. A
@@ -201,6 +204,7 @@ import {
 	memoryArms,
 	report,
 	runCase,
+	transactArms,
 	workersArm
 } from "./driver.mjs";
 import { runSurface } from "./surface.mjs";
@@ -343,6 +347,35 @@ async function runWorkersArm(lib, pressure) {
 	return { cases: 2 };
 }
 
+/** Each tick fails two times and is retried, on six worlds. `pressure` may be
+ * `null`, which is the `--transact` arm. */
+async function runTransactArms(lib, pressure) {
+	const spec = assertNetSpecValid(dupTree(5));
+	const r = await transactArms(lib, {
+		spec,
+		cap: 2 * 1024 * 1024,
+		workerUrl: WORKER_ENTRY,
+		seed: OPT.seed,
+		maxBatch: Math.min(OPT.batch, 4),
+		verifyEvery: 1,
+		snapEvery: 8,
+		steps: OPT.steps,
+		compactEvery: OPT.compactEvery,
+		fpEvery: OPT.fp,
+		phaseEvery: OPT.phase
+	});
+	for (const arm of r.arms) {
+		report(arm.label, arm.faulty);
+		if (pressure !== null) pressure.absorb(spec, arm.faulty);
+	}
+	const total = [...r.faults.values()].reduce((a, b) => a + b, 0);
+	console.log(
+		`  ${"the transact arms".padEnd(26)} ${total} failed ticks at ${r.faults.size} sites went back, ` +
+			`${r.withNewArchetype} of them after a new archetype`
+	);
+	return { cases: r.arms.length * 2 };
+}
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -368,6 +401,9 @@ try {
 		// inert there.
 		console.log(`net-oracle workers arm (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runWorkersArm(lib, null)).cases;
+	} else if (argv.includes("--transact")) {
+		console.log(`net-oracle transact arms (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runTransactArms(lib, null)).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -784,6 +820,7 @@ try {
 		// oracle, and the pair of runs must agree on every number.
 		const par = await runWorkersArm(lib, pressure);
 		cases += par.cases;
+		cases += (await runTransactArms(lib, pressure)).cases;
 
 		// 6. The probes for the API surface. Each one is small, and each one has an
 		//    exact expected value. They cover the parts of the API that a net which

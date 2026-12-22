@@ -15,8 +15,9 @@
 import { applyRewrite, assertRulesLinear, rng, PORTS, ROOT, RULE_ID, TYPE_NAME } from "./spec.mjs";
 import { RefNet } from "./ref.mjs";
 import { RefProv } from "./prov.mjs";
-import { EcsNet, WORKER_URL } from "./world.mjs";
+import { EcsNet, FAULT_SITES, LAST_POINT, WORKER_URL } from "./world.mjs";
 import { fingerprintRef } from "./fingerprint.mjs";
+import { FAULT_DT } from "./kernels.mjs";
 import {
 	BORN,
 	BORN_F32,
@@ -105,7 +106,12 @@ export function lockstep(
 		// is one more scan, so a large case gives the checkpoints a cadence of their
 		// own. Refer to `fingerprintCheck`.
 		fpEvery = 1,
-		phaseEvery = 1
+		phaseEvery = 1,
+		// a tick that fails two times and is then retried, at each `faultEvery` ticks
+		// (`0` is never). Refer to `faultTick`.
+		faultEvery = 0,
+		// write each marked agent from the host before the tick. Refer to `transactArm`.
+		hostTouch = false
 	}
 ) {
 	const rand = rng(seed);
@@ -118,6 +124,8 @@ export function lockstep(
 	// The marks for the change detection have their own generator, for the same
 	// reason. Refer to `makeMarks`.
 	const markRand = rng((seed ^ 0x1d872b41) >>> 0);
+	// The faults too, so a run with them plans the same ticks as a run with none.
+	const faultRand = rng((seed ^ 0x3c6ef372) >>> 0);
 	const ref = RefNet.load(spec);
 	const provRef = prov === null ? null : new RefProv(prov);
 	const world =
@@ -230,7 +238,20 @@ export function lockstep(
 		// build has none, and a run on it cannot count a checkpoint.
 		fpChecks: 0,
 		phaseChecks: 0,
-		phaseSink: false
+		phaseSink: false,
+		// the ticks that failed and went back, by the site of the fault
+		faults: new Map(),
+		// the failed ticks that had already made a new archetype
+		faultsWithNewArchetype: 0,
+		// what each tick reported as changed, for the comparison of two runs
+		changeTrace: []
+	};
+	const armFaults = (where) => {
+		const on = faultEvery > 0 && (stats.ticks + 1) % faultEvery === 0;
+		world.step = on ? () => faultTick(where, world, faultRand, stats) : null;
+		// A rollback builds the reverse index again, as a restore does. Each key that
+		// `compact()` reclaimed is then back.
+		if (on && provRef !== null) provRef.noteRestored();
 	};
 
 	while (stats.rewrites < steps) {
@@ -349,6 +370,8 @@ export function lockstep(
 		stats.markCalls += marks.length;
 		// The explicit unlink of one `Produced` pair, on the same cadence.
 		const unlink = deep ? makeUnlink(markRand, provRef) : null;
+		armFaults(`${label} tick ${stats.ticks + 1}`);
+		world.hostTouch = hostTouch;
 		world.runTick(plan, roll, quarPlan, phase, deep, marks, unlink);
 		if (unlink !== null) {
 			// The model applies the same removal. The comparison of the `Produced` set in
@@ -361,6 +384,7 @@ export function lockstep(
 		stats.ticks++;
 
 		const where = `${label} tick ${stats.ticks} (rewrite ${stats.rewrites})`;
+		if (hostTouch) stats.changeTrace.push(changeReport(world));
 
 		// The set of agents that this tick wrote, from the reference. It must be taken
 		// every tick. A tick that left it in place would give the union of two ticks.
@@ -526,6 +550,9 @@ export function lockstep(
 			// count. The ROOT still ages, so the reading of `Age.ticks` still moves.
 			const idleLive = ref.live;
 			const idleRootAge = ref.ageOf(rootRef);
+			armFaults(`${label} idle tick ${k + 1}`);
+			// The tail asserts that no archetype changes, so the host must not write one.
+			world.hostTouch = false;
 			world.runTick([], null, release, -1, true, idleMarks);
 			ref.ageTick();
 			stats.ticks++;
@@ -544,6 +571,7 @@ export function lockstep(
 				quiesce: k >= IDLE_TAIL - 2,
 				marked: idleMarks
 			});
+			hostEventCheck(iw, world, fail);
 			censusCheck(iw, world, fail, {
 				liveAtStart: idleLive,
 				liveAfterPlan: idleLive,
@@ -1478,6 +1506,19 @@ export function censusCheck(where, world, fail, { liveAtStart, liveAfterPlan, ro
 }
 
 // ── the event oracle ────────────────────────────────────────────────────────
+/** The events that the host queued before the tick. The tick must read each one in
+ * order, and none from another tick. */
+export function hostEventCheck(where, world, fail) {
+	const want = world.hostEvents(world._tick - 1);
+	const got = world.drainedHostEvents;
+	if (got.length !== want.length || got.some((v, i) => v !== want[i])) {
+		fail(where, `the tick read the host events [${got}], and the host queued [${want}]`);
+	}
+	if (world.drainedHostSignals !== 1) {
+		fail(where, `the tick read ${world.drainedHostSignals} host signals, and the host queued 1`);
+	}
+}
+
 /**
  * The channel of the events, against the plan of the tick.
  *
@@ -1515,6 +1556,7 @@ export function eventCheck(where, world, plan, roll, fail) {
 			);
 		}
 	}
+	hostEventCheck(where, world, fail);
 	const wantSignals = roll === null ? 0 : 1;
 	if (world.drainedSignals !== wantSignals) {
 		fail(where, `the signal gave a count of ${world.drainedSignals}, want ${wantSignals}`);
@@ -2331,6 +2373,217 @@ export async function workersArm(lib, spec, { count, workerUrl = WORKER_URL, ...
 	return { sequential, pooled, count };
 }
 
+// ── a tick that fails, goes back, and runs again ────────────────────────────
+/**
+ * Run one tick under `ecs.transact` until it lands: two attempts that throw or more,
+ * and then one that does not.
+ *
+ * The first fault is after the last observer call, so the whole tick must go back.
+ * That attempt also counts the calls of each site. The second fault is at a random
+ * call of the site with the fewest faults so far, so each run spreads over the sites.
+ *
+ * A world with a pool also fails inside the kernel of a worker, and a world with a
+ * byte cap also fails at that cap.
+ *
+ * After each fault the caller must get the error of that fault, and the world must
+ * equal its imprint from before the tick.
+ */
+export function faultTick(where, world, rand, stats) {
+	const { ecs } = world;
+	const before = world.imprint();
+	const archetypes = ecs.archetypeCount;
+	// `category` names an error that the engine makes itself. With none, the caller
+	// must get the injected error.
+	const attempt = (site, { at = 0, dt = 1, category = null } = {}) => {
+		const w = `${where} [ecs transact, fault at ${site}#${at}]`;
+		const error = new Error(`injected fault at ${site}#${at}`);
+		const fault = { site, at, error, seen: new Map() };
+		world.fault = fault;
+		let thrown = null;
+		try {
+			ecs.transact(dt);
+		} catch (err) {
+			thrown = err;
+		}
+		world.fault = null;
+		if (thrown === null) fail(w, `the tick landed, and the fault did not reach the caller`);
+		if (category === null ? thrown !== error : thrown.category !== category) {
+			fail(w, `the caller got another error, want ${category ?? error.message}: ${thrown.message}`);
+		}
+		let after;
+		try {
+			after = world.imprint();
+		} catch (err) {
+			fail(w, `the world cannot be read after the rollback: ${err.message}`);
+		}
+		// `stateHash` folds an empty archetype too, and a rollback keeps one that the
+		// failed tick made. The lists below still hold every row of the world.
+		if (ecs.archetypeCount !== archetypes) after["state hash"] = before["state hash"];
+		for (const name of Object.keys(before)) {
+			const want = before[name];
+			const got = after[name];
+			const i = want.findIndex((v, k) => v !== got[k]);
+			if (i < 0 && got.length === want.length) continue;
+			const entry = i < 0 ? want.length : i;
+			fail(
+				w,
+				`the rollback did not return the ${name}: entry ${entry} was ${want[entry]} and is ` +
+					`${got[entry]} (${want.length} entries before, ${got.length} after)`
+			);
+		}
+		stats.faults.set(site, (stats.faults.get(site) ?? 0) + 1);
+		return fault.seen;
+	};
+	const seen = attempt(LAST_POINT);
+	if (ecs.archetypeCount > archetypes) stats.faultsWithNewArchetype++;
+	let site = null;
+	for (const s of FAULT_SITES) {
+		if (s === LAST_POINT || !seen.has(s)) continue;
+		if (site === null || (stats.faults.get(s) ?? 0) < (stats.faults.get(site) ?? 0)) site = s;
+	}
+	if (site !== null) attempt(site, { at: Math.floor(rand() * seen.get(site)) });
+	if (world.faultKernel) attempt("kernel", { dt: FAULT_DT, category: "PARALLEL_KERNEL_FAILED" });
+	if (world.faultCap) attempt("memory-cap", { category: "STORE_CAP_EXCEEDED" });
+	ecs.transact(1);
+}
+
+/** What one tick reported as changed, as text. The model bounds these sets from
+ * below, and two runs of one net must agree on them exactly. */
+function changeReport(world) {
+	return [
+		world.setArchSigs,
+		world.setAgeArchIds,
+		world.changedTouchSigs,
+		world.changedTouchAllSigs,
+		world.changedAgeArchIds
+	]
+		.map((set) => [...set].sort().join(","))
+		.join(" / ");
+}
+
+/**
+ * The same net two times: one run with no fault, and one run where each tick fails
+ * two times first. The two runs must end as one world.
+ *
+ * Both runs get the complete oracle. So a fault that leaves the change detection, the
+ * observers, the events or the run conditions out of step is a divergence at the
+ * retried tick. The comparison of the two runs reads what the model cannot hold: the
+ * allocation of the entity ids, through `stateHash`, and the count of the calls.
+ */
+export async function transactArm(
+	lib,
+	spec,
+	{ label, allocator, faultCap = false, pool = null, ...opts }
+) {
+	const run = async (name, faultEvery) => {
+		const world = new EcsNet(lib, {
+			strict: true,
+			prov: opts.prov,
+			float: opts.float,
+			record: opts.record,
+			sab: opts.sab,
+			maxBytes: opts.maxBytes,
+			allocator: allocator?.(),
+			parallel: pool !== null
+		});
+		if (faultCap) world.prepareCapFault(faultEvery > 0);
+		world.faultKernel = pool !== null;
+		const attached = pool === null ? null : await world.ecs.workers.attach(pool);
+		try {
+			return runCase(lib, spec, {
+				...opts,
+				label: `${label}, ${name} ${spec.name}`,
+				parallel: pool !== null,
+				world,
+				faultEvery,
+				hostTouch: true
+			});
+		} finally {
+			await attached?.detach();
+		}
+	};
+	const clean = await run("no fault", 0);
+	const faulty = await run("each tick fails", 1);
+	if (pool !== null && faulty.ageSequentialRuns !== 0) {
+		fail(label, `the sequential body ran ${faulty.ageSequentialRuns} times in a world with a pool`);
+	}
+	const where = `the transact arm, ${label} [ecs]`;
+	for (const key of [
+		"finalHash",
+		"rewrites",
+		"ticks",
+		"live",
+		"observerAdds",
+		"observerRemoves",
+		"recordAdds",
+		"recordRemoves",
+		"setEntityCalls",
+		"setArchCalls",
+		"disableCalls",
+		"enableCalls",
+		"gatedRuns",
+		"storagePurged",
+		"storageJoins"
+	]) {
+		if (clean[key] !== faulty[key]) {
+			fail(where, `${key} is ${clean[key]} with no fault, and ${faulty[key]} with faults`);
+		}
+	}
+	const at = clean.changeTrace.findIndex((report, i) => report !== faulty.changeTrace[i]);
+	if (at >= 0) {
+		fail(
+			where,
+			`tick ${at + 1} reported these changes with no fault: ${clean.changeTrace[at]}\n` +
+				`    and these after a rollback: ${faulty.changeTrace[at]}`
+		);
+	}
+	if (clean.canonical.form !== faulty.canonical.form) {
+		fail(where, `the normal form with faults differs from the form with none`);
+	}
+	return { clean, faulty };
+}
+
+/** The profiles of the `transact` arm. `cap` is the byte ceiling of the two arms
+ * that also fail at that ceiling. A rollback does not return the bytes that the
+ * failed tick took, so the net must fit in what is left. The short window prunes an epoch
+ * in a short run, so a tick can fail in a cascade. */
+export async function transactArms(
+	lib,
+	{ spec, cap, workerUrl = WORKER_URL, prov = { epochEvery: 3, retain: 2 }, ...opts }
+) {
+	const arms = [];
+	for (const arm of [
+		{ label: "transact, the default world", record: true },
+		{ label: "transact, f64", float: true, snapEvery: 0 },
+		{ label: "transact, SharedArrayBuffer", sab: true },
+		{ label: "transact, a byte cap", sab: true, maxBytes: cap, faultCap: true },
+		{
+			label: "transact, a fixed buffer",
+			allocator: () => lib.fixedSabAllocator(cap),
+			maxBytes: cap,
+			faultCap: true
+		},
+		{ label: "transact, 2 workers", sab: true, pool: { count: 2, workerUrl } }
+	]) {
+		arms.push({ label: arm.label, ...(await transactArm(lib, spec, { ...opts, prov, ...arm })) });
+	}
+
+	const faults = new Map();
+	let withNewArchetype = 0;
+	for (const { faulty } of arms) {
+		withNewArchetype += faulty.faultsWithNewArchetype;
+		for (const [site, n] of faulty.faults) faults.set(site, (faults.get(site) ?? 0) + n);
+	}
+	const missing = FAULT_SITES.filter((site) => !faults.has(site));
+	if (missing.length > 0) {
+		fail("the transact arms non-vacuity", `no tick failed at: ${missing.join(", ")}`);
+	}
+	if (withNewArchetype === 0) {
+		fail("the transact arms non-vacuity", `no failed tick had made a new archetype`);
+	}
+	return { arms, faults, withNewArchetype };
+}
+
 // ── the cap on the backing ──────────────────────────────────────────────────
 /**
  * A byte ceiling that the net outgrows must refuse a grow, by name.
@@ -2797,7 +3050,9 @@ export function runCase(
 		parallel,
 		world,
 		fpEvery,
-		phaseEvery
+		phaseEvery,
+		faultEvery,
+		hostTouch
 	}
 ) {
 	const pre = refOnly(spec, seed, steps);
@@ -2821,7 +3076,9 @@ export function runCase(
 		parallel,
 		world,
 		fpEvery,
-		phaseEvery
+		phaseEvery,
+		faultEvery,
+		hostTouch
 	});
 	if (pre.normalised !== stats.normalised) {
 		fail(label, `reference-only run ${pre.normalised ? "normalised" : "capped"}, lockstep did not`);

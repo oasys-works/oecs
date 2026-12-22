@@ -190,7 +190,8 @@ export function aos(lib) {
 						const store = new AosStore(lib, name, fields);
 						host.registerStorage(store);
 						return store;
-					}
+					},
+					onSettle: (fn) => host.onSettle(fn)
 				}
 			};
 		}
