@@ -52,7 +52,7 @@ export class RelationService implements RelationHooks {
 	// index and multi-target forward sets. Layered on the sparse storage class,
 	// so add, remove and re-target of a pair cause no archetype transition.
 	private readonly _relations: RelationStore[] = [];
-	// True once any relation registers a non-`orphan` `onDeleteTarget` policy.
+	// True once any relation registers a non-`keep` `onDeleteTarget` policy.
 	// Gates the target-role cleanup branch in both of the Store's
 	// destroy paths so the common case (no cleanup policies) leaves the destroy
 	// hot path untouched, mirrors the Store's `count > 0` and sparse-store gates.
@@ -87,7 +87,7 @@ export class RelationService implements RelationHooks {
 		return this._relations.length;
 	}
 
-	/** Whether any relation registered a non-`orphan` `onDeleteTarget` policy,
+	/** Whether any relation registered a non-`keep` `onDeleteTarget` policy,
 	 * the destroy paths' gate for `cleanupTarget`. */
 	public get hasTargetCleanup(): boolean {
 		return this._hasTargetCleanup;
@@ -101,7 +101,7 @@ export class RelationService implements RelationHooks {
 	 * forward index the relation owns. The two cardinalities are mutually
 	 * exclusive. `onDeleteTarget` selects the cleanup policy run when a target
 	 * is destroyed, `delete` (cascade-destroy sources), `clear` (drop the link,
-	 * sources survive), or `orphan` (default: leave it dangling). See
+	 * sources survive), or `keep` (default: leave it dangling). See
 	 * `relation_store.ts`.
 	 *
 	 * The backing sparse store is resolved and handed to the relation so it can
@@ -130,7 +130,7 @@ export class RelationService implements RelationHooks {
 		this._relations.push(
 			createRelationStore(exclusive, sparse, this._host.sparseStoreOf(sparse), onDeleteTarget)
 		);
-		if (onDeleteTarget !== "orphan") this._hasTargetCleanup = true;
+		if (onDeleteTarget !== "keep") this._hasTargetCleanup = true;
 		return unsafeCast<RelationDef>(id);
 	}
 
@@ -276,7 +276,7 @@ export class RelationService implements RelationHooks {
 	 * sparse-match path. Exclusive relations back a `{ target: f64 }` sparse
 	 * component, multi a tag. Both carry per-source membership, so "has any
 	 * `(R, *)` pair" is exactly membership in this store (including an
-	 * orphan-dangling source, whose membership row persists, consistent with
+	 * dangling source, whose membership row persists, consistent with
 	 * `pairsOf`). The def is engine-owned and never handed to callers. This hands
 	 * the query builder only its erased id for the `sparseIncludes` list. */
 	public relationBackingSparseId(def: RelationDef): SparseComponentID {
@@ -353,14 +353,14 @@ export class RelationService implements RelationHooks {
 
 	/** Reclaim reverse-index memory: drop every relation's reverse entries whose
 	 * **target** has been destroyed, returning the total dropped across all
-	 * relations. Under the default `orphan` policy a destroyed target
+	 * relations. Under the default `keep` policy a destroyed target
 	 * leaves its reverse entry intact until each source re-targets or dies, so a
-	 * long-lived source that orphan-points at a churn of short-lived targets and
+	 * long-lived source that points at a churn of short-lived targets and
 	 * never re-targets accumulates dead-target keys without bound. This cold-path
 	 * hook drops them on demand, call it at scene or snapshot boundaries.
 	 *
 	 * Purely a memory reclaim with no observable state change: forward links stay
-	 * dangling (so `orphan`'s `targetOf`-returns-the-dead-handle contract is
+	 * dangling (so `keep`'s `targetOf`-returns-the-dead-handle contract is
 	 * unchanged), `stateHash` is unaffected (the reverse index is derived, never
 	 * folded), and the dropped entries are faithfully rebuilt by snapshot and restore
 	 * from the surviving forward links (the snapshot plugin's
@@ -395,7 +395,7 @@ export class RelationService implements RelationHooks {
 	 * relation and `RELATION_CYCLE` on a cycle (both `DEV`-only, in production
 	 * a cycle stops at the repeated node).
 	 *
-	 * **Dangling links terminate the chain.** Under the `orphan` policy a source
+	 * **Dangling links terminate the chain.** Under the `keep` policy a source
 	 * keeps pointing at a destroyed target (a dead handle). The walk must *not*
 	 * advance through such a handle: the backing store is keyed by entity
 	 * **index**, so reading the dead handle's index would return whatever now
@@ -449,7 +449,7 @@ export class RelationService implements RelationHooks {
 
 	/** The root of `src`'s exclusive-relation chain, the last entity of
 	 * `ancestorsOf` (the one with no `R`-target). `src` itself when it has no
-	 * target. If the chain ends in a dangling dead target handle (orphan policy),
+	 * target. If the chain ends in a dangling dead target handle (keep policy),
 	 * that handle is the root, `isAlive`-check the result if dangling links are
 	 * possible. Same `DEV` guards as `ancestorsOf`. */
 	public rootOf(src: EntityID, def: RelationDef): EntityID {
@@ -526,17 +526,17 @@ export class RelationService implements RelationHooks {
 	 *    `rs.unlink(src, targetId)` (exclusive drops the row, multi removes the
 	 *    target from the set, dropping membership when it empties). Sources
 	 *    survive, the cardinality bookkeeping is the relation's, not branched here.
-	 *  - **`orphan`**, skipped (the link is left dangling, safe because the
+	 *  - **`keep`**, skipped (the link is left dangling, safe because the
 	 *    reverse key carries the generation).
 	 *
 	 * `sourcesOf` returns a fresh snapshot, so mutating the reverse index while
 	 * iterating is safe. Gated by the caller on `hasTargetCleanup`, so the
-	 * whole walk is skipped when no relation opts into a non-`orphan` policy. */
+	 * whole walk is skipped when no relation opts into a non-`keep` policy. */
 	public cleanupTarget(targetId: EntityID, cascade: EntityID[]): void {
 		const rels = this._relations;
 		for (let r = 0; r < rels.length; r++) {
 			const rs = rels[r];
-			if (rs.onDeleteTarget === "orphan") continue;
+			if (rs.onDeleteTarget === "keep") continue;
 			const sources = rs.sourcesOf(targetId);
 			if (sources.length === 0) continue;
 			if (rs.onDeleteTarget === "delete") {

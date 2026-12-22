@@ -1,5 +1,5 @@
 /**
- * The row grain of change detection: `cols.ticks(def)`, the row tick plane,
+ * The row grain of change detection: `cols.ticksMut(def)`, the row tick plane,
  * and the two-source drain (`Store.drainSet`) behind an entity-level onSet.
  */
 import { describe, expect, it } from "vitest";
@@ -37,7 +37,7 @@ function world() {
 const idx = (ids: EntityID[], ...at: number[]) =>
 	at.map((i) => getEntityIndex(ids[i])).sort((a, b) => a - b);
 
-describe("cols.ticks, the row record", () => {
+describe("cols.ticksMut, the row record", () => {
 	it("fires once per stamped row, in entity order, and never for a row left alone", () => {
 		const { ecs, Pos, ids, fired } = world();
 		const q = ecs.query(Pos);
@@ -46,7 +46,7 @@ describe("cols.ticks, the row record", () => {
 			fn: () => {
 				q.forEachColumns((cols, n) => {
 					const { x } = cols.mut(Pos);
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) {
 						if (i % 2 === 1) {
 							x[i] = i;
@@ -71,7 +71,7 @@ describe("cols.ticks, the row record", () => {
 			fn: () => {
 				q.forEachColumns((cols) => {
 					cols.mut(Pos);
-					cols.ticks(Pos);
+					cols.ticksMut(Pos);
 				});
 			}
 		});
@@ -93,7 +93,7 @@ describe("cols.ticks, the row record", () => {
 			...openAccess([Pos]),
 			fn: (ctx) => {
 				plain.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[0]) t[i] = cols.tick;
 				});
 				ctx.markChanged(ids[5], Pos);
@@ -113,7 +113,7 @@ describe("cols.ticks, the row record", () => {
 			fn: (ctx) => {
 				ctx.setField(ids[2], Pos, "x", 7);
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[2]) t[i] = cols.tick;
 				});
 				ctx.setField(ids[2], Pos, "x", 8);
@@ -134,7 +134,7 @@ describe("cols.ticks, the row record", () => {
 			fn: () => {
 				if (!stampAll) return;
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) t[i] = cols.tick;
 				});
 			}
@@ -161,7 +161,7 @@ describe("cols.ticks, the row record", () => {
 			...openAccess([Pos, Tag]),
 			fn: (ctx) => {
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[3]) t[i] = cols.tick;
 				});
 				ctx.commands.add(ids[3], Tag);
@@ -181,7 +181,7 @@ describe("cols.ticks, the row record", () => {
 			...openAccess([Pos]),
 			fn: (ctx) => {
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[4]) t[i] = cols.tick;
 				});
 				ctx.commands.despawn(ids[4]);
@@ -203,7 +203,7 @@ describe("cols.ticks, the row record", () => {
 			...openAccess([Pos]),
 			fn: (ctx) => {
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[5]) t[i] = cols.tick;
 				});
 				ctx.commands.despawn(ids[0]);
@@ -240,7 +240,7 @@ describe("cols.ticks, the row record", () => {
 		// A host stamp, then enough host spawns to grow the archetype past its
 		// column capacity, then the drain.
 		q.forEachColumns((cols, n) => {
-			const t = cols.ticks(Pos);
+			const t = cols.ticksMut(Pos);
 			for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === first) t[i] = cols.tick;
 		});
 		for (let i = 0; i < 40; i++) ecs.spawn(T);
@@ -257,7 +257,7 @@ describe("cols.ticks, the row record", () => {
 		const Vel = ecs.registerComponent(["v"] as const, "i32");
 		ecs.spawn(ecs.template(Vel({ v: 0 })));
 		const q = ecs.query(Vel);
-		expect(() => q.forEachColumns((cols) => void cols.ticks(Vel))).toThrow(
+		expect(() => q.forEachColumns((cols) => void cols.ticksMut(Vel))).toThrow(
 			expect.objectContaining({ category: ECS_ERROR.ROW_TICKS_NOT_TRACKED })
 		);
 	});
@@ -271,7 +271,7 @@ describe("cols.ticks, the row record", () => {
 			fn: () => {
 				if (!stamp) return;
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[2]) t[i] = cols.tick;
 				});
 			}
@@ -285,7 +285,7 @@ describe("cols.ticks, the row record", () => {
 		stamp = true;
 		// A raw stamp lands, then the restore replaces the rows under it.
 		q.forEachColumns((cols, n) => {
-			const t = cols.ticks(Pos);
+			const t = cols.ticksMut(Pos);
 			for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === ids[2]) t[i] = cols.tick;
 		});
 		ecs.snapshots.restore(bytes);
@@ -302,7 +302,7 @@ describe("cols.ticks, the row record", () => {
 			...openAccess([Pos]),
 			fn: () => {
 				q.forEachColumns((cols, n) => {
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) t[i] = cols.tick;
 				});
 			}
@@ -351,7 +351,7 @@ describe("the tick plane of a freed slot", () => {
 		const q = ecs.query(Pos);
 		const last = ids[3];
 		q.forEachColumns((cols, n) => {
-			const t = cols.ticks(Pos);
+			const t = cols.ticksMut(Pos);
 			for (let i = 0; i < n; i++) if (cols.arch.entityIds[i] === last) t[i] = cols.tick;
 		});
 		ecs.despawn(last);
@@ -423,7 +423,7 @@ describe("the row grain as a pull: trackRows, ticksRead and changed().forEachCol
 			fn: () => {
 				q.forEachColumns((cols, n) => {
 					const { x } = cols.mut(Pos);
-					const t = cols.ticks(Pos);
+					const t = cols.ticksMut(Pos);
 					for (let i = 0; i < n; i++) {
 						if (i === 3) {
 							x[i] = 9;

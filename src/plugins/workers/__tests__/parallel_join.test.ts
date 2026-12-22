@@ -196,7 +196,6 @@ describe("the join stamp", () => {
 				reads: [Pos],
 				writes: [Pos],
 				spawns: [],
-				despawns: [],
 				transitions: [],
 				resourceReads: [],
 				resourceWrites: [],

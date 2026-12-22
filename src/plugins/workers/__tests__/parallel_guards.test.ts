@@ -117,6 +117,17 @@ describe("a parallel registration", () => {
 		);
 	});
 
+	it("refuses a removes or a despawns declaration, and accepts despawns: false", () => {
+		const { ecs, Pos, base } = fixture();
+		expect(category(() => ecs.registerSystem({ ...base, removes: [Pos] } as never))).toBe(
+			ECS_ERROR.PARALLEL_ACCESS
+		);
+		expect(category(() => ecs.registerSystem({ ...base, despawns: true } as never))).toBe(
+			ECS_ERROR.PARALLEL_ACCESS
+		);
+		expect(() => ecs.registerSystem({ ...base, despawns: false } as never)).not.toThrow();
+	});
+
 	it("refuses exclusive", () => {
 		const { ecs, base } = fixture();
 		expect(category(() => ecs.registerSystem({ ...base, exclusive: true } as never))).toBe(

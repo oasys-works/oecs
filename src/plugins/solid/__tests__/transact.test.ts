@@ -5,7 +5,7 @@ import type { SystemContext } from "../../../core/ecs";
 import { snapshots } from "../../snapshots";
 import { solid } from "../index";
 
-function makeWorld(grain: "entity" | "column") {
+function makeWorld(granularity: "entity" | "archetype") {
 	let failSettle = false;
 	const world = ECS.create({
 		plugins: [
@@ -33,7 +33,7 @@ function makeWorld(grain: "entity" | "column") {
 		world.addComponent(e, P, { x });
 		return e;
 	});
-	const view = world.solid.component(P, (row) => row.field("x"), { grain });
+	const view = world.solid.component(P, (row) => row.field("x"), { granularity });
 	const one = world.solid.singleton(P, ids[0], ["x"]);
 	world.startup();
 	world.transact(0);
@@ -56,9 +56,9 @@ function makeWorld(grain: "entity" | "column") {
 }
 
 describe("solid views across a rolled-back frame", () => {
-	for (const grain of ["entity", "column"] as const) {
-		it(`${grain} grain: a view that already published goes back with the world`, () => {
-			const w = makeWorld(grain);
+	for (const granularity of ["entity", "archetype"] as const) {
+		it(`${granularity} granularity: a view that already published goes back with the world`, () => {
+			const w = makeWorld(granularity);
 			const before = w.read();
 			expect(before).toEqual({ keys: w.ids, cells: [1, 2, 3], one: 1 });
 			const change = (ctx: SystemContext) => {
@@ -74,8 +74,8 @@ describe("solid views across a rolled-back frame", () => {
 			expect(w.read().keys).toHaveLength(3);
 		});
 
-		it(`${grain} grain: a host write after the rollback is published`, () => {
-			const w = makeWorld(grain);
+		it(`${granularity} granularity: a host write after the rollback is published`, () => {
+			const w = makeWorld(granularity);
 			expect(() => w.frame(true, () => {})).toThrow("late");
 			w.world.setField(w.ids[2], w.P, "x", 30);
 			w.frame(false, () => {});

@@ -195,7 +195,7 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
  * The host-facing write handle. A mutating method enqueues, off-schedule and
  * pure. Nothing reaches the world until the apply system drains it at the next
  * schedule head. Mirrors Bevy's `Commands` ergonomics over the flat `HostCommand`
- * vocabulary. The returned-from-`installHostCommandSeam` instance is the
+ * vocabulary. The returned-from-`installHostCommands` instance is the
  * write counterpart to a read view the Solid plugin returns.
  */
 export class HostCommandQueue {
@@ -517,7 +517,7 @@ export type RingCommandApplier = (
  *
  * Exactly one dispatcher should drain a given ring, a second drain would consume
  * the first's slots. The in-process apply system passes its dispatcher via
- * `installHostCommandSeam({ ring })`. A system that owns a timing-coupled drain
+ * `installHostCommands({ ring })`. A system that owns a timing-coupled drain
  * point (e.g. `wave_spawn`, which must drain between the spatial-index build and
  * the flow-field rebuild) constructs one and calls `drain` itself.
  */
@@ -591,8 +591,8 @@ export interface HostCommandSink {
 	save?(): () => void;
 }
 
-/** Options for {@link installHostCommandSeam}. */
-export interface HostCommandSeamOptions {
+/** Options for {@link installHostCommands}. */
+export interface HostCommandsOptions {
 	/** Schedule phases whose head drains the queue. Default
 	 * `[PRE_STARTUP, PRE_UPDATE]`, seed-time edits plus every frame. Either
 	 * spelling of a phase is accepted, so a plugin drains at the phase its own
@@ -622,13 +622,13 @@ const seamSystems = new WeakMap<HostCommandQueue, SystemDescriptor[]>();
 const seamSavers = new WeakMap<HostCommandQueue, () => void>();
 
 /**
- * Tear down a seam installed by {@link installHostCommandSeam}: removes
+ * Tear down a seam installed by {@link installHostCommands}: removes
  * its apply systems from the world's schedule and clears any still-buffered
  * commands. The queue itself stays usable as a buffer, but nothing drains it
  * until a new seam is installed. No-op (returns `false`) if `queue` was not
- * produced by `installHostCommandSeam` on this world.
+ * produced by `installHostCommands` on this world.
  */
-export function uninstallHostCommandSeam(ecs: ECS, queue: HostCommandQueue): boolean {
+export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolean {
 	const descs = seamSystems.get(queue);
 	if (descs === undefined) return false;
 	for (const desc of descs) ecs.removeSystem(desc);
@@ -653,7 +653,7 @@ export function uninstallHostCommandSeam(ecs: ECS, queue: HostCommandQueue): boo
  * no framework dependency to quarantine. This is pure ECS plumbing over the
  * deferred buffers and `SystemContext` the core already owns.
  */
-export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions): HostCommandQueue {
+export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostCommandQueue {
 	const queue = new HostCommandQueue();
 	const installed: SystemDescriptor[] = [];
 	seamSystems.set(queue, installed);
@@ -691,7 +691,7 @@ export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions):
 			if (phaseLoopOf(phase) !== "fixed") continue;
 			throw new ECSError(
 				ECS_ERROR.INVALID_RECORDER_SCHEDULE,
-				`installHostCommandSeam: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
+				`installHostCommands: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
 			);
 		}
 	}

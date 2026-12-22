@@ -54,7 +54,7 @@ export interface QueryHost {
 	noteSet(cid: number, arch: Archetype, row: number, eid: EntityID): void;
 	/** `noteSet` for a caller that holds the entity alone (`markChanged`). */
 	noteSetEntity(def: ComponentHandle, eid: EntityID): void;
-	/** A chunk loop took the row tick column of `cid` (`cols.ticks`). */
+	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`). */
 	noteScan(cid: number): void;
 	/** The event registry and the relation service are reached by name off the
 	 * store (`store.events`, `store.relations`), not through this seam. This
@@ -193,7 +193,7 @@ export interface QueryResolver {
 	getLastRunTick(): number;
 	/** The change tick, the stamp `forEachColumns` makes via `cols.mut`. */
 	getChangeTick(): number;
-	/** A chunk loop took the row tick column of `cid` (`cols.ticks`), so the
+	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`), so the
 	 * entity-level onSet drain scans the plane this frame. */
 	noteScan(cid: number): void;
 	getQueryDirtyEpoch(): number;

@@ -127,6 +127,7 @@ function excludeWords(query: Query<any>): Uint32Array | null {
 /** The declarations a worker cannot serve, each with the field that names it. */
 const REFUSED: readonly (readonly [keyof SystemConfig, string])[] = [
 	["spawns", "a worker makes no structural change"],
+	["removes", "a worker makes no structural change"],
 	["despawns", "a worker makes no structural change"],
 	["transitions", "a worker makes no structural change"],
 	["resourceReads", "a resource is a main-thread value"],
@@ -151,8 +152,8 @@ export function assertParallelConfig(config: SystemConfig, query: Query<any>): v
 	const who = config.name !== undefined ? `system '${config.name}'` : "a parallel system";
 
 	for (const [field, why] of REFUSED) {
-		const value = config[field] as readonly unknown[] | undefined;
-		if (value !== undefined && value.length > 0) {
+		const value = config[field] as readonly unknown[] | boolean | undefined;
+		if (value === true || (Array.isArray(value) && value.length > 0)) {
 			throw new ECSError(
 				ECS_ERROR.PARALLEL_ACCESS,
 				`${who} declares '${field}' beside 'parallel', and ${why}. Drop the declaration, or run the system sequentially.`

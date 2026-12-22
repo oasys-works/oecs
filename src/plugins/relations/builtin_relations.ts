@@ -77,7 +77,7 @@ export function registerIsA(
  *
  * Default `onDeleteTarget: "delete"`, destroying a parent cascade-destroys
  * its whole subtree (flecs's default). Pass `"clear"` to let children survive as
- * roots, or `"orphan"` to leave a dangling `targetOf`.
+ * roots, or `"keep"` to leave a dangling `targetOf`.
  */
 export function registerChildOf(
 	ecs: RelationalWorld,

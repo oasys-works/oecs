@@ -117,7 +117,7 @@ describe("host iteration guard (STRUCTURAL_DURING_ITERATION)", () => {
 		const sys = ecs.registerSystem({
 			reads: [Pos],
 			writes: [],
-			despawns: [Pos],
+			despawns: true,
 			fn() {
 				q.forEachArchetype((arch) => {
 					for (let i = 0; i < arch.entityCount; i++) {

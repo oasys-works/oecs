@@ -142,7 +142,6 @@ describe("ECS query (integration)", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

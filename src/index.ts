@@ -129,7 +129,7 @@ export type {
 	DeclaredBundleOrDef,
 	DenseAccessDecl,
 	SpawnsAccessDecl,
-	DespawnsAccessDecl,
+	RemovesAccessDecl,
 	TransitionsAccessDecl,
 	SparseAccessDecl,
 	RelationsAccessDecl,
@@ -153,8 +153,8 @@ export type {
 // The SAB command-ring transport (`HostCommandDispatcher`, `ring*Codec`,
 // `HOST_COMMAND_PAYLOAD_BYTES`) is wire and ABI surface, `@oasys/oecs/internal`.
 export {
-	installHostCommandSeam,
-	uninstallHostCommandSeam,
+	installHostCommands,
+	uninstallHostCommands,
 	applyHostCommand,
 	HostCommandQueue,
 	spawnEntry
@@ -164,7 +164,7 @@ export type {
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,
-	HostCommandSeamOptions,
+	HostCommandsOptions,
 	HostCommandSink
 } from "./core/ecs";
 

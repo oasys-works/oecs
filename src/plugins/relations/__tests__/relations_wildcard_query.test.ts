@@ -106,9 +106,9 @@ describe("(R, *) andRelation, membership", () => {
 		expect(collect(world.query().andRelation(Likes))).toEqual(distinct);
 	});
 
-	it("still matches an orphan-dangling source (membership row persists, like pairsOf)", () => {
+	it("still matches an dangling source (membership row persists, like pairsOf)", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // default orphan
+		const Targets = world.relations.register(); // default keep
 		const a = world.spawn();
 		const t = world.spawn();
 		world.relations.add(a, Targets, t);
@@ -296,9 +296,9 @@ describe("(*, T) forEachRelatedTo, any relation, fixed target", () => {
 		expect(collectRelated(world.query().andRelation(Likes), T)).toEqual(sorted([a]));
 	});
 
-	it("is consistent with sourcesOf on an orphan-dangling dead target", () => {
+	it("is consistent with sourcesOf on an dangling dead target", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // orphan
+		const Targets = world.relations.register(); // keep
 		const T = world.spawn();
 		const a = world.spawn();
 		world.relations.add(a, Targets, T);
@@ -347,7 +347,6 @@ function base(overrides: Partial<SystemConfig>): SystemConfig {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],

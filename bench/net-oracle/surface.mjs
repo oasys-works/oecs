@@ -565,7 +565,7 @@ export function templatesAndBatch(lib) {
 /**
  * The host commands that the simulation does not use: `spawn` and `despawn`, plus
  * `spawnEntry`, the `onSpawned` callback, `push`, `pendingCount`, `clear`, and
- * `uninstallHostCommandSeam`.
+ * `uninstallHostCommands`.
  *
  * The quarantine in `world.mjs` uses `disable`, `enable`, `add_component`,
  * `remove_component` and `set_field`. Therefore this probe covers the two that are
@@ -574,9 +574,9 @@ export function templatesAndBatch(lib) {
 export function hostSeamVocabulary(lib) {
 	const what = "host-seam";
 	const at = CHECKS;
-	const { ECS, installHostCommandSeam, uninstallHostCommandSeam, spawnEntry } = lib;
+	const { ECS, installHostCommands, uninstallHostCommands, spawnEntry } = lib;
 	const ecs = snapshotWorld(lib, { deterministic: true });
-	const queue = installHostCommandSeam(ecs);
+	const queue = installHostCommands(ecs);
 	const Pos = ecs.registerComponent({ x: "i32" }, { name: "Pos" });
 	const Tag = ecs.registerComponent({}, { name: "Tag" });
 	ecs.startup();
@@ -615,12 +615,12 @@ export function hostSeamVocabulary(lib) {
 	ecs.update(1);
 	eq(what, "the entity after a despawn command", ecs.isAlive(born), false);
 
-	// `uninstallHostCommandSeam` removes the apply system. Therefore a command that
+	// `uninstallHostCommands` removes the apply system. Therefore a command that
 	// comes after it is never applied.
 	const second = ecs.spawn();
 	ecs.addComponent(second, Pos, { x: 1 });
-	eq(what, "uninstall reports that it found the seam", uninstallHostCommandSeam(ecs, queue), true);
-	eq(what, "a second uninstall reports nothing", uninstallHostCommandSeam(ecs, queue), false);
+	eq(what, "uninstall reports that it found the seam", uninstallHostCommands(ecs, queue), true);
+	eq(what, "a second uninstall reports nothing", uninstallHostCommands(ecs, queue), false);
 	queue.setField(second, Pos, "x", 77);
 	ecs.update(1);
 	eq(what, "the field after the seam is gone", ecs.getField(second, Pos, "x"), 1);
@@ -644,7 +644,7 @@ export function commandReplay(lib) {
 	const {
 		ECS,
 		SCHEDULE,
-		installHostCommandSeam,
+		installHostCommands,
 		HostCommandRecorder,
 		serializeCommandLog,
 		deserializeCommandLog,
@@ -656,7 +656,7 @@ export function commandReplay(lib) {
 	// same components, registered in the same order, and the same systems.
 	const build = (recorder) => {
 		const ecs = snapshotWorld(lib, { deterministic: true });
-		const queue = installHostCommandSeam(ecs, recorder === null ? undefined : { recorder });
+		const queue = installHostCommands(ecs, recorder === null ? undefined : { recorder });
 		const Pos = ecs.registerComponent({ x: "i32", y: "i32" }, { name: "Pos" });
 		const Vel = ecs.registerComponent({ dx: "i32" }, { name: "Vel" });
 		const Tag = ecs.registerComponent({}, { name: "Tag" });
@@ -1319,9 +1319,9 @@ export function cursorsAndRefs(lib) {
 export function immediateToggle(lib) {
 	const what = "immediate-toggle";
 	const at = CHECKS;
-	const { ECS, installHostCommandSeam } = lib;
+	const { ECS, installHostCommands } = lib;
 	const ecs = snapshotWorld(lib, { deterministic: true });
-	const queue = installHostCommandSeam(ecs, { name: "toggle-apply" });
+	const queue = installHostCommands(ecs, { name: "toggle-apply" });
 	const Pos = ecs.registerComponent({ x: "i32" }, { name: "Pos" });
 	let disables = 0;
 	let enables = 0;
@@ -2210,7 +2210,7 @@ export function openPhases(lib) {
 
 // ── 20. the write seam at a phase the caller added ──────────────────────────
 /**
- * `installHostCommandSeam` draining at a phase from `addPhase`.
+ * `installHostCommands` draining at a phase from `addPhase`.
  *
  * The seam takes `[PRE_STARTUP, PRE_UPDATE]` by default, and `world.mjs` uses
  * that default. A plugin drains at the phase its own `addPhase` returned
@@ -2225,14 +2225,14 @@ export function openPhases(lib) {
 export function seamAtAddedPhase(lib) {
 	const what = "seam-phase";
 	const at = CHECKS;
-	const { SCHEDULE, installHostCommandSeam } = lib;
+	const { SCHEDULE, installHostCommands } = lib;
 	const ecs = snapshotWorld(lib, { deterministic: true });
 	const drain = ecs.addPhase("drain", {
 		loop: "update",
 		after: [SCHEDULE.UPDATE],
 		before: [SCHEDULE.POST_UPDATE]
 	});
-	const queue = installHostCommandSeam(ecs, { schedules: [drain], name: "phase-seam" });
+	const queue = installHostCommands(ecs, { schedules: [drain], name: "phase-seam" });
 	const Pos = ecs.registerComponent({ x: "i32" }, { name: "Pos" });
 	const e = ecs.spawn();
 	ecs.addComponent(e, Pos, { x: 0 });

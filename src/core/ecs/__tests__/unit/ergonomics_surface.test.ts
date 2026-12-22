@@ -25,7 +25,8 @@ describe("optional access-declaration fields", () => {
 			fn() {}
 		});
 		expect(sys.spawns).toEqual([]);
-		expect(sys.despawns).toEqual([]);
+		expect(sys.removes).toEqual([]);
+		expect(sys.despawns).toBe(false);
 		expect(sys.transitions).toEqual([]);
 		expect(sys.resourceReads).toEqual([]);
 		expect(sys.resourceWrites).toEqual([]);
@@ -53,7 +54,7 @@ describe("optional access-declaration fields", () => {
 	});
 });
 
-describe("Template in spawns and despawns declarations", () => {
+describe("Template in spawns and removes declarations", () => {
 	it("expands a Template to its component list on the descriptor", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent({ x: "f64" } as const);
@@ -64,11 +65,11 @@ describe("Template in spawns and despawns declarations", () => {
 			reads: [],
 			writes: [],
 			spawns: [t],
-			despawns: [t],
+			removes: [t],
 			fn() {}
 		});
 		expect(sys.spawns).toEqual([[Pos, Vel]]);
-		expect(sys.despawns).toEqual([Pos, Vel]);
+		expect(sys.removes).toEqual([Pos, Vel]);
 	});
 
 	it("mixes Template and explicit lists and defs", () => {
@@ -82,14 +83,14 @@ describe("Template in spawns and despawns declarations", () => {
 			reads: [],
 			writes: [],
 			spawns: [t, [Hp]],
-			despawns: [Hp, t],
+			removes: [Hp, t],
 			fn() {}
 		});
 		expect(sys.spawns).toEqual([[Pos, Vel], [Hp]]);
-		expect(sys.despawns).toEqual([Hp, Pos, Vel]);
+		expect(sys.removes).toEqual([Hp, Pos, Vel]);
 	});
 
-	it("a Template despawns declaration authorises destroyEntity at flush", () => {
+	it("a Template removes declaration authorises removeComponent at flush", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent({ x: "f64" } as const);
 		const t = world.template(Pos({ x: 5 }));
@@ -98,15 +99,16 @@ describe("Template in spawns and despawns declarations", () => {
 			name: "reaper",
 			reads: [Pos],
 			writes: [],
-			despawns: [t],
+			removes: [t],
 			fn(ctx) {
-				if (ctx.isAlive(e)) ctx.commands.despawn(e);
+				if (ctx.hasComponent(e, Pos)) ctx.commands.remove(e, Pos);
 			}
 		});
 		world.addSystems(SCHEDULE.UPDATE, sys);
 		world.startup();
 		world.update(16);
-		expect(world.isAlive(e)).toBe(false);
+		expect(world.isAlive(e)).toBe(true);
+		expect(world.hasComponent(e, Pos)).toBe(false);
 	});
 });
 

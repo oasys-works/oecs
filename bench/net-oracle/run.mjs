@@ -49,7 +49,7 @@
  *   5. The provenance layer, a second population of entities (refer to `prov.mjs`)
  *      uses the part of the relation API that the exclusive ports of the net do not
  *      use: sets of targets on a multi relation, the exact set of entities that the
- *      `"delete"` cascade destroys, `"orphan"` with an exactly predicted reclaim
+ *      `"delete"` cascade destroys, `"keep"` with an exactly predicted reclaim
  *      count from `relations.compact()`, and the helpers that do a traversal. A chain
  *      of records that is hundreds of levels deep covers `ancestorsOf` past depth 1,
  *      truncation by `maxDepth`, and the order of a parent before its children.
@@ -146,7 +146,7 @@
  *   --snap=N       snapshot round-trip every N ticks (default 64, and 0 to disable)
  *   --orders=N     reduction orders to cross-check for confluence (default 3)
  *   --soak         long-duration preset instead of the suite
- *   --prov=0       omit the provenance layer (cascade, multi and orphan coverage)
+ *   --prov=0       omit the provenance layer (cascade, multi and keep coverage)
  *   --epoch=N      ticks per epoch (default 8)
  *   --retain=N     epochs retained before pruning cascades (default 4)
  *   --compact=N    relations.compact() check every N ticks (default 16, and 0 to disable)

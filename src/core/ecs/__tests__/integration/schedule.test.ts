@@ -27,6 +27,7 @@ function makeSystem(overrides?: Partial<SystemConfig>): SystemDescriptor {
 			reads: overrides?.reads ?? [],
 			writes: overrides?.writes ?? [],
 			spawns: overrides?.spawns,
+			removes: overrides?.removes,
 			despawns: overrides?.despawns,
 			transitions: overrides?.transitions,
 			resourceReads: overrides?.resourceReads,
@@ -383,17 +384,12 @@ describe("Schedule (integration)", () => {
 		const store = new Store();
 		const ctx = new SystemContext(store);
 
-		// Register a stand-in component so the destroyer system has something
-		// to list in `despawns`, the access check's `assertDespawn()` requires that
-		// destroyEntity callers declare a non-empty despawn set, even when
-		// the actual entity has no components attached.
-		const Anything = store.registerComponent({} as Record<string, never>);
 		const entity = store.createEntity();
 		let aliveInUpdate: boolean | null = null;
 
 		// PRE_UPDATE system defers destruction
 		const destroyer = makeSystem({
-			despawns: [Anything],
+			despawns: true,
 			fn: (c) => {
 				c.commands.despawn(entity);
 			}

@@ -10,7 +10,7 @@ export {
 	type RowReader,
 	type SolidPlugin,
 	type SolidComponentView,
-	type SolidGrain,
+	type SolidGranularity,
 	type SolidSingletonView,
 	type SolidViewOptions
 } from "./solid";

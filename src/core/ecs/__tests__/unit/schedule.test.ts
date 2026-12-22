@@ -18,7 +18,8 @@ function makeSystem(overrides?: Partial<SystemConfig>): SystemDescriptor {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
+		removes: [],
+		despawns: false,
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],
@@ -151,7 +152,7 @@ describe("Schedule", () => {
 		// write would land on the new system's last-run tick and silently shift its
 		// `changed()` window, cross-talk the `Map` this array replaced could not
 		// produce. Reachable from an observer or a teardown helper that removes and
-		// re-adds systems mid-phase (e.g. `uninstallHostCommandSeam`).
+		// re-adds systems mid-phase (e.g. `uninstallHostCommands`).
 		const schedule = new Schedule();
 		const ctx = makeCtx();
 		const seen: number[] = [];

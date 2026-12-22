@@ -65,11 +65,11 @@ describe("ECS relation traversal, up chain", () => {
 
 	it("up-walk stops at a dangling dead handle, not the recycled slot's occupant", () => {
 		// Regression: the up-walk advanced by entity index
-		// via the index-keyed sparse store, so a dangling target handle (orphan
+		// via the index-keyed sparse store, so a dangling target handle (keep
 		// policy) whose slot was recycled would splice the chain onto the
 		// unrelated new occupant. It must terminate at the dead handle instead.
 		const world = ECS.create({ plugins: [relations()] });
-		const ChildOf = world.relations.register(); // exclusive, orphan default
+		const ChildOf = world.relations.register(); // exclusive, keep default
 		const root = world.spawn(); // index 0
 		const mid = world.spawn(); // index 1
 		const leaf = world.spawn(); // index 2

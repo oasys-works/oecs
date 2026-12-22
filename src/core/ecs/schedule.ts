@@ -630,7 +630,7 @@ export class Schedule {
 			// silently widen or shift its `changed()` window, cross-talk the `Map`
 			// this replaced could not produce (it only re-added a deleted entry).
 			// Reachable: an observer or a teardown helper like
-			// `uninstallHostCommandSeam` removes and re-adds systems from inside a
+			// `uninstallHostCommands` removes and re-adds systems from inside a
 			// phase. `_assignLastRunSlot` zeroing a reused slot only half-covers it,
 			// the removed system need merely run after the re-add.
 			//

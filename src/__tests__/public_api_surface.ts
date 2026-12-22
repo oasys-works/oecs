@@ -46,7 +46,7 @@ export const ROOT_EXPORTS: readonly string[] = [
 	"deserializeCommandLog",
 	"eventKey",
 	"getEntityIndex",
-	"installHostCommandSeam",
+	"installHostCommands",
 	"isEcsError",
 	"not",
 	"or",
@@ -63,7 +63,7 @@ export const ROOT_EXPORTS: readonly string[] = [
 	"spawnEntry",
 	"storeBaseAbove",
 	"systemSet",
-	"uninstallHostCommandSeam"
+	"uninstallHostCommands"
 ];
 
 export const INTERNAL_EXPORTS: readonly string[] = [

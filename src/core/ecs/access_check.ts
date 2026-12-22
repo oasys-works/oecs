@@ -2,7 +2,7 @@
  * accessCheck, runtime enforcement of a system's declared access.
  *
  * Module-level singleton that enforces a system's declared access surface
- * (`reads`, `writes`, `spawns`, `despawns`, `transitions`,
+ * (`reads`, `writes`, `spawns`, `removes`, `despawns`, `transitions`,
  * `resourceReads` and `resourceWrites`, plus the optional sparse and relation
  * terms) at runtime in `DEV`. Schedule calls
  * `accessCheck.enter(desc)` before invoking the system's `fn` (or
@@ -42,7 +42,7 @@ interface AccessSets {
 	writes: Set<number>;
 	addAllowed: Set<number>;
 	removeAllowed: Set<number>;
-	hasDespawns: boolean;
+	canDespawn: boolean;
 	resourceReads: Set<symbol>;
 	resourceWrites: Set<symbol>;
 	// Separate id spaces from the dense sets above, see file header.
@@ -109,12 +109,8 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 			}
 		}
 	}
-	for (let i = 0; i < desc.despawns.length; i++) {
-		// despawns is "components this system removes via removeComponent
-		// or destroys via despawn". Both paths consult removeAllowed
-		// for per-component checks. Despawn also checks `hasDespawns`
-		// to permit the call at all.
-		removeAllowed.add(desc.despawns[i].id);
+	for (let i = 0; i < desc.removes.length; i++) {
+		removeAllowed.add(desc.removes[i].id);
 	}
 	for (let i = 0; i < desc.resourceReads.length; i++) {
 		resourceReads.add(desc.resourceReads[i] as unknown as symbol);
@@ -173,7 +169,7 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 		writes,
 		addAllowed,
 		removeAllowed,
-		hasDespawns: desc.despawns.length > 0,
+		canDespawn: desc.despawns,
 		resourceReads,
 		resourceWrites,
 		sparseReads,
@@ -232,7 +228,7 @@ function computeConditionSets(cond: ConditionAccess): AccessSets {
 		writes: new Set<number>(),
 		addAllowed: new Set<number>(),
 		removeAllowed: new Set<number>(),
-		hasDespawns: false,
+		canDespawn: false,
 		resourceReads,
 		resourceWrites: new Set<symbol>(),
 		sparseReads: new Set<number>(),
@@ -321,17 +317,17 @@ class AccessCheck {
 	assertRemove(def: ComponentHandle): void {
 		if (this._activeSets === null) return;
 		if (this._activeSets.removeAllowed.has(def.id)) return;
-		this._failComponent("removeComponent", def, "despawns or transitions.remove");
+		this._failComponent("removeComponent", def, "removes or transitions.remove");
 	}
 
 	assertDespawn(): void {
 		if (this._activeSets === null) return;
-		if (this._activeSets.hasDespawns) return;
+		if (this._activeSets.canDespawn) return;
 		// ! safe: this.sets !== null implies this.activeName !== null
 		const name = this._activeName!;
 		throw new ECSError(
 			ECS_ERROR.ACCESS_UNDECLARED,
-			`system '${name}' called despawn but did not declare any despawns. Name the components it removes in 'despawns'`,
+			`system '${name}' called despawn but did not declare it. Add 'despawns: true' to the system`,
 			{ system: name, op: "despawn" }
 		);
 	}

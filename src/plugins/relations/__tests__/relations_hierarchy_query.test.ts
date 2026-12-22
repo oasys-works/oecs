@@ -138,7 +138,7 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 	it("a dangling (dead) parent makes the orphaned child a root (depth 0)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const ChildOf = registerChildOf(world, { onDeleteTarget: "orphan" });
+		const ChildOf = registerChildOf(world, { onDeleteTarget: "keep" });
 		const root = world.spawn();
 		const child = world.spawn();
 		const grand = world.spawn();
@@ -147,7 +147,7 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 		world.relations.add(grand, ChildOf, child);
 
 		world.despawn(root);
-		world.flush(); // child now dangles at a dead handle (orphan policy)
+		world.flush(); // child now dangles at a dead handle (keep policy)
 		expect(world.isAlive(root)).toBe(false);
 
 		// child is now a root (dead parent → depth 0), grand is its child (depth 1).
@@ -379,7 +379,6 @@ describe(".hierarchy(R), access declaration (relationReads)", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

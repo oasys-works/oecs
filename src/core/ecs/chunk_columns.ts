@@ -37,7 +37,7 @@ export class ChunkColumns<
 	out Defs extends readonly ComponentDef<any>[] = readonly ComponentDef<any>[]
 > {
 	/** @internal */ arch!: Archetype;
-	/** The change tick this pass stamps. Store it into a row of `ticks(def)`
+	/** The change tick this pass stamps. Store it into a row of `ticksMut(def)`
 	 * to record that row for an entity-level `onSet`. */
 	tick = 0;
 	/** The change tick of the previous run of the system this pass runs in,
@@ -71,11 +71,11 @@ export class ChunkColumns<
 	 * when no entity-level `onSet` observer tracks `def`, because the column
 	 * exists for tracked components only. `def` must be a term of the
 	 * iterating query. */
-	public ticks<D extends ComponentDef<any>>(def: D & DeclaredQueryTerm<Defs, D>): Uint32Array {
+	public ticksMut<D extends ComponentDef<any>>(def: D & DeclaredQueryTerm<Defs, D>): Uint32Array {
 		const arch = this.arch;
 		const cid = def.id as number;
 		const t = arch.rowTicks[cid];
-		if (t === undefined) throw rowTicksNotTrackedError("cols.ticks", def, cid);
+		if (t === undefined) throw rowTicksNotTrackedError("cols.ticksMut", def, cid);
 		if (DEV) accessCheck.assertWrite(def);
 		arch.changedTick[cid] = this.tick;
 		this.resolver.noteScan(cid);
@@ -86,7 +86,7 @@ export class ChunkColumns<
 	 * grain of change detection. A row `i` with `t[i] > cols.since` changed
 	 * since the previous run of this system, through any write path that
 	 * records (`setField`, `ref`, a cursor, `markChanged`, or a store into
-	 * `ticks(def)`). No stamp, no scan request. Throws when `def` has no row
+	 * `ticksMut(def)`). No stamp, no scan request. Throws when `def` has no row
 	 * ticks: `ecs.trackRows(def)` turns them on. `def` must be a term of the
 	 * iterating query. */
 	public ticksRead<D extends ComponentDef<any>>(

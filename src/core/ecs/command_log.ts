@@ -10,7 +10,7 @@
  *
  * Two pieces:
  *   - {@link HostCommandRecorder}, a {@link HostCommandSink} the apply system
- *     feeds (wire it via `installHostCommandSeam(world, { recorder })`). It
+ *     feeds (wire it via `installHostCommands(world, { recorder })`). It
  *     buckets commands by tick, separating seed-time (PRE_STARTUP) drains from
  *     per-frame (PRE_UPDATE) drains, and captures both transports (typed queue +
  *     `onCommand`-bound ring ops) since both flow through the one apply path.
@@ -92,7 +92,7 @@ interface MutableTick {
 /**
  * The record side of record and replay: a {@link HostCommandSink} the apply system
  * feeds. Construct one with the session `seed`, hand it to
- * `installHostCommandSeam(world, { recorder })`, and it accumulates the
+ * `installHostCommands(world, { recorder })`, and it accumulates the
  * command stream as the ECS ticks. Read it back with {@link log} (a live view,
  * ready to {@link serializeCommandLog serialize}).
  *
@@ -246,7 +246,7 @@ export interface ReplayOptions {
  * session tick-for-tick. `world` must be fresh and not yet started, built
  * identically to the recorded run (same components registered in the same order,
  * same systems, same `seed` from `log.seed`) and seam-installed, pass the
- * `HostCommandQueue` `installHostCommandSeam` returned as `queue`. The driver
+ * `HostCommandQueue` `installHostCommands` returned as `queue`. The driver
  * owns startup: it enqueues the seed-time commands, calls `ecs.startup()`
  * (which drains them at PRE_STARTUP), then for each recorded tick enqueues that
  * tick's commands and calls `ecs.update(dt)` with the recorded `dt`.

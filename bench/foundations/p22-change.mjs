@@ -160,7 +160,7 @@ async function denseWrite(kind) {
 					}
 				} else if (kind === "ticks") {
 					// The library's row record: the tick column of the archetype.
-					const t = cols.ticks(w.Pos);
+					const t = cols.ticksMut(w.Pos);
 					const now = cols.tick;
 					for (let i = 0; i < count; i++) {
 						x[i] += 1;
@@ -258,14 +258,14 @@ async function drain(kind, K) {
 		return { name: `d:${kind}:${K}`, K, total: stat(total), fired: w.firedCount() };
 	}
 	if (kind === "ticks") {
-		// The library's scan drain end to end: K row stamps through `cols.ticks`
+		// The library's scan drain end to end: K row stamps through `cols.ticksMut`
 		// in a chunk loop, then the tick tail scans the plane, radix-sorts and
 		// fires K empty callbacks. The chunk loop runs over every row either way.
 		const w = await build({
 			observer: true,
 			body: () => {
 				w.q.forEachColumns((cols, count) => {
-					const t = cols.ticks(w.Pos);
+					const t = cols.ticksMut(w.Pos);
 					const now = cols.tick;
 					for (let i = 0; i < count; i += stride) t[i] = now;
 				});

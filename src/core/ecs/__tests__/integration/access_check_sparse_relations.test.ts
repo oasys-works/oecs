@@ -24,7 +24,6 @@ function base(overrides: Partial<SystemConfig>): SystemConfig {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],

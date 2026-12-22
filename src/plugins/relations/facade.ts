@@ -26,8 +26,8 @@ export class ECSRelations {
 
 	/** Register a relation kind. Exclusive (default) stores one target per
 	 * source. `{ multi: true }` stores a target set per source.
-	 * `{ onDeleteTarget: "delete" | "clear" | "orphan" }` selects target-death
-	 * cleanup (default `orphan`).
+	 * `{ onDeleteTarget: "delete" | "clear" | "keep" }` selects target-death
+	 * cleanup (default `keep`).
 	 *
 	 * The overloads stamp the cardinality into the handle type:
 	 * the exclusive-only surfaces (`targetOf`, `ancestorsOf`, `rootOf`,

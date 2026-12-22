@@ -386,7 +386,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 * loop, bypasses the engine, which never sees the per-element writes, so a
 	 * per-entity `onSet` consumer records the row by hand. This is the by-id
 	 * form: a call, a resolve and a list push per row. The row form,
-	 * `cols.ticks(D)[i] = cols.tick`, is one store per row, and the one to
+	 * `cols.ticksMut(D)[i] = cols.tick`, is one store per row, and the one to
 	 * reach for inside a chunk loop. No-op for components without a
 	 * per-entity onSet observer. `setField`, `ref` and a cursor record on
 	 * their own.

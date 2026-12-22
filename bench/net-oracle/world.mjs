@@ -162,7 +162,7 @@ export class EcsNet {
 			signalKey,
 			resourceKey,
 			runIfResourceEq,
-			installHostCommandSeam,
+			installHostCommands,
 			HostCommandRecorder,
 			bundle,
 			snapshots,
@@ -224,7 +224,7 @@ export class EcsNet {
 		// of rewrites would hold a very large log. Therefore it is opt-in, and the
 		// short cases turn it on.
 		this.recorder = record ? new HostCommandRecorder(1) : null;
-		this.queue = installHostCommandSeam(
+		this.queue = installHostCommands(
 			ecs,
 			record ? { name: "net-host-apply", recorder: this.recorder } : { name: "net-host-apply" }
 		);
@@ -253,7 +253,7 @@ export class EcsNet {
 		this.Touch = ecs.registerComponent({ seq: "i32" }, { name: "Touch" });
 		// The column for the row grain of the change detection. `redexMaintain`
 		// copies `Touch.seq` into it for each touched agent through a chunk loop, and
-		// records the row through `cols.ticks(Seen)`, so its `onSet` observer reads the
+		// records the row through `cols.ticksMut(Seen)`, so its `onSet` observer reads the
 		// scan of the tick plane and never the dirty list. Nothing writes it by id.
 		this.Seen = ecs.registerComponent({ n: "i32" }, { name: "Seen" });
 		// A column that the host writes, through `queue.setField`. It counts the times
@@ -327,7 +327,7 @@ export class EcsNet {
 		// ── the provenance layer ────────────────────────────────────────────
 		// A second entity population, an audit log of rewrites with epoch-based
 		// retention, whose only purpose is to reach the relation surface the net's
-		// own ports do not: multi target sets, the "delete" cascade, "orphan" plus
+		// own ports do not: multi target sets, the "delete" cascade, "keep" plus
 		// `compact()`, and the traversal helpers. See `prov.mjs` for the reasoning.
 		if (prov !== null) {
 			this.Record = ecs.registerComponent({ rule: "u8" }, { name: "Record" });
@@ -337,9 +337,9 @@ export class EcsNet {
 			// multi + "clear": a record's target set shrinks when a produced agent dies,
 			// which is the reverse-index path no source-side edit exercises.
 			this.Produced = ecs.relations.register({ multi: true, onDeleteTarget: "clear" });
-			// multi + "orphan": pruned epochs stay referenced as dangling handles, which
+			// multi + "keep": pruned epochs stay referenced as dangling handles, which
 			// is the documented reverse-index leak `compact()` reclaims.
-			this.EpochAncestors = ecs.relations.register({ multi: true, onDeleteTarget: "orphan" });
+			this.EpochAncestors = ecs.relations.register({ multi: true, onDeleteTarget: "keep" });
 			// exclusive + "clear": each record points at the record before it in the same
 			// EPOCH. That makes a chain with hundreds of levels. `InEpoch` is one level
 			// deep, so it cannot test `hierarchy` past depth 1, `maxDepth`, or the order
@@ -532,7 +532,7 @@ export class EcsNet {
 				this._point("entity-set");
 			}
 		});
-		// The same observer on `Seen`. Its records come from `cols.ticks` in a chunk
+		// The same observer on `Seen`. Its records come from `cols.ticksMut` in a chunk
 		// loop alone, so this set is the exact test of the scan of the tick plane.
 		this.seenEntities = new Set();
 		this.seenEntityObserver = ecs.observe(this.Seen, {
@@ -758,7 +758,7 @@ export class EcsNet {
 		this._getEntityIndex = getEntityIndex;
 		this.refOfIndex = new Int32Array(1 << 16).fill(-1);
 		// Provenance bijections. Epoch entries are deliberately never pruned: the
-		// orphan policy is about dangling handles, so verifying it needs the entity id
+		// keep policy is about dangling handles, so verifying it needs the entity id
 		// of an epoch that is already dead.
 		this.recByRef = new Map(); // reference record serial -> entity id
 		this.epochByIndex = new Map(); // reference epoch index -> entity id
@@ -788,22 +788,7 @@ export class EcsNet {
 				]),
 				...provComps.map((c) => [c])
 			],
-			// A despawn removes every component that the entity carries. Therefore this
-			// list must name each one, and that includes the components that the host
-			// adds through the write seam.
-			despawns: [
-				this.Slot,
-				this.Touch,
-				this.Seen,
-				this.Quar,
-				this.Mix,
-				this.Tainted,
-				this.Fresh,
-				this.Age,
-				this.Redex,
-				...allTags,
-				...provComps
-			],
+			despawns: true,
 			relationReads: [...this.P, ...provRels],
 			relationWrites: [...this.P, ...provRels],
 			fn: (ctx) => {
@@ -889,7 +874,7 @@ export class EcsNet {
 					this.qSeen.forEachColumns((cols, count) => {
 						const seen = cols.mut(this.Seen).n;
 						const seq = cols.read(this.Touch).seq;
-						const t = cols.ticks(this.Seen);
+						const t = cols.ticksMut(this.Seen);
 						const eids = cols.arch.entityIds;
 						const now = cols.tick;
 						for (let i = 0; i < count; i++) {
@@ -1009,10 +994,7 @@ export class EcsNet {
 						reads: [],
 						writes: [this.Epoch],
 						spawns: [[this.Epoch]],
-						// A cascade destroy removes every component its victims carry, so the
-						// record side has to be declared here too even though this system never
-						// names a record.
-						despawns: [this.Epoch, this.Record],
+						despawns: true,
 						relationReads: [this.InEpoch, this.EpochAncestors, this.Produced, this.PrevRec],
 						relationWrites: [this.InEpoch, this.EpochAncestors, this.Produced, this.PrevRec],
 						fn: (ctx) => {
@@ -1510,7 +1492,7 @@ export class EcsNet {
 		// `aos` installs after `observers`, so this runs after the last `onSet` call.
 		ecs.aos.onSettle(() => this._point(LAST_POINT));
 		// PRE_UPDATE holds the apply system of the write seam at its head, because
-		// `installHostCommandSeam` ran first. The two systems below therefore read the
+		// `installHostCommands` ran first. The two systems below therefore read the
 		// state of the quarantine from before this tick's toggles, because a deferred
 		// disable lands at the flush at the end of the phase. `ref.promoteFresh` runs
 		// before `ref.applyQuarantine` for that reason.
@@ -2379,7 +2361,7 @@ export class EcsNet {
 		// ── the deep chain: ancestorsOf past depth 1, and hierarchy order ────
 		this._assertRecordChain(where, prov, fail);
 
-		// ── the orphan policy: dangling handles survive, and are the only leak ─
+		// ── the keep policy: dangling handles survive, and are the only leak ─
 		for (const idx of prov.liveEpochs) {
 			const e = this.epochByIndex.get(idx);
 			const wantAnc = prov.epochs

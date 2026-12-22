@@ -114,7 +114,7 @@ import {
 	type TypedSystemConfig,
 	type DenseAccessDecl,
 	type SpawnsAccessDecl,
-	type DespawnsAccessDecl,
+	type RemovesAccessDecl,
 	type TransitionsAccessDecl,
 	type SparseAccessDecl,
 	type RelationsAccessDecl,
@@ -1212,7 +1212,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	/**
 	 * Register a system and get its scheduling handle. The config form is the
 	 * production shape. It declares the access surface. `reads` and `writes` are
-	 * mandatory. The `spawns`, `despawns`, resource, sparse and relation terms
+	 * mandatory. The `spawns`, `removes`, `despawns`, resource, sparse and relation terms
 	 * are optional. The runtime enforces the surface in dev, and it narrows `ctx` at
 	 * the type level so undeclared access fails to compile. Registration does
 	 * not schedule, pass the returned descriptor to
@@ -1256,7 +1256,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		R extends DenseAccessDecl,
 		W extends DenseAccessDecl,
 		Sp extends SpawnsAccessDecl = readonly never[],
-		De extends DespawnsAccessDecl = readonly never[],
+		Rm extends RemovesAccessDecl = readonly never[],
+		De extends boolean = false,
 		Tr extends TransitionsAccessDecl = readonly never[],
 		SR extends SparseAccessDecl = readonly never[],
 		SW extends SparseAccessDecl = readonly never[],
@@ -1264,7 +1265,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		RW extends RelationsAccessDecl = readonly never[],
 		QR extends ResourcesAccessDecl = readonly never[],
 		QW extends ResourcesAccessDecl = readonly never[]
-	>(config: TypedSystemConfig<R, W, Sp, De, Tr, SR, SW, RR, RW, QR, QW>): SystemDescriptor;
+	>(config: TypedSystemConfig<R, W, Sp, Rm, De, Tr, SR, SW, RR, RW, QR, QW>): SystemDescriptor;
 	// any: overload implementation must unify bare fn, (fn, queryFn), SystemConfig,
 	// and the typed config (whose all-`any` instantiation stands in for every
 	// literal inference).
@@ -1273,7 +1274,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			| ((q: Query<any>, ctx: SystemContext, dt: number) => void)
 			| SystemFn
 			| SystemConfig
-			| TypedSystemConfig<any, any, any, any, any, any, any, any, any, any, any, any>,
+			| TypedSystemConfig<any, any, any, any, any, any, any, any, any, any, any, any, any>,
 		queryFn?: (qb: QueryBuilder) => Query<any>
 	): SystemDescriptor {
 		let config: SystemConfig;
@@ -1719,7 +1720,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.changeTick;
 	}
 
-	/** QueryResolver implementation: a chunk loop took `cols.ticks(def)`. */
+	/** QueryResolver implementation: a chunk loop took `cols.ticksMut(def)`. */
 	public noteScan(cid: number): void {
 		this._store.noteScan(cid);
 	}
@@ -1834,7 +1835,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * Keep a change tick for each row of `def`, the row grain of change
 	 * detection. `cols.ticksRead(def)` and `changed(def).forEachColumns` read it
 	 * against `cols.since`, and every write path stamps it: `setField`, `ref`,
-	 * a cursor, `markChanged`, and a store into `cols.ticks(def)`. An `onSet`
+	 * a cursor, `markChanged`, and a store into `cols.ticksMut(def)`. An `onSet`
 	 * observer with entity granularity turns it on as well. Costs one word for
 	 * each row of every archetype that holds `def`, and one store on each by-id
 	 * write. Never turned off. Idempotent. A sparse component keeps one tick

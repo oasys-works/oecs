@@ -7,7 +7,7 @@ import { ECS_ERROR } from "../../utils/error";
 import { eventKey, signalKey } from "../../event";
 import { resourceKey } from "../../resource";
 import { HostCommandRecorder, replayCommandLog } from "../../command_log";
-import { installHostCommandSeam } from "../../host_commands";
+import { installHostCommands } from "../../host_commands";
 import { snapshots } from "../../../../plugins/snapshots";
 import { observers } from "../../../../plugins/observers";
 import { relations } from "../../../../plugins/relations";
@@ -423,7 +423,7 @@ describe("transact: what a failed frame gives back", () => {
 		const build = (recorder?: HostCommandRecorder) => {
 			const world = base({ deterministic: true });
 			const P = world.registerComponent({ x: "i32" });
-			const queue = installHostCommandSeam(world, { recorder });
+			const queue = installHostCommands(world, { recorder });
 			return { world, P, queue };
 		};
 		const recorder = new HostCommandRecorder(0);
@@ -683,7 +683,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		const world = base({ deterministic: true });
 		const P = world.registerComponent({ x: "i32" });
 		const recorder = new HostCommandRecorder(0);
-		const queue = installHostCommandSeam(world, { recorder });
+		const queue = installHostCommands(world, { recorder });
 		let bad = true;
 		system(world, SCHEDULE.UPDATE, () => {
 			if (bad) throw new Error("boom");

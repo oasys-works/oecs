@@ -438,7 +438,7 @@ export function leaks(lib) {
 		const cycle = () => ecs.relations.add(a, R, b).remove(a, R);
 		return { arena, cycle };
 	});
-	for (const onDeleteTarget of ["orphan", "clear", "delete"]) {
+	for (const onDeleteTarget of ["keep", "clear", "delete"]) {
 		add(`leak/relation_target_dies_${onDeleteTarget}`, () => {
 			const { ecs, body, arena } = world();
 			const R = ecs.relations.register({ onDeleteTarget });
@@ -466,7 +466,7 @@ export function leaks(lib) {
 				};
 				return { arena, cycles: 50, cycle };
 			},
-			compact ? "orphan keeps the dead handle" : "call relations.compact()"
+			compact ? "keep holds the dead handle" : "call relations.compact()"
 		);
 	}
 	add("leak/relation_live_source", () => {

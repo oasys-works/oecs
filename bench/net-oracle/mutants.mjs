@@ -367,14 +367,14 @@ const MUTANTS = [
 	},
 
 	// ── the row tick plane ──────────────────────────────────────────────────
-	// `redexMaintain` records each touched agent into `Seen` through `cols.ticks`
+	// `redexMaintain` records each touched agent into `Seen` through `cols.ticksMut`
 	// in a chunk loop, and the `onSet` observer on `Seen` reads the scan of the
 	// plane alone. Refer to `changeCheck`.
 	{
 		// A chunk loop that takes the tick column asks the drain to scan. Without
 		// the request the stores land in the plane and nothing reads them.
 		id: "note-scan-does-nothing",
-		what: "cols.ticks makes no scan request, so a row record in a chunk loop is lost",
+		what: "cols.ticksMut makes no scan request, so a row record in a chunk loop is lost",
 		find: `  noteScan(cid) {
     const meta = this._componentMetas[cid];
     if (meta.rowTicks) meta.scanTick = this.changeTick;

@@ -727,7 +727,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// `markChanged`) also pushes the entity when the row's previous stamp lay
 	// at or below the last drain, so a row joins the list one time per drain
 	// and no per-entity dedup byte exists. A chunk loop records through
-	// `cols.ticks(def)` with one store per row and no push, and the drain
+	// `cols.ticksMut(def)` with one store per row and no push, and the drain
 	// scans the plane of each stamped archetype in the frames where that
 	// happened, or where the list outgrew `listCap`. Drained at the
 	// post-update detection point.
@@ -3032,7 +3032,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		t[row] = this.changeTick;
 	}
 
-	/** A chunk loop took the row tick column of `cid` (`cols.ticks`). Its
+	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`). Its
 	 * stores make no list entry, so the next drain scans the plane. */
 	public noteScan(cid: number): void {
 		const meta = this._componentMetas[cid];
@@ -3044,7 +3044,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 *
 	 * Two sources. `scanned` comes from a walk of the tick plane of every
 	 * archetype stamped since the last drain, taken only in a frame where a
-	 * chunk loop took `cols.ticks(def)`. A row inside the enabled partition is
+	 * chunk loop took `cols.ticksMut(def)`. A row inside the enabled partition is
 	 * alive, a member and enabled by construction, so the dispatch fires these
 	 * with no check, and the walk costs one compare per row of each stamped
 	 * archetype. `listed` comes from the dirty list the by-id paths keep, minus

@@ -585,7 +585,7 @@ export class WorkerPool {
 	 * system body makes, which is why that logic is not written twice here.
 	 *
 	 * The row ticks follow the same shape a chunk loop takes when it reads
-	 * `cols.ticks`: fill the plane, then tell the store to scan it. Without the
+	 * `cols.ticksMut`: fill the plane, then tell the store to scan it. Without the
 	 * fill an entity-level `onSet` observer would see nothing, because the
 	 * archetype stamp alone carries no row.
 	 *

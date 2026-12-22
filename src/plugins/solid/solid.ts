@@ -53,8 +53,8 @@ import type {
 
 /**
  * A read cursor over one entity's single-component state, handed to a
- * projection. `field` reads a column under the `"column"` grain, and it reads
- * by id through a cursor under the `"entity"` grain.
+ * projection. `field` reads a column under the `"archetype"` granularity, and it reads
+ * by id through a cursor under the `"entity"` granularity.
  *
  * The cursor is a reused mutable singleton, valid only during the synchronous
  * `project` call for the current row. Read what you need and return. A captured
@@ -71,8 +71,8 @@ export interface RowReader<S extends ComponentSchema> {
  * is the plugin name, which is what keeps two consumers apart. */
 const SOLID_CONSUMER = "solid";
 
-/** Per-component grain of the set half of a view. */
-export type SolidGrain = "entity" | "column";
+/** Per-component granularity of the set half of a view. */
+export type SolidGranularity = "entity" | "archetype";
 
 /** The world surface this plugin adds. */
 export interface SolidPlugin {
@@ -97,10 +97,10 @@ export interface SolidComponentView<V> {
 }
 
 export interface SolidViewOptions<V = unknown> {
-	/** `"entity"` publishes the rows the by-id write paths recorded. `"column"`
+	/** `"entity"` publishes the rows the by-id write paths recorded. `"archetype"`
 	 * republishes every enabled row of an archetype whose column changed, and
 	 * costs the write path nothing. Default `"entity"`. */
-	grain?: SolidGrain;
+	granularity?: SolidGranularity;
 	/** Publish the current enabled members at creation. Default `true`. */
 	seedExisting?: boolean;
 	/** Value equality for each cell, handed to Solid as the signal's `equals`.
@@ -183,7 +183,7 @@ class CursorRowReader<S extends ComponentSchema> implements RowReader<S> {
 }
 
 /**
- * Reader over one archetype's columns, the column grain's row sweep. `bind`
+ * Reader over one archetype's columns, the archetype view's row sweep. `bind`
  * drops the previous column cache, so a field read after the first row of an
  * archetype is a map lookup and an array index.
  */
@@ -258,7 +258,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		cid: number,
 		def: ComponentDef<S>,
 		project: (row: RowReader<S>) => V,
-		grain: SolidGrain,
+		granularity: SolidGranularity,
 		eq: ((a: V, b: V) => boolean) | undefined
 	) {
 		this._owner = owner;
@@ -266,10 +266,10 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this.cid = cid;
 		this._def = def;
 		this._project = project;
-		this.wantsSet = grain === "entity";
+		this.wantsSet = granularity === "entity";
 		this._cursor = host.world.cursorRead(def);
 		this._entityReader = new CursorRowReader<S>(this._cursor);
-		this._columnReader = grain === "column" ? new ColumnRowReader<S>(def) : null;
+		this._columnReader = granularity === "archetype" ? new ColumnRowReader<S>(def) : null;
 		// A cell also holds `undefined`, which the caller's `eq` never sees. The
 		// identity compare in front answers the absent-to-absent case and leaves
 		// `eq` the two-value case it was written for. Built once for the view.
@@ -277,7 +277,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 			eq === undefined
 				? undefined
 				: (a, b) => a === b || (a !== undefined && b !== undefined && eq(a, b));
-		// Everything the seed publishes is current, so the column grain starts
+		// Everything the seed publishes is current, so the archetype view starts
 		// above every stamp the plane already holds. A baseline of zero would
 		// republish each archetype the world ever touched at the first settle.
 		this._baseline = host.store.changeTick;
@@ -351,7 +351,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._owner._remove(this);
 	}
 
-	/** One archetype of the column grain. Bound once, so the sweep allocates no
+	/** One archetype of the archetype view. Bound once, so the sweep allocates no
 	 * closure per tick. */
 	private readonly _onArchetype = (arch: ArchetypeView): void => {
 		const reader = this._columnReader!;
@@ -548,7 +548,7 @@ class SolidViews implements ECSSolid {
 			cid,
 			def,
 			project,
-			opts.grain ?? "entity",
+			opts.granularity ?? "entity",
 			opts.eq
 		);
 		this._add(view);
@@ -587,7 +587,7 @@ class SolidViews implements ECSSolid {
 			cid,
 			def,
 			project,
-			opts.grain ?? "entity",
+			opts.granularity ?? "entity",
 			eq
 		);
 		this._add(view);

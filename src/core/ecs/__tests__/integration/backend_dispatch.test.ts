@@ -68,7 +68,6 @@ function backendSystem(name: string, backendHandle: BackendSystemHandle): System
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],

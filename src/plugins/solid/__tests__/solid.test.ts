@@ -257,7 +257,7 @@ describe("the structural half", () => {
 	});
 });
 
-describe("the column grain", () => {
+describe("archetype granularity", () => {
 	it("publishes every enabled row a chunk loop wrote, and nothing on a quiet tick", () => {
 		const { world, Pos, query, run, tick } = makeWorld();
 		const ids: EntityID[] = [];
@@ -270,7 +270,7 @@ describe("the column grain", () => {
 		world.startup();
 
 		const project = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
-		const view = world.solid.component(Pos, project, { grain: "column" });
+		const view = world.solid.component(Pos, project, { granularity: "archetype" });
 		expect(project).toHaveBeenCalledTimes(3);
 		project.mockClear();
 
@@ -302,7 +302,7 @@ describe("the column grain", () => {
 		tick();
 
 		const project = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
-		world.solid.component(Pos, project, { grain: "column" });
+		world.solid.component(Pos, project, { granularity: "archetype" });
 		expect(project).toHaveBeenCalledTimes(4);
 		project.mockClear();
 
@@ -346,7 +346,7 @@ describe("two views on one component", () => {
 		const byEntity = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
 		const byColumn = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
 		const entityView = world.solid.component(Pos, byEntity);
-		const columnView = world.solid.component(Pos, byColumn, { grain: "column" });
+		const columnView = world.solid.component(Pos, byColumn, { granularity: "archetype" });
 		byEntity.mockClear();
 		byColumn.mockClear();
 
@@ -355,7 +355,7 @@ describe("two views on one component", () => {
 		expect(columnView.cell(a)()).toBe(10);
 		expect(byEntity).toHaveBeenCalledTimes(1);
 
-		// One leaves. The other keeps its own grain.
+		// One leaves. The other keeps its own granularity.
 		entityView.dispose();
 		byEntity.mockClear();
 		byColumn.mockClear();

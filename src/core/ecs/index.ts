@@ -106,7 +106,7 @@ export type {
 	DespawnArg,
 	DenseAccessDecl,
 	SpawnsAccessDecl,
-	DespawnsAccessDecl,
+	RemovesAccessDecl,
 	TransitionsAccessDecl,
 	SparseAccessDecl,
 	RelationsAccessDecl,
@@ -143,13 +143,13 @@ export type {
 // plugin's read side. A host, UI or editor enqueues typed `HostCommand`s
 // off-schedule into a `HostCommandQueue`. A blessed `exclusive` apply system
 // drains them at the schedule head through `applyHostCommand` into the existing
-// deferred buffers. `installHostCommandSeam(world)` wires it and returns the
+// deferred buffers. `installHostCommands(world)` wires it and returns the
 // queue. The SAB `command_ring` is the second transport: a
 // `HostCommandDispatcher` and `ring*Codec` decode cross-thread and wire bytes into
 // the same `applyHostCommand`.
 export {
-	installHostCommandSeam,
-	uninstallHostCommandSeam,
+	installHostCommands,
+	uninstallHostCommands,
 	applyHostCommand,
 	HostCommandQueue,
 	HostCommandDispatcher,
@@ -166,13 +166,13 @@ export type {
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,
-	HostCommandSeamOptions,
+	HostCommandsOptions,
 	HostCommandSink,
 	RingCommandApplier
 } from "./host_commands";
 
 // Record and replay over the host command log, part of the write seam.
-// Wire `HostCommandRecorder` via `installHostCommandSeam(world, { recorder })`
+// Wire `HostCommandRecorder` via `installHostCommands(world, { recorder })`
 // to log the applied `HostCommand`s + per-tick `dt` + seed. `replayCommandLog`
 // re-applies a `CommandLog` against a fresh world (per-tick `stateHash` matches
 // under the determinism opt-in). `serializeCommandLog` and

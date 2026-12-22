@@ -7,7 +7,7 @@
  *
  *   - `delete`, cascade-destroy every source (iteratively for chains and trees)
  *   - `clear`, drop the relation from every source. Sources survive
- *   - `orphan`, leave it dangling (the default, reads stay safe).
+ *   - `keep`, leave it dangling (the default, reads stay safe).
  *
  * Covered across both cardinalities, both
  * destroy paths (immediate and deferred flush), a multi-level `delete` cascade,
@@ -255,10 +255,10 @@ describe("OnDeleteTarget = clear, sources survive, link dropped", () => {
 	});
 });
 
-describe("OnDeleteTarget = orphan, default dangling behaviour", () => {
+describe("OnDeleteTarget = keep, default dangling behaviour", () => {
 	it("leaves the source alive with a dangling, safe-to-read link", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation(); // default: orphan
+		const Targets = store.relations.registerRelation(); // default: keep
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
@@ -274,9 +274,9 @@ describe("OnDeleteTarget = orphan, default dangling behaviour", () => {
 		expect(store.isAlive(dangling!)).toBe(false);
 	});
 
-	it("is the explicit-orphan equivalent of the default", () => {
+	it("is the explicit-keep equivalent of the default", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation({ onDeleteTarget: "orphan" });
+		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
@@ -309,14 +309,14 @@ describe("OnDeleteTarget, recycled slot cleanliness + mixed policies", () => {
 		const store = capStore();
 		const Del = store.relations.registerRelation({ onDeleteTarget: "delete" });
 		const Clr = store.relations.registerRelation({ onDeleteTarget: "clear" });
-		const Orf = store.relations.registerRelation({ onDeleteTarget: "orphan" });
+		const Keep = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
 		const sDel = store.createEntity();
 		const sClr = store.createEntity();
-		const sOrf = store.createEntity();
+		const sKeep = store.createEntity();
 		store.relations.addRelation(sDel, Del, tgt);
 		store.relations.addRelation(sClr, Clr, tgt);
-		store.relations.addRelation(sOrf, Orf, tgt);
+		store.relations.addRelation(sKeep, Keep, tgt);
 
 		store.destroyEntityDeferred(tgt);
 		store.flushDestroys();
@@ -324,8 +324,8 @@ describe("OnDeleteTarget, recycled slot cleanliness + mixed policies", () => {
 		expect(store.isAlive(sDel)).toBe(false); // delete → gone
 		expect(store.isAlive(sClr)).toBe(true); // clear → survives, link dropped
 		expect(store.relations.targetOf(sClr, Clr)).toBeUndefined();
-		expect(store.isAlive(sOrf)).toBe(true); // orphan → survives, dangling
-		expect(store.relations.targetOf(sOrf, Orf)).toBe(tgt);
+		expect(store.isAlive(sKeep)).toBe(true); // keep → survives, dangling
+		expect(store.relations.targetOf(sKeep, Keep)).toBe(tgt);
 	});
 });
 
@@ -346,32 +346,32 @@ describe("OnDeleteTarget. ECS surface", () => {
 	});
 });
 
-describe("compactRelations, reverse-index reclaim under orphan churn", () => {
-	it("drops an exclusive orphan relation's dead-target reverse entry", () => {
+describe("compactRelations, reverse-index reclaim under keep churn", () => {
+	it("drops an exclusive keep relation's dead-target reverse entry", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation(); // default: orphan
+		const Targets = store.relations.registerRelation(); // default: keep
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
 
 		store.destroyEntity(tgt);
 
-		// Orphan leaves the reverse entry intact (the dangling-source leak).
+		// Keep leaves the reverse entry intact (the dangling-source leak).
 		expect(sorted(store.relations.sourcesOf(tgt, Targets))).toEqual([src as number]);
 
 		expect(store.relations.compactRelations()).toBe(1);
 
 		// Reverse entry reclaimed…
 		expect(store.relations.sourcesOf(tgt, Targets)).toEqual([]);
-		// …but the forward link is untouched: orphan still resolves the dead handle.
+		// …but the forward link is untouched: keep still resolves the dead handle.
 		expect(store.isAlive(src)).toBe(true);
 		expect(store.relations.targetOf(src, Targets)).toBe(tgt);
 		expect(store.isAlive(store.relations.targetOf(src, Targets)!)).toBe(false);
 	});
 
-	it("drops a multi orphan relation's dead-target reverse entry, leaving the forward set", () => {
+	it("drops a multi keep relation's dead-target reverse entry, leaving the forward set", () => {
 		const store = capStore();
-		const Likes = store.relations.registerRelation({ multi: true }); // orphan default
+		const Likes = store.relations.registerRelation({ multi: true }); // keep default
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		const live = store.createEntity();
@@ -386,7 +386,7 @@ describe("compactRelations, reverse-index reclaim under orphan churn", () => {
 		expect(store.relations.sourcesOf(tgt, Likes)).toEqual([]);
 		// Live target's reverse entry is untouched.
 		expect(sorted(store.relations.sourcesOf(live, Likes))).toEqual([src as number]);
-		// Forward set still carries both handles (the dead one dangles, per orphan).
+		// Forward set still carries both handles (the dead one dangles, per keep).
 		expect(sorted(store.relations.targetsOf(src, Likes))).toEqual(sorted([tgt, live]));
 	});
 
@@ -452,7 +452,7 @@ describe("compactRelations, reverse-index reclaim under orphan churn", () => {
 		const src = world.spawn();
 		world.relations.add(src, Targets, tgt);
 
-		// `ECS.destroyEntity` is deferred, flush so the orphan link goes dangling.
+		// `ECS.destroyEntity` is deferred, flush so the kept link goes dangling.
 		world.despawn(tgt);
 		world.flush();
 		expect(sorted(world.relations.sourcesOf(tgt, Targets))).toEqual([src as number]);

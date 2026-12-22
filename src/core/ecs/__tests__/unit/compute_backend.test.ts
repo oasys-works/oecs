@@ -35,7 +35,6 @@ function config(fn: SystemFn, backendHandle?: BackendSystemHandle): SystemConfig
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],

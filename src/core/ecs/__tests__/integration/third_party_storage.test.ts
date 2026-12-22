@@ -79,7 +79,7 @@ describe("a plugin store, registered through the host", () => {
 				name: "reaper",
 				reads: [],
 				writes: [],
-				despawns: [Tag],
+				despawns: true,
 				fn(ctx) {
 					for (const e of doomed.splice(0)) ctx.commands.despawn(e);
 				}
@@ -140,7 +140,6 @@ describe("a plugin store, registered through the host", () => {
 						name: "cut",
 						reads: [],
 						writes: [],
-						despawns: [],
 						exclusive: true,
 						fn(ctx) {
 							ctx.commands.despawn(chain[0]);

@@ -100,7 +100,7 @@ export abstract class RelationStore implements RelationStoreView {
 	 * multi. Carries membership (and the target, when exclusive). */
 	public readonly sparse: SparseComponentDef;
 	/** Cleanup policy applied to this relation's sources when a target is
-	 * destroyed. `orphan` (the default) is a no-op, the link dangles
+	 * destroyed. `keep` (the default) is a no-op, the link dangles
 	 * safely. `Store` reads this at destroy-flush off `sourcesOf`. */
 	public readonly onDeleteTarget: OnDeleteTarget;
 	/** The backing sparse store instance. Owned for registration and liveness by
@@ -147,9 +147,9 @@ export abstract class RelationStore implements RelationStoreView {
 	}
 
 	/** Drop every reverse-index entry whose **target** is no longer alive,
-	 * returning the count dropped. The `orphan` policy intentionally
+	 * returning the count dropped. The `keep` policy intentionally
 	 * leaves a destroyed target's reverse entry intact (the link dangles
-	 * safely), so a long-lived source that orphan-points at a stream of
+	 * safely), so a long-lived source that points at a stream of
 	 * short-lived targets and never re-targets or dies accumulates dead-target keys
 	 * without bound. This is the reclaim primitive behind `ecs.relations.compact`,
 	 * a cold path the host calls at scene and snapshot boundaries. It is
@@ -157,7 +157,7 @@ export abstract class RelationStore implements RelationStoreView {
 	 *
 	 * Pure index reclaim: the **forward** links (the exclusive sparse target
 	 * field, the multi forward set) are left untouched, so `targetOf` and
-	 * `targetsOf` still return the dangling dead handle exactly as `orphan`
+	 * `targetsOf` still return the dangling dead handle exactly as `keep`
 	 * promises. The reverse index is derived, so dropping a dead-target entry
 	 * changes nothing observable except `sourcesOf` on that dead handle (which
 	 * goes from the dangling sources to `[]`, meaningless either way, the target

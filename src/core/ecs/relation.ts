@@ -72,23 +72,23 @@ export const ANY_RELATION: RelationDef = unsafeCast<RelationDef>(0x7fff_ffff);
  *   - **`delete`**, cascade: destroy every source of the dead target too,
  *     recursively for chains and trees (the canonical ChildOf case).
  *   - **`clear`**, remove the relation from every source. The sources survive.
- *   - **`orphan`**, leave the link intact but dangling. Reads stay safe (the
+ *   - **`keep`**, leave the link intact but dangling. Reads stay safe (the
  *     reverse index is `EntityID`-keyed, so the dead handle never aliases a
  *     recycled slot). `targetOf` returns a dead handle until the source
  *     re-targets or is removed. This is the original behaviour and the default.
  */
-export type OnDeleteTarget = "delete" | "clear" | "orphan";
+export type OnDeleteTarget = "delete" | "clear" | "keep";
 
 /** Default on-target-delete policy: leave the link dangling (the original
  * behaviour, zero change for callers that don't opt in). */
-export const DEFAULT_ON_DELETE_TARGET: OnDeleteTarget = "orphan";
+export const DEFAULT_ON_DELETE_TARGET: OnDeleteTarget = "keep";
 
 /** Registration options. `exclusive` (one target per source) is the default.
  * Pass `{ multi: true }` for a multi-target relation. The two are mutually
  * exclusive, the union makes `{ exclusive: true, multi: true }` a compile
  * error (it also throws at runtime, for JS callers). `onDeleteTarget` selects
  * the cleanup policy applied to sources when a target is destroyed (default
- * `orphan`). */
+ * `keep`). */
 export type RelationOptions =
 	| {
 			readonly exclusive?: true;
@@ -189,7 +189,7 @@ export interface RelationHooks {
 	readonly stores: readonly RelationStoreView[];
 	/** Registered relation kinds. The destroy paths gate on this. */
 	readonly count: number;
-	/** Whether any relation registered a non-`orphan` `onDeleteTarget`. The
+	/** Whether any relation registered a non-`keep` `onDeleteTarget`. The
 	 * destroy paths gate the reverse-index walk on it. */
 	readonly hasTargetCleanup: boolean;
 	/** Drop a destroyed entity's forward links and its reverse edges, and leave

@@ -194,7 +194,7 @@ const world = root.ECS.create({ plugins: [observers()] });
 const Tag = world.registerTag();
 const Other = world.registerComponent({ v: "f64" });
 const access = (defs) => ({
-	reads: defs, writes: defs, spawns: [], despawns: [], transitions: [],
+	reads: defs, writes: defs, spawns: [], transitions: [],
 	resourceReads: [], resourceWrites: [], sparseReads: [], sparseWrites: [],
 	relationReads: [], relationWrites: []
 });

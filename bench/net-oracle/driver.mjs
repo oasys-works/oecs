@@ -497,7 +497,7 @@ export function lockstep(
 			if (provRef !== null) {
 				world.assertProvenance(`${where} [prov post-restore]`, provRef, fail);
 				// The restore rebuilt the reverse index from the forward links, which
-				// under `"orphan"` still name dead targets, so every key a previous
+				// under `"keep"` still name dead targets, so every key a previous
 				// `compact()` reclaimed is back. See `RefProv.noteRestored`.
 				provRef.noteRestored();
 			}
@@ -839,7 +839,7 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
 	}
 
 	// The row-tick layer. `redexMaintain` records each touched agent through
-	// `cols.ticks(Seen)` in a chunk loop, and nothing records `Seen` by id, so the
+	// `cols.ticksMut(Seen)` in a chunk loop, and nothing records `Seen` by id, so the
 	// `onSet` observer on `Seen` gets its set from the scan of the tick plane alone.
 	// A mark does not reach it, so the expected set is the touched set before the
 	// marks join below.
@@ -1930,7 +1930,7 @@ export function fingerprintCheck(where, ref, world, fail, stats, { refPre, refUp
  * `relations.compact()` against an exactly-predicted reclaim count.
  *
  * The prediction is possible because only the `EpochAncestors` relation can leak:
- * it is the only `"orphan"` one. Under `"clear"` a dying target unlinks every
+ * it is the only `"keep"` one. Under `"clear"` a dying target unlinks every
  * source, which empties and deletes its reverse key. Under `"delete"` the sources
  * die with it, and a dying *source* is purged from every reverse set. So the
  * expected count is exactly "dead epochs that a live epoch still lists as an

@@ -217,7 +217,7 @@ function typestateEnforcementAssertions(): void {
 			// appears in the spawn template (the [__schema] slot, component.ts)
 			ctx.getField(e, Frozen, "x");
 
-			// @ts-expect-error, removeComponent needs despawns or transitions.remove
+			// @ts-expect-error, removeComponent needs removes or transitions.remove
 			ctx.commands.remove(e, Vel);
 
 			// @ts-expect-error, no despawns declared: destroyEntity is blocked
@@ -259,17 +259,40 @@ function typestateEnforcementAssertions(): void {
 		}
 	});
 
-	// Despawns grant destroy and remove. Transitions feed add and remove.
+	// Removes grant remove, and despawns grants destroy. Transitions feed add and remove.
 	world.registerSystem({
 		reads: [],
 		writes: [],
-		despawns: [Vel],
+		removes: [Vel],
+		despawns: true,
 		transitions: [{ whenHas: [Pos], add: [Frozen], remove: [Vel] }],
 		fn(ctx) {
 			ctx.commands.despawn(e);
 			ctx.commands.despawn(e);
 			ctx.commands.remove(e, Vel);
 			ctx.commands.add(e, Frozen);
+		}
+	});
+
+	world.registerSystem({
+		reads: [],
+		writes: [],
+		removes: [Vel],
+		fn(ctx) {
+			ctx.commands.remove(e, Vel);
+			// @ts-expect-error, removes does not grant despawn
+			ctx.commands.despawn(e);
+		}
+	});
+
+	world.registerSystem({
+		reads: [],
+		writes: [],
+		despawns: true,
+		fn(ctx) {
+			ctx.commands.despawn(e);
+			// @ts-expect-error, despawns does not grant remove
+			ctx.commands.remove(e, Vel);
 		}
 	});
 

@@ -8,7 +8,7 @@
  * uncommitted value, and the edit is undoable. Real engine, nothing mocked.
  */
 import { describe, expect, it } from "vitest";
-import { ECS, installHostCommandSeam, spawnEntry } from "../../../core/ecs";
+import { ECS, installHostCommands, spawnEntry } from "../../../core/ecs";
 import type { ComponentDef, EntityID } from "../../../core/ecs";
 import { Editor } from "../editor";
 import { fieldHandle } from "../field_handle";
@@ -18,7 +18,7 @@ type CellDef = ComponentDef<{ x: "i32"; heat: "i32" }>;
 function setup() {
 	const world = new ECS({ deterministic: true });
 	const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-	const commands = installHostCommandSeam(world);
+	const commands = installHostCommands(world);
 	const editor = new Editor(commands, (eid, def, field) =>
 		world.isAlive(eid) ? world.getField(eid, def, field) : undefined
 	);
