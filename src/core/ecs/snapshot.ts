@@ -95,6 +95,12 @@ export interface SnapshotHost {
 	readonly entityRows: () => Int32Array;
 	/** The rings and the consumer regions, see `storeRegionBytes`. */
 	readonly regionBytes: () => Uint8Array[];
+	/** The row capacity of each archetype's columns, by archetype ID. */
+	readonly rowCapacities: (into: number[]) => void;
+	/** Give back the column space claimed since `rowCapacities`. Every archetype
+	 * must be empty. False when there is none. */
+	readonly shrinkColumns: (rowCapacities: readonly number[]) => boolean;
+	readonly notifyLayoutMoved: () => void;
 	/** The change records and the command queues. */
 	readonly saveScheduling: SaveState;
 	/** What `Store.onTransact` took, in order. */

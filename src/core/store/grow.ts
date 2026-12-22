@@ -225,7 +225,8 @@ function growColumnStoreInPlace(
 		// re-reserves the same descriptor-region margin.
 		_reservedDescriptorBytes: old._reservedDescriptorBytes,
 		// A grow adds no archetype, so the descriptor bytes in use do not change.
-		_usedDescriptorBytes: old._usedDescriptorBytes
+		_usedDescriptorBytes: old._usedDescriptorBytes,
+		_shrunk: old._shrunk
 	};
 
 	const grownArchetypeIds: number[] = new Array(growTargets.length);

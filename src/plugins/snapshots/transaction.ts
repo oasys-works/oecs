@@ -22,6 +22,7 @@ export class Transaction {
 	private _active = false;
 	private readonly _rows: SavedRows[] = [];
 	private readonly _members: SavedMembers[] = [];
+	private readonly _rowCapacities: number[] = [];
 	private _archetypes: Int32Array | undefined;
 	private _entityRows: Int32Array | undefined;
 	private _generations: Int32Array | undefined;
@@ -77,6 +78,8 @@ export class Transaction {
 		const archs = host.archetypes();
 		const archCount = archs.length;
 		for (let i = 0; i < archCount; i++) this._rows[i] = archs[i].saveRows(this._rows[i]);
+		this._rowCapacities.length = 0;
+		host.rowCapacities(this._rowCapacities);
 		const sparse = host.sparseStores();
 		const sparseCount = sparse.length;
 		for (let i = 0; i < sparseCount; i++)
@@ -102,8 +105,9 @@ export class Transaction {
 			allocator.restoreHostState(free, aliveCount);
 
 			const live = host.archetypes();
-			for (let i = 0; i < live.length; i++)
-				live[i].loadRows(i < archCount ? this._rows[i] : undefined);
+			for (let i = 0; i < live.length; i++) live[i].loadRows(undefined);
+			const moved = host.shrinkColumns(this._rowCapacities);
+			for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);
 			const stores = host.sparseStores();
 			for (let i = 0; i < stores.length; i++)
 				stores[i].loadMembers(i < sparseCount ? this._members[i] : undefined);
@@ -127,6 +131,7 @@ export class Transaction {
 					failed.push(err);
 				}
 			};
+			if (moved) attempt(host.notifyLayoutMoved);
 			for (const [storage, bytes] of storages) attempt(() => storage.restore!(bytes));
 			for (const put of hooks) attempt(put);
 			return failed;

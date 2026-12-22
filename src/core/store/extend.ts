@@ -360,7 +360,8 @@ function extendColumnStoreInPlace(
 		// Carry the headroom policy forward so a later realloc (once this
 		// in-place slack is exhausted) re-reserves the same margin.
 		_reservedDescriptorBytes: old._reservedDescriptorBytes,
-		_usedDescriptorBytes: usedRegion + newRegion
+		_usedDescriptorBytes: usedRegion + newRegion,
+		_shrunk: old._shrunk
 	};
 
 	// Fast path: existing ArchetypeViews carried forward unchanged, so

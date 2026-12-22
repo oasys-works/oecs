@@ -12,6 +12,7 @@ import { snapshots } from "../../../../plugins/snapshots";
 import { observers } from "../../../../plugins/observers";
 import { relations } from "../../../../plugins/relations";
 import { events } from "../../../../plugins/events";
+import { fixedSabAllocator, readStoreHeader } from "../../../store";
 
 const STEP = 1 / 64;
 const Counter = resourceKey<number>("counter");
@@ -313,6 +314,109 @@ describe("transact: what a failed frame gives back", () => {
 		grow = false;
 		world.transact(0);
 		expect(withP.entityCount).toBe(3);
+	});
+
+	describe("the memory that a failed frame took", () => {
+		const cap = 4 << 20;
+		const backings = {
+			heap: () => "heap" as const,
+			shared: () => "shared" as const,
+			"fixed shared": () => ({ allocator: fixedSabAllocator(cap) }),
+			wasm: () => ({ wasm: { maximumPages: 72 } })
+		};
+		const eight = () =>
+			({ a: "i32", b: "i32", c: "i32", d: "i32", e: "i32", f: "i32", g: "i32", h: "i32" }) as const;
+		const row = (v: number) => ({ a: v, b: v, c: v, d: v, e: v, f: v, g: v, h: v });
+
+		function cappedWorld(backing: ReturnType<(typeof backings)[keyof typeof backings]>) {
+			const world = ECS.create({
+				deterministic: true,
+				memory: {
+					backing,
+					columnCapacity: 64,
+					...(typeof backing === "object" && "wasm" in backing ? {} : { maxBytes: cap })
+				},
+				plugins: [snapshots()]
+			});
+			const Kept = world.registerComponent({ v: "i32" });
+			const Flood = world.registerComponent(eight());
+			const Normal = world.registerComponent(eight());
+			const kept: EntityID[] = [];
+			for (let i = 0; i < 100; i++) kept.push(world.spawnBundle(Kept({ v: i })));
+			world.spawnBundle(Flood(row(-1)));
+			let mode: "flood" | "normal" | "idle" = "idle";
+			system(world, SCHEDULE.UPDATE, (ctx) => {
+				if (mode === "flood") {
+					for (let i = 0; i < 60_000; i++) {
+						ctx.commands.spawn(Flood(row(i)));
+						if (i % 500 === 499) ctx.flush();
+					}
+				}
+				if (mode === "normal") for (let i = 0; i < 20_000; i++) ctx.commands.spawn(Normal(row(i)));
+			});
+			world.startup();
+			const frame = (next: typeof mode) => {
+				mode = next;
+				return code(() => world.transact(0));
+			};
+			return { world, Kept, Flood, Normal, kept, frame };
+		}
+
+		for (const name of Object.keys(backings) as (keyof typeof backings)[]) {
+			it(`is free for the next frame, ${name}`, () => {
+				const clean = cappedWorld(backings[name]());
+				expect(clean.frame("normal")).toBe("no throw");
+
+				const faulty = cappedWorld(backings[name]());
+				for (let i = 0; i < 3; i++)
+					expect(faulty.frame("flood")).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
+				expect(faulty.world.entityCount).toBe(101);
+				expect(faulty.frame("normal")).toBe("no throw");
+
+				const { world, Kept, Flood, Normal, kept } = faulty;
+				expect(kept.every((e, i) => world.getField(e, Kept, "v") === i)).toBe(true);
+				expect(world.query(Flood).entityCount).toBe(1);
+				let wrong = 0;
+				let next = 0;
+				world.query(Normal).forEachArchetype((arch) => {
+					const a = arch.getColumnRead(Normal, "a");
+					const h = arch.getColumnRead(Normal, "h");
+					for (let i = 0; i < arch.entityCount; i++, next++)
+						if (a[i] !== next || h[i] !== next) wrong++;
+				});
+				expect([next, wrong]).toEqual([20_000, 0]);
+				expect(world.snapshots.stateHash()).toBe(clean.world.snapshots.stateHash());
+			});
+		}
+
+		it("is free after a capture is restored into the world", () => {
+			const { world, frame } = cappedWorld("heap");
+			const bytes = world.snapshots.capture();
+			world.snapshots.restore(bytes);
+			expect(frame("flood")).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
+			expect(frame("normal")).toBe("no throw");
+		});
+
+		it("a listener of the layout hears that the columns moved", () => {
+			const { world, frame } = cappedWorld("heap");
+			let calls = 0;
+			let stampAtCall = -1;
+			const stamp = () => readStoreHeader(world.columnStore.view).viewStamp;
+			world.subscribeLayout({
+				setLayout: () => {
+					calls++;
+					stampAtCall = stamp();
+				}
+			});
+			calls = 0;
+			frame("flood");
+			const after = stamp();
+			expect(calls).toBeGreaterThan(0);
+			expect(stampAtCall).toBe(after);
+			calls = 0;
+			frame("idle");
+			expect(calls).toBe(0);
+		});
 	});
 
 	it("host commands stay queued, and the recorder logs the frame once", () => {

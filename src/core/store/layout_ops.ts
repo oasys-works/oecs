@@ -151,7 +151,11 @@ export function growBufferInPlace(
  * keeps the SAB and wasm layouts byte-for-byte unchanged.
  */
 export function tailCursorBytes(old: ColumnStoreInternal): number {
-	if (old._allocator.reservedAtCap === true || old.buffer instanceof ArrayBuffer) {
+	if (
+		old._shrunk === true ||
+		old._allocator.reservedAtCap === true ||
+		old.buffer instanceof ArrayBuffer
+	) {
 		return old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
 	}
 	// `byteLength` measures the backing, and the tail cursor measures the store
@@ -398,9 +402,10 @@ export function reallocAndRepublish(
 	const newViewStamp = (oldViewStamp + 1) >>> 0;
 	newStore.view.setUint32(STORE_HEADER_OFFSETS.view_stamp, newViewStamp, true);
 
-	const patchedStore: ColumnStore = {
+	const patchedStore: ColumnStore & Pick<ColumnStoreInternal, "_shrunk"> = {
 		...newStore,
-		header: { ...newStore.header, viewStamp: newViewStamp }
+		header: { ...newStore.header, viewStamp: newViewStamp },
+		_shrunk: isColumnStoreInternal(old) ? old._shrunk : undefined
 	};
 	return { store: patchedStore, oldViewStamp, newViewStamp };
 }

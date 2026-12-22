@@ -478,6 +478,9 @@ export interface ColumnStoreInternal extends ColumnStore {
 	 * N-th archetype grow with N. Absent on a record that predates the cache
 	 * (a store from `growColumnStore`), and then summed one time on demand. */
 	readonly _usedDescriptorBytes?: number;
+	/** The buffer can be longer than the store, so the tail is the header
+	 * `capacity` and not `byteLength`. */
+	readonly _shrunk?: true;
 }
 
 /** The descriptor-region bytes that `archetypes` use. */

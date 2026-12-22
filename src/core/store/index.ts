@@ -140,6 +140,7 @@ export {
 	StoreGrowError,
 	growColumnStore
 } from "./grow";
+export { shrinkColumnStore } from "./shrink";
 
 export { type ExtendPlan, type ExtendResult, StoreExtendError, extendColumnStore } from "./extend";
 

@@ -137,6 +137,7 @@ import {
 	FNV1A_PRIME,
 	fnv1aStepWord,
 	growColumnStore,
+	shrinkColumnStore,
 	growableSabAllocator,
 	ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
 	ARCHETYPE_DESCRIPTOR_OFFSETS,
@@ -529,6 +530,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			entityArchetypes: () => this._entityArchetypes,
 			entityRows: () => this._entityRows,
 			regionBytes: () => storeRegionBytes(this._columnStore),
+			rowCapacities: (into) => {
+				for (const [id, arch] of this._columnStore.archetypes) into[id] = arch.rowCapacity;
+			},
+			shrinkColumns: (rowCapacities) => this._shrinkColumns(rowCapacities),
+			notifyLayoutMoved: () => this._notifyLayoutMoved(),
 			saveScheduling: () => this._saveScheduling(),
 			savers: () => this._savers
 		};
@@ -851,6 +857,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		this._handleBufferResized();
 	};
+
+	private _notifyLayoutMoved(): void {
+		this._onBufferResized?.();
+	}
+
+	private _shrinkColumns(rowCapacities: readonly number[]): boolean {
+		const shrunk = shrinkColumnStore(
+			this._columnStore,
+			(id) => rowCapacities[id] ?? this._initialCapacity
+		);
+		if (shrunk === null) return false;
+		this._columnStore = shrunk;
+		for (const arch of this._archGraph.archetypes)
+			if (arch.isBufferBacked) arch.refreshViews(shrunk);
+		return true;
+	}
 
 	/** Build the intent-aware fatal for an allocator cap hit. The
 	 * allocator can only name raw bytes. The Store knows what the caller
