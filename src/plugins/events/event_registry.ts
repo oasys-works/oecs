@@ -18,6 +18,7 @@ import {
 	type EventReader,
 	type EventShape
 } from "../../core/ecs/event";
+import { emptyArray } from "../../core/ecs/utils/arrays";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 
 export class EventRegistry implements EventHooks {
@@ -87,7 +88,7 @@ export class EventRegistry implements EventHooks {
 		for (let i = 0; i < dirty.length; i++) {
 			channels[dirty[i]].clear();
 		}
-		dirty.length = 0;
+		emptyArray(dirty);
 	}
 
 	/** `DEV`-only: total events currently buffered across the dirty channels.

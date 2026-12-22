@@ -9,6 +9,7 @@
  ***/
 
 import { DEV } from "../../dev_flag";
+import { emptyArray } from "../../core/ecs/utils/arrays";
 import { ECSError, ECS_ERROR } from "../../core/ecs/utils/error";
 import type { EventReader, EventSchema } from "../../core/ecs/event";
 
@@ -87,7 +88,7 @@ export class EventChannel {
 		this._readerLen.length = 0;
 		const cols = this.columns;
 		for (let i = 0; i < cols.length; i++) {
-			cols[i].length = 0;
+			emptyArray(cols[i]);
 		}
 	}
 }

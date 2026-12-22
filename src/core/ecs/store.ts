@@ -101,6 +101,7 @@ export type {
 import type { ObserverHost } from "./observer";
 import type { ChangeFeed } from "./change_feed";
 import { ECS_ERROR, ECSError } from "./utils/error";
+import { emptyArray } from "./utils/arrays";
 import { pluginMissingError, pluginInstalledTwiceError } from "./utils/plugin_error";
 import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
@@ -2141,7 +2142,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				crossed = true;
 		}
 		if (crossed) this.queryDirtyEpoch++;
-		touched.length = 0;
+		emptyArray(touched);
 		this._flushEpoch++;
 	}
 

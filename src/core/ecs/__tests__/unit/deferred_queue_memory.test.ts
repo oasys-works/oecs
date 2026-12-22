@@ -1,16 +1,11 @@
-import { Session } from "node:inspector/promises";
-import v8 from "node:v8";
-import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import type { EntityID } from "../../entity";
 import { SCHEDULE } from "../../phase";
 import type { SystemContext } from "../../system_context";
+import { bytesAllocatedIn, heapAfterGc } from "../memory_helpers";
 import { relations } from "../../../../plugins/relations";
 import { snapshots } from "../../../../plugins/snapshots";
-
-v8.setFlagsFromString("--expose-gc");
-const gc = vm.runInNewContext("gc") as () => void;
 
 const PER_FRAME = 100;
 
@@ -33,33 +28,6 @@ function setup() {
 		body = () => {};
 	};
 	return { world, Pos, Mark, Owns, spawn, frame };
-}
-
-async function bytesAllocatedIn(names: readonly string[], run: () => void): Promise<number> {
-	const session = new Session();
-	session.connect();
-	await session.post("HeapProfiler.startSampling", {
-		samplingInterval: 128,
-		includeObjectsCollectedByMajorGC: true,
-		includeObjectsCollectedByMinorGC: true
-	} as object);
-	run();
-	const { profile } = await session.post("HeapProfiler.stopSampling");
-	session.disconnect();
-	let bytes = 0;
-	const visit = (node: typeof profile.head, inside: boolean): void => {
-		const here = inside || names.includes(node.callFrame.functionName);
-		if (here) bytes += node.selfSize;
-		for (const child of node.children) visit(child, here);
-	};
-	visit(profile.head, false);
-	return bytes;
-}
-
-async function heapAfterGc(): Promise<number> {
-	await new Promise((resolve) => setTimeout(resolve, 5));
-	gc();
-	return process.memoryUsage().heapUsed;
 }
 
 describe("Deferred queue memory", () => {
@@ -97,6 +65,24 @@ describe("Deferred queue memory", () => {
 
 		expect(world.entityCount).toBe(PER_FRAME);
 		expect(bytes / (cycles * PER_FRAME)).toBeLessThan(1);
+	});
+
+	it("applies commands in warm frames without allocating a list of archetypes", async () => {
+		const { world, Mark, spawn, frame } = setup();
+		const [e] = spawn(2);
+		const cycle = (): void => {
+			frame((ctx) => void ctx.commands.add(e, Mark));
+			frame((ctx) => void ctx.commands.remove(e, Mark));
+		};
+		for (let i = 0; i < 500; i++) cycle();
+
+		const cycles = 2000;
+		const bytes = await bytesAllocatedIn(["_flushAdds", "_flushRemoves"], () => {
+			for (let i = 0; i < cycles; i++) cycle();
+		});
+
+		expect(world.hasComponent(e, Mark)).toBe(false);
+		expect(bytes / cycles).toBeLessThan(8);
 	});
 
 	it("lets go of the caller's values once they are applied", async () => {

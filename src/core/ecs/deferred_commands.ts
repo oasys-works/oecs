@@ -24,6 +24,7 @@
 import type { ComponentDef } from "./component";
 import type { EntityID } from "./entity";
 import type { StructuralObserverEvents } from "./store_types";
+import { MAX_KEPT_ENTRIES } from "./utils/arrays";
 import { ECS_ERROR, ECSError } from "./utils/error";
 
 /** Runaway guard for the observer cascade fixed point (`flushStructural`). A
@@ -31,8 +32,6 @@ import { ECS_ERROR, ECSError } from "./utils/error";
  * certainly means two observers ping-pong forever (A adds B, B's observer adds
  * A). Throws `OBSERVER_NON_CONVERGENT`. */
 const OBSERVER_MAX_ROUNDS = 1 << 16;
-
-const MAX_KEPT_ENTRIES = 1 << 14;
 
 const NO_VALUES: Record<string, number> = Object.freeze({});
 

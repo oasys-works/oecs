@@ -22,6 +22,17 @@ export function bucketPush<T>(map: Map<number, T[]>, key: number, value: T): voi
 	}
 }
 
+export const MAX_KEPT_ENTRIES = 1 << 14;
+
+// V8 frees the elements of an array on `length = 0`, but not on `pop`.
+export function emptyArray(array: unknown[]): void {
+	if (array.length > MAX_KEPT_ENTRIES) {
+		array.length = 0;
+		return;
+	}
+	for (let i = array.length; i > 0; i--) array.pop();
+}
+
 /**
  * O(K) LSD radix sort of entity ids by their 20-bit dense index (two 10-bit
  * passes), in place. This is the canonical within-observer order, *never* a
