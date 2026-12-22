@@ -191,6 +191,17 @@ export abstract class RelationStore implements RelationStoreView {
 		return out;
 	}
 
+	public forEachSource(tgt: EntityID, cb: (src: EntityID) => void): void {
+		const set = this._reverse.get(tgt as number);
+		if (set === undefined) return;
+		// A Set walk also visits what the callback links, so the count is what ends it.
+		let left = set.size;
+		for (const src of set) {
+			cb(unsafeCast<EntityID>(src));
+			if (--left === 0) return;
+		}
+	}
+
 	/** Drop every derived side index, the reverse index and (for multi) the
 	 * forward target sets. Restore path only (`restoreRelations`): the side
 	 * indices are rebuilt from scratch, so they're cleared first to stay

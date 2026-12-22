@@ -90,6 +90,10 @@ export class ECSRelations {
 		return this._service.sourcesOf(tgt, def);
 	}
 
+	public forEachSource(tgt: EntityID, def: RelationDef, cb: (src: EntityID) => void): void {
+		this._service.forEachSource(tgt, def, cb);
+	}
+
 	/** All `(source, target)` pairs of relation `R`, the `(R, *)` wildcard.
 	 * Sources in canonical entity-index order. Cold path. */
 	public pairsOf(def: RelationDef): readonly (readonly [EntityID, EntityID])[] {

@@ -213,6 +213,10 @@ export class RelationService implements RelationHooks {
 		return this._relationOf(def).sourcesOf(tgt);
 	}
 
+	public forEachSource(tgt: EntityID, def: RelationDef, cb: (src: EntityID) => void): void {
+		this._relationOf(def).forEachSource(tgt, cb);
+	}
+
 	/** Whether `src` holds any pair under `R`. */
 	public hasRelation(src: EntityID, def: RelationDef): boolean {
 		return this._host.hasSparse(src, this._relationOf(def).sparse);

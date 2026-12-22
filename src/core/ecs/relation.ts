@@ -198,6 +198,7 @@ export interface RelationHooks {
 	targetOf(src: EntityID, def: RelationDef): EntityID | undefined;
 	targetsOf(src: EntityID, def: RelationDef): EntityID[];
 	sourcesOf(tgt: EntityID, def: RelationDef): EntityID[];
+	forEachSource(tgt: EntityID, def: RelationDef, cb: (src: EntityID) => void): void;
 	hasRelation(src: EntityID, def: RelationDef): boolean;
 	/** Every `(source, target)` pair of one relation, the `(R, *)` wildcard. */
 	pairsOf(def: RelationDef): readonly (readonly [EntityID, EntityID])[];

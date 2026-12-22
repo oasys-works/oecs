@@ -673,6 +673,15 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.requireRelations("ctx.sourcesOf").sourcesOf(tgt, def);
 	}
 
+	public forEachSource<D extends RelationDef>(
+		tgt: EntityID,
+		def: D & DeclaredRelationRead<A, D>,
+		cb: (src: EntityID) => void
+	): void {
+		if (DEV) accessCheck.assertRelationRead(def);
+		this._store.requireRelations("ctx.forEachSource").forEachSource(tgt, def, cb);
+	}
+
 	/** Whether `src` holds any pair under `R`. */
 	public hasRelation(src: EntityID, def: RelationDef): boolean {
 		return this._store.requireRelations("ctx.hasRelation").hasRelation(src, def);

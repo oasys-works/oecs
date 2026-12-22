@@ -227,13 +227,26 @@ export function hot(lib) {
 			sink = ecs.relations.targetOf(e, ChildOf);
 		});
 	});
-	add("rel/sourcesOf", () => {
+	add(
+		"rel/sourcesOf",
+		() => {
+			const { ecs, ids } = plugged();
+			const ChildOf = ecs.relations.register();
+			for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[i >> 1]);
+			return each(ids, (e) => {
+				sink = ecs.relations.sourcesOf(e, ChildOf);
+			});
+		},
+		{ bytes: 570, accepted: "a sorted array for each call, use forEachSource in a loop" }
+	);
+	add("rel/forEachSource", () => {
 		const { ecs, ids } = plugged();
 		const ChildOf = ecs.relations.register();
 		for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[i >> 1]);
-		return each(ids, (e) => {
-			sink = ecs.relations.sourcesOf(e, ChildOf);
-		});
+		const cb = (src) => {
+			sink = src;
+		};
+		return each(ids, (e) => ecs.relations.forEachSource(e, ChildOf, cb));
 	});
 	add("event/emit", () => {
 		const { ecs } = plugged();

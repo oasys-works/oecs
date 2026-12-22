@@ -2328,6 +2328,14 @@ export class EcsNet {
 						`${where}: sourcesOf(${e}, P${p}) = [${got}] but forward links say [${want}]`
 					);
 				}
+				const walked = [];
+				this.ecs.relations.forEachSource(e, this.P[p], (src) => walked.push(src));
+				walked.sort((x, y) => x - y);
+				if (walked.length !== want.length || walked.some((v, i) => v !== want[i])) {
+					throw new Error(
+						`${where}: forEachSource(${e}, P${p}) = [${walked}] but forward links say [${want}]`
+					);
+				}
 			}
 		}
 
