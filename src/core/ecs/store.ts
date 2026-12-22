@@ -3790,6 +3790,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		let memoArch = -2;
 		let memoOk = false;
 		let memoEnabled = 0;
+		let memoPartial = false;
 		let i = start;
 		for (; i < n && m < cap; i++) {
 			const idx = members[i];
@@ -3807,9 +3808,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					(exclude === null || !mask.overlaps(exclude)) &&
 					(anyOf === null || mask.overlaps(anyOf));
 				memoEnabled = arch.enabledCount;
+				memoPartial = !includesDisabled && memoEnabled < arch.totalCount;
 			}
 			if (!memoOk) continue;
-			if (!includesDisabled) {
+			if (memoPartial) {
 				const row = entRow[idx];
 				if (row !== UNASSIGNED && row >= memoEnabled) continue;
 			}
