@@ -141,16 +141,20 @@ export function hot(lib) {
 		const values = { hp: 1 };
 		return each(ids, (e) => ecs.addComponent(e, Hp, values).removeComponent(e, Hp));
 	});
-	add("struct/spawnMany", () => {
-		const { ecs, body } = base();
-		return {
-			ops: N,
-			run: () => {
-				const made = ecs.spawnMany(body, N);
-				for (let i = 0; i < N; i++) ecs.despawn(made[i]);
-			}
-		};
-	});
+	add(
+		"struct/spawnMany",
+		() => {
+			const { ecs, body } = base();
+			return {
+				ops: N,
+				run: () => {
+					const made = ecs.spawnMany(body, N);
+					for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+				}
+			};
+		},
+		{ bytes: 8, copied: 4, accepted: "the ids go to the caller and to the rows" }
+	);
 
 	add("frame/update_10systems", () => {
 		const { ecs, Pos, Vel } = base();
@@ -260,8 +264,28 @@ export function hot(lib) {
 		};
 		return { ops: N, run };
 	});
-	add("snap/stateHash", () => {
-		const { ecs } = plugged();
+	add(
+		"snap/stateHash",
+		() => {
+			const { ecs } = plugged();
+			return loop(10, () => {
+				sink = ecs.snapshots.stateHash();
+			});
+		},
+		{ bytes: 230, accepted: "one view for each dense column" }
+	);
+	add("snap/stateHash_1000_sparse", () => {
+		const { ecs, ids } = plugged();
+		const Mark = ecs.registerSparseComponent({ v: "i32" });
+		for (const e of ids) ecs.addSparse(e, Mark, { v: 1 });
+		return loop(10, () => {
+			sink = ecs.snapshots.stateHash();
+		});
+	});
+	add("snap/stateHash_1000_multi", () => {
+		const { ecs, ids } = plugged();
+		const Likes = ecs.relations.register({ multi: true });
+		for (const e of ids) ecs.relations.add(e, Likes, ids[0]);
 		return loop(10, () => {
 			sink = ecs.snapshots.stateHash();
 		});

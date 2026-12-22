@@ -1777,11 +1777,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._assertEntityIndexCapacity(count);
 		arch.reserveRows(count);
 		const out: EntityID[] = new Array(count);
-		const ids = new Uint32Array(count);
 		for (let i = 0; i < count; i++) {
-			const id = this._allocEntity();
-			ids[i] = id as number;
-			out[i] = id;
+			out[i] = this._allocEntity();
 		}
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
@@ -1812,7 +1809,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this._onArchGrow(arch, pre, preE);
 			return out;
 		}
-		const start = arch.addEntitiesWithValues(ids, count, p.flatValues, this.changeTick);
+		const start = arch.addEntitiesWithValues(out, p.flatValues, this.changeTick);
 		for (let i = 0; i < count; i++) {
 			const eIdx = getEntityIndex(out[i]);
 			entArch[eIdx] = p.archetypeId as number;

@@ -1602,20 +1602,20 @@ export class Archetype implements ArchetypeView {
 		else writeElem(k, this.bufs[idx], row, value);
 	}
 
-	/** Bulk append `count` entities, filling column `i` with `flatValues[i]`
+	/** Bulk append the entities of `entityIds`, filling column `i` with `flatValues[i]`
 	 * in a single `TypedArray.fill` per column (no zero pass). Returns the
 	 * starting row. */
 	public addEntitiesWithValues(
-		entityIds: Uint32Array,
-		count: number,
+		entityIds: readonly EntityID[],
 		flatValues: number[],
 		tick: number
 	): number {
+		const count = entityIds.length;
 		if (count === 0) return this.length;
 		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
 		this.reserveRows(count);
 		const startRow = this.length;
-		this._eids.set(entityIds.subarray(0, count), startRow);
+		this._eids.set(entityIds, startRow);
 		const bufs = this.bufs;
 		const end = startRow + count;
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(flatValues[i], startRow, end);
