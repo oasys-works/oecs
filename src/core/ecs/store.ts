@@ -2180,7 +2180,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _flushToggles(): void {
 		const ids = this._deferred.toggleIds;
 		const dis = this._deferred.toggleDisable;
-		const n = ids.length;
+		const n = this._deferred.toggleLen;
 		const collecting = this._toggleObserverCount > 0;
 
 		if (!collecting) {
@@ -2192,8 +2192,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (dis[i]) this.disableEntity(id);
 				else this.enableEntity(id);
 			}
-			ids.length = 0;
-			dis.length = 0;
+			this._deferred.clearToggles();
 			return;
 		}
 
@@ -2214,8 +2213,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (dis[i]) this.disableEntity(id);
 			else this.enableEntity(id);
 		}
-		ids.length = 0;
-		dis.length = 0;
+		this._deferred.clearToggles();
 		for (const [id, wasDisabled] of init) {
 			if (!this.isAlive(id)) continue;
 			const nowDisabled = this.isDisabled(id);
@@ -2263,8 +2261,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _flushDestroys(): void {
-		const buf = this._deferred.destroyIds;
-		if (buf.length === 0) return;
+		const deferred = this._deferred;
+		if (deferred.destroyLen === 0) return;
+		const buf = deferred.destroyIds;
 
 		// Hot loop, hoist fields to locals for faster access
 		const alloc = this._entityAllocator;
@@ -2298,11 +2297,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const relations = this._relations;
 		const hasRelations = relations !== null && relations.count > 0;
 		// Target-role cleanup policies: `clear` drops surviving sources'
-		// links in place. `delete` pushes sources back onto `buf` so this same
-		// loop destroys them (the `buf.length` re-read drives the cascade, chains
+		// links in place. `delete` queues the sources again so this same
+		// loop destroys them (the `destroyLen` re-read drives the cascade, chains
 		// and trees fall out, the generation guard dedups and terminates cycles).
 		// Gated so no-policy worlds skip the whole reverse-index walk.
 		const hasTargetCleanup = hasRelations && relations!.hasTargetCleanup;
+		const cascade: EntityID[] | null = hasTargetCleanup ? [] : null;
 		// onRemove fan-out: collect an effective-remove event per observed
 		// component on each dying entity. Gated so the no-observer path is
 		// byte-for-byte unchanged. Dispatched by `flushStructural`.
@@ -2310,7 +2310,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// Hoisted, and the loop stays out of this body to keep its size.
 		const hasPurgers = this._purgers.length > 0;
 
-		for (let i = 0; i < buf.length; i++) {
+		for (let i = 0; i < deferred.destroyLen; i++) {
 			const eid = buf[i];
 			// Inline entity ID unpacking (avoids function call overhead in hot path)
 			const idx = (eid as number) & INDEX_MASK;
@@ -2337,7 +2337,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 
 			if (hasRelations) relations!.purgeSource(eid);
-			if (hasTargetCleanup) relations!.cleanupTarget(eid, buf);
+			if (cascade !== null) {
+				relations!.cleanupTarget(eid, cascade);
+				for (let c = 0; c < cascade.length; c++) deferred.queueDestroy(cascade[c]);
+				cascade.length = 0;
+			}
 			if (hasSparse) this._purgeSparse(idx);
 			if (hasPurgers) this._purgeStorages(eid);
 
@@ -2349,7 +2353,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			alloc.release(idx, gen);
 		}
 
-		buf.length = 0;
+		deferred.clearDestroys();
 		// Settle dirty flags inline (mirrors `_settleFlushDirty`, but for the
 		// remove-only case computed above without the pre-length Map).
 		if (removedRow) {
@@ -2405,24 +2409,25 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	private _settleCommandOrder(): void {
 		const { addIds, addDefs, addValues, removeIds, removeDefs, removeAt } = this._deferred;
+		const addLen = this._deferred.addLen;
+		const removeLen = this._deferred.removeLen;
 		const metas = this._componentMetas;
 		const compCount = metas.length;
 		const removed = new Uint8Array(compCount);
-		for (let i = 0; i < removeDefs.length; i++) removed[removeDefs[i].id as number] = 1;
+		for (let i = 0; i < removeLen; i++) removed[removeDefs[i].id as number] = 1;
 		let shared = false;
-		for (let i = 0; i < addDefs.length && !shared; i++)
-			shared = removed[addDefs[i].id as number] === 1;
+		for (let i = 0; i < addLen && !shared; i++) shared = removed[addDefs[i].id as number] === 1;
 
 		if (shared) {
 			const keyOf = (id: EntityID, def: ComponentDef): number =>
 				(id as number) * compCount + (def.id as number);
 			const lastAdd = new Map<number, number>();
-			for (let i = 0; i < addIds.length; i++)
+			for (let i = 0; i < addLen; i++)
 				if (removed[addDefs[i].id as number] === 1) lastAdd.set(keyOf(addIds[i], addDefs[i]), i);
 			const addWins = new Map<number, boolean>();
 			const collecting = this._structuralObserverCount > 0;
 			const ev = this._obsEvents;
-			for (let i = removeIds.length - 1; i >= 0; i--) {
+			for (let i = removeLen - 1; i >= 0; i--) {
 				const id = removeIds[i];
 				const def = removeDefs[i];
 				const key = keyOf(id, def);
@@ -2445,23 +2450,23 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 
 			let kept = 0;
-			for (let i = 0; i < addIds.length; i++) {
+			for (let i = 0; i < addLen; i++) {
 				if (addWins.get(keyOf(addIds[i], addDefs[i])) === false) continue;
 				addIds[kept] = addIds[i];
 				addDefs[kept] = addDefs[i];
 				addValues[kept++] = addValues[i];
 			}
-			addIds.length = addDefs.length = addValues.length = kept;
+			this._deferred.truncateAdds(kept);
 			kept = 0;
-			for (let i = 0; i < removeIds.length; i++) {
+			for (let i = 0; i < removeLen; i++) {
 				if (addWins.get(keyOf(removeIds[i], removeDefs[i])) === true) continue;
 				removeIds[kept] = removeIds[i];
 				removeDefs[kept++] = removeDefs[i];
 			}
-			removeIds.length = removeDefs.length = removeAt.length = kept;
+			this._deferred.removeLen = kept;
 		}
 		// No pair is in both queues now, so any add queued from here on is the later one.
-		removeAt.fill(0);
+		removeAt.fill(0, 0, this._deferred.removeLen);
 	}
 
 	/** Batch-apply all deferred component additions. */
@@ -2469,7 +2474,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const ids = this._deferred.addIds;
 		const defs = this._deferred.addDefs;
 		const vals = this._deferred.addValues;
-		const n = ids.length;
+		const n = this._deferred.addLen;
 
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
@@ -2561,9 +2566,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		ids.length = 0;
-		defs.length = 0;
-		vals.length = 0;
+		this._deferred.clearAdds();
 		this._settleFlushDirty();
 	}
 
@@ -2571,7 +2574,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _flushRemoves(): void {
 		const ids = this._deferred.removeIds;
 		const defs = this._deferred.removeDefs;
-		const n = ids.length;
+		const n = this._deferred.removeLen;
 
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
@@ -2638,9 +2641,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		ids.length = 0;
-		defs.length = 0;
-		this._deferred.removeAt.length = 0;
+		this._deferred.clearRemoves();
 		this._settleFlushDirty();
 	}
 

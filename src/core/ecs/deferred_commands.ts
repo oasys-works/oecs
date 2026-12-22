@@ -32,6 +32,15 @@ import { ECS_ERROR, ECSError } from "./utils/error";
  * A). Throws `OBSERVER_NON_CONVERGENT`. */
 const OBSERVER_MAX_ROUNDS = 1 << 16;
 
+const MAX_KEPT_ENTRIES = 1 << 14;
+
+const NO_VALUES: Record<string, number> = Object.freeze({});
+
+// V8 frees the elements of an array on `length = 0`, and the next frame pays to grow them.
+function release(queue: unknown[]): void {
+	if (queue.length > MAX_KEPT_ENTRIES) queue.length = 0;
+}
+
 /** What the drain policy needs from `Store`, closure-injected (the
  * `RelationServiceHost` style) so nothing new goes public on `Store`. All
  * calls are flush-granularity, never per-entity. */
@@ -73,6 +82,12 @@ export class DeferredCommandBuffer {
 	public readonly toggleIds: EntityID[] = [];
 	public readonly toggleDisable: boolean[] = [];
 
+	// The live entries of each queue. Slots past the count are stale.
+	public addLen = 0;
+	public removeLen = 0;
+	public destroyLen = 0;
+	public toggleLen = 0;
+
 	/** Re-entrancy guard for the observed fixed-point loop. An observer
 	 * callback must enqueue and let the loop settle it, a nested
 	 * `ctx.flush()` becomes a no-op. The outer loop drains whatever the
@@ -90,72 +105,106 @@ export class DeferredCommandBuffer {
 	}
 
 	public queueDestroy(id: EntityID): void {
-		this.destroyIds.push(id);
+		this.destroyIds[this.destroyLen++] = id;
 	}
 
 	public queueAdd(id: EntityID, def: ComponentDef, values: Record<string, number>): void {
-		this.addIds.push(id);
-		this.addDefs.push(def);
-		this.addValues.push(values);
+		const i = this.addLen++;
+		this.addIds[i] = id;
+		this.addDefs[i] = def;
+		this.addValues[i] = values;
 	}
 
 	public queueRemove(id: EntityID, def: ComponentDef): void {
-		this.removeIds.push(id);
-		this.removeDefs.push(def);
-		this.removeAt.push(this.addIds.length);
+		const i = this.removeLen++;
+		this.removeIds[i] = id;
+		this.removeDefs[i] = def;
+		this.removeAt[i] = this.addLen;
 	}
 
 	public queueToggle(id: EntityID, disable: boolean): void {
-		this.toggleIds.push(id);
-		this.toggleDisable.push(disable);
+		const i = this.toggleLen++;
+		this.toggleIds[i] = id;
+		this.toggleDisable[i] = disable;
 	}
 
 	public get destroyCount(): number {
-		return this.destroyIds.length;
+		return this.destroyLen;
 	}
 
 	public get addRemoveCount(): number {
-		return this.addIds.length + this.removeIds.length;
+		return this.addLen + this.removeLen;
 	}
 
 	public get toggleCount(): number {
-		return this.toggleIds.length;
+		return this.toggleLen;
 	}
 
 	public get pendingCount(): number {
 		return this.addRemoveCount + this.destroyCount + this.toggleCount;
 	}
 
+	public truncateAdds(length: number): void {
+		this.addValues.fill(NO_VALUES, length, this.addLen);
+		this.addLen = length;
+	}
+
+	public clearAdds(): void {
+		this.truncateAdds(0);
+		release(this.addIds);
+		release(this.addDefs);
+		release(this.addValues);
+	}
+
+	public clearRemoves(): void {
+		this.removeLen = 0;
+		release(this.removeIds);
+		release(this.removeDefs);
+		release(this.removeAt);
+	}
+
+	public clearDestroys(): void {
+		this.destroyLen = 0;
+		release(this.destroyIds);
+	}
+
+	public clearToggles(): void {
+		this.toggleLen = 0;
+		release(this.toggleIds);
+		release(this.toggleDisable);
+	}
+
 	public clear(): void {
-		this.addIds.length = 0;
-		this.addDefs.length = 0;
-		this.addValues.length = 0;
-		this.removeIds.length = 0;
-		this.removeDefs.length = 0;
-		this.removeAt.length = 0;
-		this.destroyIds.length = 0;
-		this.toggleIds.length = 0;
-		this.toggleDisable.length = 0;
+		this.clearAdds();
+		this.clearRemoves();
+		this.clearDestroys();
+		this.clearToggles();
 	}
 
 	public save(): () => void {
-		const queues: unknown[][] = [
-			this.addIds,
-			this.addDefs,
-			this.addValues,
-			this.removeIds,
-			this.removeDefs,
-			this.removeAt,
-			this.destroyIds,
-			this.toggleIds,
-			this.toggleDisable
+		const { addLen, removeLen, destroyLen, toggleLen } = this;
+		const queues: [unknown[], number][] = [
+			[this.addIds, addLen],
+			[this.addDefs, addLen],
+			[this.addValues, addLen],
+			[this.removeIds, removeLen],
+			[this.removeDefs, removeLen],
+			[this.removeAt, removeLen],
+			[this.destroyIds, destroyLen],
+			[this.toggleIds, toggleLen],
+			[this.toggleDisable, toggleLen]
 		];
-		const saved = queues.map((q) => q.slice());
+		const saved = queues.map(([queue, length]) => queue.slice(0, length));
 		return () => {
+			this.clear();
 			for (let q = 0; q < queues.length; q++) {
-				queues[q].length = 0;
-				for (const v of saved[q]) queues[q].push(v);
+				const queue = queues[q][0];
+				for (let i = 0; i < saved[q].length; i++) queue[i] = saved[q][i];
 			}
+			this.addLen = addLen;
+			this.removeLen = removeLen;
+			this.destroyLen = destroyLen;
+			this.toggleLen = toggleLen;
 		};
 	}
 
@@ -179,12 +228,12 @@ export class DeferredCommandBuffer {
 		// joins the gate so a toggle-only consumer still reaches the observed
 		// path.
 		if (this._host.structuralObserverCount() === 0 && this._host.toggleObserverCount() === 0) {
-			if (this.addIds.length > 0 && this.removeIds.length > 0) this._host.settleOrder();
-			if (this.addIds.length > 0) this._host.applyAdds();
-			if (this.removeIds.length > 0) this._host.applyRemoves();
+			if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
+			if (this.addLen > 0) this._host.applyAdds();
+			if (this.removeLen > 0) this._host.applyRemoves();
 			// Toggles last: a disable and enable sees the entity's final archetype
 			// for the tick (after any add and remove transition above).
-			if (this.toggleIds.length > 0) this._host.applyToggles();
+			if (this.toggleLen > 0) this._host.applyToggles();
 			return;
 		}
 
@@ -217,12 +266,7 @@ export class DeferredCommandBuffer {
 			// out to an onDisable and onEnable per carried component. Any
 			// structural op or toggle a callback queues is re-settled by a later
 			// round.
-			while (
-				this.addIds.length > 0 ||
-				this.removeIds.length > 0 ||
-				this.destroyIds.length > 0 ||
-				this.toggleIds.length > 0
-			) {
+			while (this.addLen > 0 || this.removeLen > 0 || this.destroyLen > 0 || this.toggleLen > 0) {
 				if (++rounds > OBSERVER_MAX_ROUNDS) {
 					throw new ECSError(
 						ECS_ERROR.OBSERVER_NON_CONVERGENT,
@@ -233,11 +277,11 @@ export class DeferredCommandBuffer {
 				ev.remLen = 0;
 				ev.disLen = 0;
 				ev.enaLen = 0;
-				if (this.addIds.length > 0 || this.removeIds.length > 0) {
-					if (this.addIds.length > 0 && this.removeIds.length > 0) this._host.settleOrder();
-					if (this.addIds.length > 0) this._host.applyAdds();
-					if (this.removeIds.length > 0) this._host.applyRemoves();
-				} else if (this.destroyIds.length > 0) {
+				if (this.addLen > 0 || this.removeLen > 0) {
+					if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
+					if (this.addLen > 0) this._host.applyAdds();
+					if (this.removeLen > 0) this._host.applyRemoves();
+				} else if (this.destroyLen > 0) {
 					// Adds and removes quiescent, drain destroys (collects onRemove).
 					// Call the applier directly: `flushDestroys` no-ops while
 					// `_flushing` is set (re-entrancy guard).
