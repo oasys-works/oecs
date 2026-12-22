@@ -589,6 +589,14 @@ export class Schedule {
 		return this._fixedSystemCount > 0;
 	}
 
+	public saveRunTicks(): () => void {
+		const saved = this._lastRunTicks.slice();
+		return () => {
+			for (let i = 0; i < saved.length && i < this._lastRunTicks.length; i++)
+				this._lastRunTicks[i] = saved[i];
+		};
+	}
+
 	public getAllSystems(): SystemDescriptor[] {
 		const all: SystemDescriptor[] = [];
 		for (const phase of this._phases) {

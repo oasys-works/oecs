@@ -15,12 +15,19 @@ import type { RelationStoreView } from "./relation";
 import type { SparseComponentStore } from "./sparse_store";
 import type { StorageProvider } from "./storage_provider";
 import type { ColumnStore, InPlaceBufferAllocator } from "../store";
+import type { SaveState } from "./saved_state";
 
 /** Combined-frame format version. Bumped if the section framing or host-state
  * layout changes. Independent of `SIM_ABI_VERSION` (which gates the dense
  * bytes). Version 2 adds the plugin storage section. A restore still reads
- * version 1. */
-export const ECS_SNAPSHOT_VERSION = 2;
+ * version 1. Version 3 adds the frame clock to the host state, and a restore
+ * still reads version 2. */
+export const ECS_SNAPSHOT_VERSION = 3;
+
+export interface FrameClock {
+	nextTick: number;
+	accumulator: number;
+}
 
 /** Per-archetype host-side row bookkeeping the SAB doesn't carry authoritatively. */
 export interface ArchetypeRowState {
@@ -45,6 +52,7 @@ export interface HostState {
 	readonly freeIndices: readonly number[];
 	/** Per-archetype row state, one entry per SAB-backed archetype. */
 	readonly archetypeRows: readonly ArchetypeRowState[];
+	readonly clock: Readonly<FrameClock>;
 }
 
 /** What the snapshot and resume orchestration needs from `Store`, closure-
@@ -68,6 +76,7 @@ export interface SnapshotHost {
 	readonly entityIndexCapacity: () => number;
 	readonly tick: () => number;
 	readonly setTick: (tick: number) => void;
+	readonly frameClock: () => FrameClock;
 	/** Stamp live row counts into the dense descriptors so a bare dense
 	 * reader of the snapshot sees self-consistent counts. */
 	readonly publishRowCounts: () => void;
@@ -82,6 +91,14 @@ export interface SnapshotHost {
 	/** Every archetype's membership only changed, bump the query epoch and
 	 * force the next descriptor publish. */
 	readonly invalidateCaches: () => void;
+	readonly entityArchetypes: () => Int32Array;
+	readonly entityRows: () => Int32Array;
+	/** The rings and the consumer regions, see `storeRegionBytes`. */
+	readonly regionBytes: () => Uint8Array[];
+	/** The change records and the command queues. */
+	readonly saveScheduling: SaveState;
+	/** What `Store.onTransact` took, in order. */
+	readonly savers: () => readonly SaveState[];
 }
 
 /** What the world calls into a snapshot service it did not build.

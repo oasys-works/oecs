@@ -61,6 +61,7 @@ export function observers(): Plugin<ObserversPlugin> {
 			// rather than first-touched mid-tick.
 			host.onPrewarm(() => registry.descriptors());
 			host.changes.addStructuralHook((ev) => registry.dispatchStructural(ev));
+			host.store.onTransact(() => registry.save());
 			return {
 				observe(def: ComponentHandle | SparseComponentDef, config: ObserverConfig): ObserverHandle {
 					return registry.register(def, config);

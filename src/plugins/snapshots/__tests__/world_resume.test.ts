@@ -139,10 +139,30 @@ describe("resume framing + host-state serialization", () => {
 			archetypeRows: [
 				{ archetypeId: 0, length: 0, enabledCount: 0 },
 				{ archetypeId: 2, length: 5, enabledCount: 4 }
-			]
+			],
+			clock: { nextTick: 43, accumulator: 1 / 3 }
 		};
-		const back = parseHostState(serializeHostState(hs));
-		expect(back).toEqual(hs);
+		const bytes = serializeHostState(hs);
+		expect(parseHostState(bytes)).toEqual(hs);
+
+		const old = parseHostState(bytes.slice(0, bytes.length - 12), false);
+		expect(old).toEqual({ ...hs, clock: { nextTick: 43, accumulator: 0 } });
+		expect(() => parseHostState(bytes, false)).toThrow(ECSRestoreError);
+		expect(() => parseHostState(bytes.slice(0, bytes.length - 12))).toThrow(ECSRestoreError);
+	});
+
+	it("refuses an accumulator that is not a time", () => {
+		for (const accumulator of [NaN, -1, Infinity]) {
+			const bytes = serializeHostState({
+				tick: 0,
+				entityHighWater: 0,
+				entityAliveCount: 0,
+				freeIndices: [],
+				archetypeRows: [],
+				clock: { nextTick: 0, accumulator }
+			});
+			expect(() => parseHostState(bytes)).toThrow(/not a time/);
+		}
 	});
 
 	it("round-trips the combined frame", () => {

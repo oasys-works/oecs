@@ -317,10 +317,10 @@ describe("Entity ID recycling, stale reference safety", () => {
 });
 
 // ============================================================
-// 4. Deferred flush ordering, add-before-remove surprises
+// 4. Deferred flush ordering, the last command on a component wins
 // ============================================================
 describe("Deferred flush ordering edge cases", () => {
-	it("remove then add same component (queue order): remove wins because adds flush first", () => {
+	it("remove then add same component (queue order): add wins because it came last", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
 		const Vel = world.registerComponent(["vx", "vy"] as const);
@@ -342,11 +342,7 @@ describe("Deferred flush ordering edge cases", () => {
 		world.startup();
 		world.update(0);
 
-		// Flush order: adds first, then removes
-		// the add runs first: Vel already present → overwrites to {99,99}
-		// The remove runs second: strips Vel
-		// Net result: entity does not have Vel
-		expect(world.hasComponent(e, Vel)).toBe(false);
+		expect(world.getField(e, Vel, "vx")).toBe(99);
 		expect(world.hasComponent(e, Pos)).toBe(true);
 	});
 

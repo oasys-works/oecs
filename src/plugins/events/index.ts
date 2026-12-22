@@ -31,6 +31,7 @@ export function events(): Plugin<EventsPlugin> {
 		install(host: PluginHost): EventsPlugin {
 			const registry = new EventRegistry();
 			host.store.installEvents(registry);
+			host.store.onTransact(() => registry.save());
 			return { events: new ECSEvents(registry) };
 		}
 	};

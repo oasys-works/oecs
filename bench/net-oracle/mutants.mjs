@@ -485,8 +485,8 @@ const MUTANTS = [
 		id: "events-not-cleared-at-the-tick-tail",
 		what: "an event channel keeps its rows past the end of the update",
 		find: `      if (this._store.hasEvents) this._store.events.clear();
-      if (DEV) this._store.trace?.tickEnd(this._tick);`,
-		to: `      if (DEV) this._store.trace?.tickEnd(this._tick);`
+      if (DEV) this._store.trace?.tickEnd(clock.nextTick);`,
+		to: `      if (DEV) this._store.trace?.tickEnd(clock.nextTick);`
 	},
 	// ── the probes of the API surface ───────────────────────────────────────
 	{
@@ -531,7 +531,7 @@ const MUTANTS = [
 		id: "restore-accepts-any-version",
 		what: "a restore of a world does not check the version of the snapshot",
 		find: `  const version = view.getUint32(4, true);
-  if (version !== ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
+  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
 		to: `  const version = view.getUint32(4, true);
   if (false) {`
 	},
@@ -1087,8 +1087,8 @@ const MUTANTS = [
 	{
 		id: "the-restore-refuses-the-legacy-frame",
 		what: "a restore refuses a frame of version 1",
-		find: `  if (version !== ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
-		to: `  if (version !== ECS_SNAPSHOT_VERSION) {`
+		find: `  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
+		to: `  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION) {`
 	},
 	{
 		// Skips the store, so the match sees none of it. Only the explicit

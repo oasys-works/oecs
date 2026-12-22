@@ -62,6 +62,7 @@ import type { BitSet } from "../../type_primitives";
 import { NO_COLUMN, type AccessorColumns } from "./ref";
 import { accessCheck } from "./access_check";
 import { DEV } from "../../dev_flag";
+import { keepPrefix, putPrefix } from "./saved_state";
 
 /** Stand-in column capacity for an archetype that has no columns (`_colCap`),
  * so the column term can never win the `min` that yields `_rowCap` and never
@@ -150,6 +151,15 @@ export type ColumnFactory = (
  * `GrowableTypedArray` grows in place.
  */
 export type ArchetypeGrowHandler = (arch: Archetype, additional: number) => void;
+
+/** What `Archetype.saveRows` copies: the live rows of every column. */
+export interface SavedRows {
+	length: number;
+	enabledCount: number;
+	eids: Uint32Array;
+	readonly bufs: AnyTypedArray[];
+	readonly ticks: number[];
+}
 
 export class Archetype implements ArchetypeView {
 	public readonly id: ArchetypeID;
@@ -425,6 +435,42 @@ export class Archetype implements ArchetypeView {
 		// materialises rows. Every other archetype does. See the field doc.
 		this.materializesRows = !mask.isEmpty();
 		this._syncRowPlane();
+	}
+
+	public saveRows(into?: SavedRows): SavedRows {
+		const n = this.length;
+		const save: SavedRows = into ?? {
+			length: 0,
+			enabledCount: 0,
+			eids: this._eids,
+			bufs: [],
+			ticks: []
+		};
+		save.length = n;
+		save.enabledCount = this.enabledCount;
+		save.eids = keepPrefix(into?.eids, this._eids, n);
+		const bufs = this._widthBufs;
+		for (let i = 0; i < bufs.length; i++) save.bufs[i] = keepPrefix(save.bufs[i], bufs[i], n);
+		save.bufs.length = bufs.length;
+		for (let i = 0; i < this.columnIds.length; i++)
+			save.ticks[i] = this.changedTick[this.columnIds[i]];
+		return save;
+	}
+
+	/** `undefined` empties an archetype that did not exist at the save. */
+	public loadRows(save: SavedRows | undefined): void {
+		this.length = save === undefined ? 0 : save.length;
+		this.enabledCount = save === undefined ? 0 : save.enabledCount;
+		if (save === undefined) return;
+		const n = save.length;
+		putPrefix(this._eids, save.eids, n);
+		const bufs = this._widthBufs;
+		for (let i = 0; i < bufs.length; i++) {
+			if (i < save.bufs.length) putPrefix(bufs[i], save.bufs[i], n);
+			else bufs[i].fill(0);
+		}
+		for (let i = 0; i < this.columnIds.length; i++)
+			this.changedTick[this.columnIds[i]] = save.ticks[i];
 	}
 
 	// ── Whole-row primitives ───────────────────────────────────────────────

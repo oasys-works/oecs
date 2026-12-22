@@ -75,6 +75,7 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 		"delegates to the store and holds no state, and its error, access-check and trace imports are single",
 	"core/ecs/relation.ts":
 		"relation handle types and the seam interfaces, plus three primitive constants two copies agree on",
+	"core/ecs/saved_state.ts": "two typed-array prefix copies, pure functions",
 	"core/ecs/snapshot.ts": "the frame version and the host-state shapes, constants and types",
 	"core/ecs/utils/arrays.ts": "bucket push and the entity-id radix, pure functions over numbers",
 	"core/ecs/sparse_store.ts":

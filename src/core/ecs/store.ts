@@ -104,7 +104,9 @@ import { ECS_ERROR, ECSError } from "./utils/error";
 import { pluginMissingError, pluginInstalledTwiceError } from "./utils/plugin_error";
 import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
-import type { HostState, SnapshotHooks, SnapshotHost } from "./snapshot";
+import type { SaveState } from "./saved_state";
+import { storeRegionBytes } from "../store/store_regions";
+import type { FrameClock, HostState, SnapshotHooks, SnapshotHost } from "./snapshot";
 import type { StorageProvider } from "./storage_provider";
 import { ArchetypeGraph } from "./archetype_graph";
 import { adoptRestoredBacking, reconstructHostRows } from "./snapshot_mount";
@@ -377,6 +379,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// order. `_purgers` holds the providers that supply `purge`.
 	private readonly _storages: StorageProvider[] = [];
 	private readonly _purgers: StorageProvider[] = [];
+	private readonly _savers: SaveState[] = [];
 
 	// =======================================================
 	// Plugin install seams and the accessors a caller reaches by name
@@ -509,13 +512,28 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			setTick: (tick) => {
 				this.tick = tick;
 			},
+			frameClock: () => this.frameClock,
 			publishRowCounts: () => this.publishRowCounts(),
 			mountRestoredDense: (restored) => this._mountRestoredDense(restored),
 			reconstructHostRows: (host) => this._reconstructHostRows(host),
 			invalidateCaches: () => {
 				this.queryDirtyEpoch++;
 				this._rowCountsDirty = true;
-			}
+			},
+			entityArchetypes: () => this._entityArchetypes,
+			entityRows: () => this._entityRows,
+			regionBytes: () => storeRegionBytes(this._columnStore),
+			saveScheduling: () => this._saveScheduling(),
+			savers: () => this._savers
+		};
+	}
+
+	/** See `ECS.onTransact`. */
+	public onTransact(save: SaveState): () => void {
+		this._savers.push(save);
+		return () => {
+			const i = this._savers.indexOf(save);
+			if (i >= 0) this._savers.splice(i, 1);
 		};
 	}
 
@@ -556,6 +574,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// own. It sat under the deferred-buffer banner only because no banner
 	// separated the two.
 	public tick: number = 0;
+	public readonly frameClock: FrameClock;
 
 	/** The change tick. A monotonic counter that the schedule advances before
 	 * each system run, before each phase flush, before the onSet dispatch and
@@ -920,8 +939,21 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// live Store state per flush call, never per entity.
 		this._deferred = new DeferredCommandBuffer(
 			{
-				applyAdds: () => this._flushAdds(),
-				applyRemoves: () => this._flushRemoves(),
+				settleOrder: () => this._settleCommandOrder(),
+				applyAdds: () => {
+					try {
+						this._flushAdds();
+					} finally {
+						this._settleFlushDirty();
+					}
+				},
+				applyRemoves: () => {
+					try {
+						this._flushRemoves();
+					} finally {
+						this._settleFlushDirty();
+					}
+				},
 				applyDestroys: () => this._flushDestroys(),
 				applyToggles: () => this._flushToggles(),
 				structuralObserverCount: () => this._structuralObserverCount,
@@ -1008,6 +1040,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			fanIntoQueries: (archetype) => this._queries.fanIn(archetype)
 		});
 		this._emptyArchetypeId = this._archGetOrCreateFromMask(new BitSet());
+		this.frameClock = { nextTick: 0, accumulator: 0 };
 	}
 
 	/** Capacity of the entity-index SAB region (max slots ≈ max live
@@ -2169,6 +2202,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// net transition. A toggle never adds, removes or destroys, so every snapshotted
 		// entity is still alive at the diff (the guards are defensive).
 		const init = this._toggleInitial;
+		init.clear();
 		for (let i = 0; i < n; i++) {
 			const id = ids[i];
 			if (!this.isAlive(id)) continue;
@@ -2369,6 +2403,67 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._deferred.flushStructural();
 	}
 
+	private _settleCommandOrder(): void {
+		const { addIds, addDefs, addValues, removeIds, removeDefs, removeAt } = this._deferred;
+		const metas = this._componentMetas;
+		const compCount = metas.length;
+		const removed = new Uint8Array(compCount);
+		for (let i = 0; i < removeDefs.length; i++) removed[removeDefs[i].id as number] = 1;
+		let shared = false;
+		for (let i = 0; i < addDefs.length && !shared; i++)
+			shared = removed[addDefs[i].id as number] === 1;
+
+		if (shared) {
+			const keyOf = (id: EntityID, def: ComponentDef): number =>
+				(id as number) * compCount + (def.id as number);
+			const lastAdd = new Map<number, number>();
+			for (let i = 0; i < addIds.length; i++)
+				if (removed[addDefs[i].id as number] === 1) lastAdd.set(keyOf(addIds[i], addDefs[i]), i);
+			const addWins = new Map<number, boolean>();
+			const collecting = this._structuralObserverCount > 0;
+			const ev = this._obsEvents;
+			for (let i = removeIds.length - 1; i >= 0; i--) {
+				const id = removeIds[i];
+				const def = removeDefs[i];
+				const key = keyOf(id, def);
+				const add = lastAdd.get(key);
+				if (add === undefined || addWins.has(key)) continue;
+				const wins = add >= removeAt[i];
+				addWins.set(key, wins);
+				if (!wins || !collecting || !this.isAlive(id) || !this.hasComponent(id, def)) continue;
+				const cid = def.id as number;
+				if (metas[cid].obsRem) {
+					ev.remComp[ev.remLen] = cid;
+					ev.remEid[ev.remLen] = id as number;
+					ev.remLen++;
+				}
+				if (metas[cid].obsAdd) {
+					ev.addComp[ev.addLen] = cid;
+					ev.addEid[ev.addLen] = id as number;
+					ev.addLen++;
+				}
+			}
+
+			let kept = 0;
+			for (let i = 0; i < addIds.length; i++) {
+				if (addWins.get(keyOf(addIds[i], addDefs[i])) === false) continue;
+				addIds[kept] = addIds[i];
+				addDefs[kept] = addDefs[i];
+				addValues[kept++] = addValues[i];
+			}
+			addIds.length = addDefs.length = addValues.length = kept;
+			kept = 0;
+			for (let i = 0; i < removeIds.length; i++) {
+				if (addWins.get(keyOf(removeIds[i], removeDefs[i])) === true) continue;
+				removeIds[kept] = removeIds[i];
+				removeDefs[kept++] = removeDefs[i];
+			}
+			removeIds.length = removeDefs.length = removeAt.length = kept;
+		}
+		// No pair is in both queues now, so any add queued from here on is the later one.
+		removeAt.fill(0);
+	}
+
 	/** Batch-apply all deferred component additions. */
 	private _flushAdds(): void {
 		const ids = this._deferred.addIds;
@@ -2545,6 +2640,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		ids.length = 0;
 		defs.length = 0;
+		this._deferred.removeAt.length = 0;
 		this._settleFlushDirty();
 	}
 
@@ -3253,6 +3349,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * snapshot at a tick boundary, between two `update()` calls. */
 	public snapshot(): Uint8Array {
 		this._assertDeterministic("snapshot()");
+		const pending = this._deferred.pendingCount;
+		if (pending > 0) {
+			throw new ECSError(
+				ECS_ERROR.SNAPSHOT_PENDING_COMMANDS,
+				`capture: ${pending} commands are pending, and a snapshot does not hold them. Call ecs.flush() first`
+			);
+		}
 		return this.snapshots.snapshot();
 	}
 
@@ -3272,6 +3375,30 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._assertDeterministic("restore()");
 		this.snapshots.restore(bytes);
 		this._resetSparseTicks();
+		this._deferred.clear();
+		if (this._events !== null) this._events.clear();
+		for (const list of this._dirtyLists) if (list !== undefined) list.length = 0;
+	}
+
+	private _saveScheduling(): () => void {
+		const queues = this._deferred.save();
+		const records = this._dirtyTrackedCids.map((cid) => {
+			const { drainTick, listCap, scanTick, lastDrainRun } = this._componentMetas[cid];
+			const marks = { drainTick, listCap, scanTick, lastDrainRun };
+			return { cid, marks, list: this._dirtyLists[cid]?.slice() };
+		});
+		return () => {
+			queues();
+			for (const { cid, marks, list } of records) {
+				Object.assign(this._componentMetas[cid], marks);
+				const live = this._dirtyLists[cid];
+				if (live === undefined) continue;
+				live.length = 0;
+				if (list !== undefined) for (const id of list) live.push(id);
+			}
+			// The saved stamps stay below the change tick, so it never goes back.
+			this.advanceChangeTick();
+		};
 	}
 
 	/** Adopt a restored dense store (the snapshot service's restore mount

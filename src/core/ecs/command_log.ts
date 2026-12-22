@@ -134,6 +134,17 @@ export class HostCommandRecorder implements HostCommandSink {
 		this._sink.push(stripOnSpawned(cmd));
 	};
 
+	save(): () => void {
+		const { _sink: sink, _ticks: ticks } = this;
+		const tickCount = ticks.length;
+		const commandCount = sink.length;
+		return () => {
+			ticks.length = tickCount;
+			sink.length = commandCount;
+			this._sink = sink;
+		};
+	}
+
 	/** A live {@link CommandLog} view over the accumulated stream, not a copy.
 	 * Serialize it (which deep-copies through JSON) before mutating the world
 	 * further if you need a stable snapshot, or use {@link snapshotLog}. */

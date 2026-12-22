@@ -285,6 +285,14 @@ export class HostCommandQueue {
 		return this._pending.length;
 	}
 
+	save(): () => void {
+		const saved = this._pending.slice();
+		return () => {
+			this._pending.length = 0;
+			for (const cmd of saved) this._pending.push(cmd);
+		};
+	}
+
 	/** Drop every buffered command without applying it, e.g. abandoning
 	 * queued edits on a scene unload. Returns how many were dropped. Does not
 	 * touch commands already drained into the world. */
@@ -579,6 +587,8 @@ export interface HostCommandSink {
 	/** Record one applied command, in apply order. Pre-bound so it can be passed
 	 * straight as a drain `tap` without per-tick closure allocation. */
 	readonly record: (cmd: HostCommand) => void;
+	/** Lets `ecs.transact` drop what a failed frame recorded. */
+	save?(): () => void;
 }
 
 /** Options for {@link installHostCommandSeam}. */
@@ -609,6 +619,7 @@ export interface HostCommandSeamOptions {
 
 // queue → the apply-system descriptors its seam registered, for uninstall.
 const seamSystems = new WeakMap<HostCommandQueue, SystemDescriptor[]>();
+const seamSavers = new WeakMap<HostCommandQueue, () => void>();
 
 /**
  * Tear down a seam installed by {@link installHostCommandSeam}: removes
@@ -622,6 +633,7 @@ export function uninstallHostCommandSeam(ecs: ECS, queue: HostCommandQueue): boo
 	if (descs === undefined) return false;
 	for (const desc of descs) ecs.removeSystem(desc);
 	seamSystems.delete(queue);
+	seamSavers.get(queue)?.();
 	queue.clear();
 	return true;
 }
@@ -648,6 +660,17 @@ export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions):
 	const name = opts?.name ?? "host_command_apply";
 	const ring = opts?.ring;
 	const recorder = opts?.recorder;
+	seamSavers.set(
+		queue,
+		ecs.onTransact(() => {
+			const pending = queue.save();
+			const recorded = recorder?.save?.();
+			return () => {
+				pending();
+				recorded?.();
+			};
+		})
+	);
 	// The drain tap: the recorder's pre-bound `record`, or undefined (tap-free
 	// drain). Stable across ticks, no per-tick allocation.
 	const tap = recorder?.record;

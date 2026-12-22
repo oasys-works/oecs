@@ -77,17 +77,19 @@ export { ECS_SNAPSHOT_VERSION };
 export type { ArchetypeRowState, HostState };
 
 const U32 = 4;
+const F64 = 8;
 
 /** Serialize host-state to a self-contained little-endian byte buffer. Layout:
  *
  *   [u32 tick][u32 highWater][u32 alive_count]
  *   [u32 freeCount][u32 free_index × freeCount]
  *   [u32 archCount][(u32 id, u32 length, u32 enabled_count) × archCount]
+ *   [u32 nextTick][f64 accumulator]
  */
 export function serializeHostState(hs: HostState): Uint8Array {
 	const freeCount = hs.freeIndices.length;
 	const archCount = hs.archetypeRows.length;
-	const bytes = U32 * (3 + 1 + freeCount + 1 + archCount * 3);
+	const bytes = U32 * (3 + 1 + freeCount + 1 + archCount * 3 + 1) + F64;
 	const out = new Uint8Array(bytes);
 	const view = new DataView(out.buffer);
 	let off = 0;
@@ -107,12 +109,15 @@ export function serializeHostState(hs: HostState): Uint8Array {
 		put(a.length);
 		put(a.enabledCount);
 	}
+	put(hs.clock.nextTick);
+	view.setFloat64(off, hs.clock.accumulator, true);
 	return out;
 }
 
 /** Parse host-state bytes produced by `serializeHostState`. Throws
- * `ECSRestoreError` on truncation or a trailing-byte (non-canonical) buffer. */
-export function parseHostState(bytes: Uint8Array): HostState {
+ * `ECSRestoreError` on truncation or a trailing-byte (non-canonical) buffer.
+ * Frames before version 3 carry no clock, so `hasClock` is false for them. */
+export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const end = bytes.byteLength;
 	let off = 0;
@@ -143,12 +148,24 @@ export function parseHostState(bytes: Uint8Array): HostState {
 		const enabledCount = get();
 		archetypeRows[i] = { archetypeId, length, enabledCount };
 	}
+	const clock = { nextTick: tick + 1, accumulator: 0 };
+	if (hasClock) {
+		clock.nextTick = get();
+		need(F64);
+		clock.accumulator = view.getFloat64(off, true);
+		off += F64;
+		if (!(clock.accumulator >= 0) || clock.accumulator === Infinity) {
+			throw new ECSRestoreError(
+				`host-state holds an accumulator of ${clock.accumulator}, which is not a time`
+			);
+		}
+	}
 	if (off !== end) {
 		throw new ECSRestoreError(
-			`host-state has ${end - off} trailing bytes after the last archetype (not a canonical encoding)`
+			`host-state has ${end - off} trailing bytes after its last field (not a canonical encoding)`
 		);
 	}
-	return { tick, entityHighWater, entityAliveCount, freeIndices, archetypeRows };
+	return { tick, entityHighWater, entityAliveCount, freeIndices, archetypeRows, clock };
 }
 
 /** Assemble the combined world-snapshot frame from its four sections. Layout:
@@ -184,6 +201,8 @@ export function frameWorldSnapshot(
 
 /** The frame version with no storage section and a five-word header. */
 export const LEGACY_ECS_SNAPSHOT_VERSION = 1;
+/** The frame version whose host state has no clock. */
+export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
 
 /** The sections of a combined frame, as zero-copy subviews over `bytes`.
  * `storage` is `null` for a version 1 frame. */
@@ -192,6 +211,7 @@ export interface WorldSnapshotSections {
 	readonly sparse: Uint8Array;
 	readonly host: Uint8Array;
 	readonly storage: Uint8Array | null;
+	readonly hasClock: boolean;
 }
 
 /** Split a combined frame back into its sections. Validates magic, version, and
@@ -214,7 +234,11 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 		);
 	}
 	const version = view.getUint32(4, true);
-	if (version !== ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {
+	if (
+		version !== ECS_SNAPSHOT_VERSION &&
+		version !== CLOCKLESS_ECS_SNAPSHOT_VERSION &&
+		version !== LEGACY_ECS_SNAPSHOT_VERSION
+	) {
 		throw new ECSRestoreError(
 			`incompatible world-snapshot version: snapshot=${version}, build=${ECS_SNAPSHOT_VERSION}`
 		);
@@ -247,7 +271,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const host = new Uint8Array(buf, at, hostLen);
 	at += hostLen;
 	const storage = legacy ? null : new Uint8Array(buf, at, storageLen);
-	return { dense, sparse, host, storage };
+	return { dense, sparse, host, storage, hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION };
 }
 
 /** One section of a plugin store, as a subview over the frame. */

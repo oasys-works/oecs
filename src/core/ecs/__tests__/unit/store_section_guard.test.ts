@@ -323,7 +323,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_STORAGES,
-		fields: ["_purgers", "_storages"],
+		fields: ["_purgers", "_savers", "_storages"],
 		reason:
 			"registerStorage fills both lists, and snapshotHost hands the list to the snapshot plugin. A split moves both with the seam."
 	},
@@ -336,9 +336,16 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: CORE,
-		fields: ["_archGraph", "_entityAllocator", "_entityArchetypes", "_entityRows", "tick"],
+		fields: [
+			"_archGraph",
+			"_entityAllocator",
+			"_entityArchetypes",
+			"_entityRows",
+			"frameClock",
+			"tick"
+		],
 		reason:
-			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick. A write, so not exempt."
+			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick and the clock. A write, so not exempt."
 	},
 	{
 		from: S_SEAMS,
@@ -408,6 +415,7 @@ const ALLOWED: Allowed[] = [
 			"_archGraph",
 			"_componentMetas",
 			"_emptyArchetypeId",
+			"frameClock",
 			"_entityAllocator",
 			"_entityArchetypes",
 			"_entityRows"
@@ -648,6 +656,27 @@ const ALLOWED: Allowed[] = [
 		fields: ["_deterministic"],
 		reason:
 			"registerSparseComponent runs the same two field checks a dense registration runs, and it passes the same flag. The sparse id space is separate, the refusal is not."
+	},
+	{
+		from: S_SNAPSHOT,
+		to: O_DEFERRED,
+		fields: ["_deferred"],
+		reason:
+			"snapshot refuses while a command is pending, and restore drops the commands of the abandoned timeline. A split asks the buffer for both."
+	},
+	{
+		from: S_SNAPSHOT,
+		to: O_EVENTS,
+		fields: ["_events"],
+		reason:
+			"restore clears the channels, because a snapshot holds no event. A split calls the event seam."
+	},
+	{
+		from: S_SNAPSHOT,
+		to: O_ROW_GRAIN,
+		fields: ["_dirtyLists", "_dirtyTrackedCids"],
+		reason:
+			"restore drops the onSet records of writes it undid, and a transaction saves them. A split asks the row grain for both."
 	},
 	{
 		from: S_SNAPSHOT,

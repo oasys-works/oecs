@@ -55,6 +55,7 @@ import { writeElem } from "./row_kinds";
 // Declared two directories up, so the snapshot plugin's own rollup graph
 // can bind to the same class this module throws instead of copying it.
 import { SparseRestoreError } from "../restore_errors";
+import { keepPrefix, putPrefix } from "./saved_state";
 
 export { SparseRestoreError };
 
@@ -100,6 +101,18 @@ const INITIAL_CAPACITY = 64;
 const CAPACITY_LIMIT = MAX_INDEX + 1;
 
 const EMPTY_ROW: readonly number[] = Object.freeze([]);
+
+/** What `SparseComponentStore.saveMembers` copies. */
+export interface SavedMembers {
+	cap: number;
+	size: number;
+	pos: Int32Array;
+	dense: Uint32Array;
+	readonly cols: AnyTypedArray[];
+	ticks: Uint32Array | null;
+	/** `changedTick`, `drainTick` and `lastDrainRun`. */
+	marks: [number, number, number];
+}
 
 /** One sparse component's membership + data. Pure data structure, the `Store`
  * owns liveness checks and dev-mode error throwing. This class only knows
@@ -319,6 +332,44 @@ export class SparseComponentStore {
 	public resetTicks(): void {
 		if (this.ticks !== null) this.ticks.fill(0);
 		this.changedTick = 0;
+	}
+
+	public saveMembers(into?: SavedMembers): SavedMembers {
+		const cap = this._cap;
+		const save: SavedMembers = into ?? {
+			cap: 0,
+			size: 0,
+			pos: this._pos,
+			dense: this._dense,
+			cols: [],
+			ticks: null,
+			marks: [0, 0, 0]
+		};
+		save.cap = cap;
+		save.size = this._size;
+		save.pos = keepPrefix(into?.pos, this._pos, cap);
+		save.dense = keepPrefix(into?.dense, this._dense, this._size);
+		for (let f = 0; f < this._cols.length; f++)
+			save.cols[f] = keepPrefix(save.cols[f], this._cols[f], cap);
+		save.ticks = this.ticks === null ? null : keepPrefix(save.ticks ?? undefined, this.ticks, cap);
+		save.marks = [this.changedTick, this.drainTick, this.lastDrainRun];
+		return save;
+	}
+
+	/** `undefined` empties a store that did not exist at the save. */
+	public loadMembers(save: SavedMembers | undefined): void {
+		this.clear();
+		if (save === undefined) return this.resetTicks();
+		const cap = save.cap;
+		putPrefix(this._pos, save.pos, cap);
+		putPrefix(this._dense, save.dense, save.size);
+		for (let f = 0; f < this._cols.length; f++) putPrefix(this._cols[f], save.cols[f], cap);
+		this._size = save.size;
+		if (this.ticks !== null) {
+			this.ticks.fill(0);
+			if (save.ticks !== null) putPrefix(this.ticks, save.ticks, cap);
+		}
+		[this.changedTick, this.drainTick, this.lastDrainRun] = save.marks;
 	}
 
 	/** Make `index` a member, growing the columns to fit it. No-op for a

@@ -38,6 +38,7 @@ const OBSERVER_MAX_ROUNDS = 1 << 16;
 export interface DeferredCommandHost {
 	/** Drain + apply the pending component additions. Each applier fully
 	 * drains its buffer(s) and owns its dirty and 0-crossing bookkeeping. */
+	readonly settleOrder: () => void;
 	readonly applyAdds: () => void;
 	readonly applyRemoves: () => void;
 	readonly applyDestroys: () => void;
@@ -64,6 +65,8 @@ export class DeferredCommandBuffer {
 	public readonly addValues: Record<string, number>[] = [];
 	public readonly removeIds: EntityID[] = [];
 	public readonly removeDefs: ComponentDef[] = [];
+	// How many adds were pending when remove i was queued.
+	public readonly removeAt: number[] = [];
 	// Deferred entity enable and disable. `true` = disable, `false` =
 	// enable. Entries apply in operation order at flush (idempotent if
 	// redundant), so last write per entity wins.
@@ -99,6 +102,7 @@ export class DeferredCommandBuffer {
 	public queueRemove(id: EntityID, def: ComponentDef): void {
 		this.removeIds.push(id);
 		this.removeDefs.push(def);
+		this.removeAt.push(this.addIds.length);
 	}
 
 	public queueToggle(id: EntityID, disable: boolean): void {
@@ -116,6 +120,43 @@ export class DeferredCommandBuffer {
 
 	public get toggleCount(): number {
 		return this.toggleIds.length;
+	}
+
+	public get pendingCount(): number {
+		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+	}
+
+	public clear(): void {
+		this.addIds.length = 0;
+		this.addDefs.length = 0;
+		this.addValues.length = 0;
+		this.removeIds.length = 0;
+		this.removeDefs.length = 0;
+		this.removeAt.length = 0;
+		this.destroyIds.length = 0;
+		this.toggleIds.length = 0;
+		this.toggleDisable.length = 0;
+	}
+
+	public save(): () => void {
+		const queues: unknown[][] = [
+			this.addIds,
+			this.addDefs,
+			this.addValues,
+			this.removeIds,
+			this.removeDefs,
+			this.removeAt,
+			this.destroyIds,
+			this.toggleIds,
+			this.toggleDisable
+		];
+		const saved = queues.map((q) => q.slice());
+		return () => {
+			for (let q = 0; q < queues.length; q++) {
+				queues[q].length = 0;
+				for (const v of saved[q]) queues[q].push(v);
+			}
+		};
 	}
 
 	/** Drain buffered destroys outside the structural flush. No-ops while the
@@ -138,6 +179,7 @@ export class DeferredCommandBuffer {
 		// joins the gate so a toggle-only consumer still reaches the observed
 		// path.
 		if (this._host.structuralObserverCount() === 0 && this._host.toggleObserverCount() === 0) {
+			if (this.addIds.length > 0 && this.removeIds.length > 0) this._host.settleOrder();
 			if (this.addIds.length > 0) this._host.applyAdds();
 			if (this.removeIds.length > 0) this._host.applyRemoves();
 			// Toggles last: a disable and enable sees the entity's final archetype
@@ -192,6 +234,7 @@ export class DeferredCommandBuffer {
 				ev.disLen = 0;
 				ev.enaLen = 0;
 				if (this.addIds.length > 0 || this.removeIds.length > 0) {
+					if (this.addIds.length > 0 && this.removeIds.length > 0) this._host.settleOrder();
 					if (this.addIds.length > 0) this._host.applyAdds();
 					if (this.removeIds.length > 0) this._host.applyRemoves();
 				} else if (this.destroyIds.length > 0) {

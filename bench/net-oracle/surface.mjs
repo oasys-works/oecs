@@ -2624,10 +2624,13 @@ export function pluginStorage(lib) {
 			const v2 = plain.w.snapshots.capture();
 			const view = new DataView(v2.buffer, v2.byteOffset);
 			const storageLen = view.getUint32(20, true);
-			const body = v2.subarray(24, v2.length - storageLen);
+			const clockLen = 12;
+			const body = v2.subarray(24, v2.length - storageLen - clockLen);
 			const v1 = new Uint8Array(20 + body.length);
 			v1.set(v2.subarray(0, 20));
-			new DataView(v1.buffer).setUint32(4, 1, true);
+			const head = new DataView(v1.buffer);
+			head.setUint32(4, 1, true);
+			head.setUint32(16, view.getUint32(16, true) - clockLen, true);
 			v1.set(body, 20);
 			const hash = plain.w.snapshots.stateHash();
 			plain.w.spawnBundle(plain.Tag({ v: 50 }));

@@ -100,6 +100,15 @@ export function validateFixedTimestep(value: number): number {
 	return value;
 }
 
+export function validateDeltaTime(value: number): void {
+	if (!(value >= 0) || value === Infinity) {
+		throw new ECSError(
+			ECS_ERROR.INVALID_DELTA_TIME,
+			`update: dt must be a finite number >= 0, got ${value}`
+		);
+	}
+}
+
 /** The spiral-of-death clamp in `update()` is `maxAcc = maxFixedSteps *
  * fixedTimestep; if (accumulator > maxAcc) accumulator = maxAcc`. A non-finite
  * `maxFixedSteps` makes `maxAcc` non-finite so the clamp never fires and a large

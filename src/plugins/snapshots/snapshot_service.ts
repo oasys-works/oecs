@@ -224,7 +224,8 @@ export class SnapshotService implements SnapshotHooks {
 			entityHighWater: this._allocator.highWater,
 			entityAliveCount: this._allocator.aliveCount,
 			freeIndices: this._allocator.snapshotFreeIndices(),
-			archetypeRows
+			archetypeRows,
+			clock: this._host.frameClock()
 		};
 	}
 
@@ -233,7 +234,7 @@ export class SnapshotService implements SnapshotHooks {
 	 * before any live state is touched. */
 	public restore(bytes: Uint8Array): void {
 		const sections = unframeWorldSnapshot(bytes);
-		const host = parseHostState(sections.host);
+		const host = parseHostState(sections.host, sections.hasClock);
 
 		// --- Fail closed before mutating any live state ---
 		// `restoreColumnStore` (below) builds the restored store through the live
@@ -268,6 +269,9 @@ export class SnapshotService implements SnapshotHooks {
 		this._host.reconstructHostRows(host);
 		this._allocator.restoreHostState(host.freeIndices, host.entityAliveCount);
 		this._host.setTick(host.tick);
+		const clock = this._host.frameClock();
+		clock.nextTick = host.clock.nextTick;
+		clock.accumulator = host.clock.accumulator;
 
 		// Every archetype's membership and length only changed, invalidate query
 		// caches and force the next descriptor publish.

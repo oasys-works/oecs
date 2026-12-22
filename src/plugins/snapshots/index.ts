@@ -15,6 +15,7 @@
  ***/
 
 import { SnapshotService } from "./snapshot_service";
+import { Transaction } from "./transaction";
 import { ECSSnapshots } from "../../core/ecs/facades";
 import type { Plugin, PluginHost } from "../../core/ecs/plugin";
 
@@ -23,6 +24,19 @@ import type { Plugin, PluginHost } from "../../core/ecs/plugin";
  * subclass, so an installed world reaches `capture` and a bare one does not. */
 export interface SnapshotsPlugin {
 	readonly snapshots: ECSSnapshotsFull;
+	/** `update(dt)`, except that a frame that throws leaves the world as it was
+	 * before the call, and then the error is thrown again. Works on every world,
+	 * with or without `deterministic`. State outside the world, and a value that
+	 * a resource holds and a system changes in place, needs `ecs.onTransact`.
+	 *
+	 * @example
+	 * try {
+	 *   ecs.transact(dt);
+	 * } catch (err) {
+	 *   report(err); // the world is at the last good frame
+	 * }
+	 */
+	transact(dt: number): void;
 }
 
 /** `ECSSnapshots` plus the capture and restore surface. */
@@ -66,7 +80,11 @@ export function snapshots(): Plugin<SnapshotsPlugin> {
 		install(host: PluginHost): SnapshotsPlugin {
 			const store = host.store;
 			store.installSnapshots(new SnapshotService(store.snapshotHost(), store.entityAllocator));
-			return { snapshots: new ECSSnapshotsFull(store) };
+			const transaction = new Transaction(store.snapshotHost(), store.entityAllocator);
+			return {
+				snapshots: new ECSSnapshotsFull(store),
+				transact: (dt) => transaction.run(() => host.world.update(dt))
+			};
 		}
 	};
 }

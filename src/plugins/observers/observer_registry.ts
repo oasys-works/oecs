@@ -254,6 +254,19 @@ export class ObserverRegistry implements ObserverHooks {
 		private readonly _ctx: SystemContext
 	) {}
 
+	save(): () => void {
+		const baselines = this._entries.map((entry) => [entry, entry.lastSetTick] as const);
+		return () => {
+			for (const [entry, tick] of baselines) entry.lastSetTick = tick;
+			this._clearBuckets(this._addBuckets);
+			this._clearBuckets(this._remBuckets);
+			this._clearBuckets(this._disBuckets);
+			this._clearBuckets(this._enaBuckets);
+			this._setDrainCache.clear();
+			this._sparseDrainCache.clear();
+		};
+	}
+
 	get count(): number {
 		return this._entries.length + this._sparseEntries.length;
 	}

@@ -135,9 +135,11 @@ import type { StoreLayoutListener } from "./store_layout_listener";
 import type { ComputeBackend } from "./compute_backend";
 import type { ColumnStoreRegionHandle } from "../store";
 import { resolveECSMemory, type ResolvedECSMemory } from "./ecs_memory";
+import type { SaveState } from "./saved_state";
 import {
 	ECS_OPTION_KEYS,
 	assertTemplate,
+	validateDeltaTime,
 	validateFixedTimestep,
 	validateMaxFixedSteps,
 	type ECSOptions
@@ -148,7 +150,8 @@ import {
 	MISSING_RELATIONS,
 	MISSING_WORKERS,
 	assertPluginSurface,
-	missingObserve
+	missingObserve,
+	missingTransact
 } from "./plugin_slots";
 import { DEV } from "../../dev_flag";
 
@@ -294,7 +297,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private _nextSystemId = 0;
 
 	// Tick counter for change detection
-	private _tick: number = 0;
 
 	// DEV-only: true while this world's schedule is executing (startup and update).
 	// Distinguishes "a system of this world is on the stack" from "some other
@@ -305,7 +307,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 	// Fixed timestep accumulator
 	private _fixedTimestep: number;
-	private _accumulator = 0;
 	private _maxFixedSteps: number;
 
 	// Reusable BitSet for building query masks, avoids allocation per query() call
@@ -432,11 +433,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		slots.relations = MISSING_RELATIONS;
 		slots.events = MISSING_EVENTS;
 		slots.observe = missingObserve;
+		slots.transact = missingTransact;
 		slots.workers = MISSING_WORKERS;
 		this._ctx = new SystemContext(this._store);
 		// Observers dispatch through the shared SystemContext + accessCheck. The
 		// store calls the structural hook between fixed-point flush rounds. OnSet
 		// is driven from `update()`'s tail (the post-update detection point).
+
+		this._store.onTransact(() => this._schedule.saveRunTicks());
+		this._store.onTransact(() => this._store.resources.save());
 
 		this._fixedTimestep = validateFixedTimestep(options?.fixedTimestep ?? DEFAULT_FIXED_TIMESTEP);
 		this._maxFixedSteps = validateMaxFixedSteps(options?.maxFixedSteps ?? DEFAULT_MAX_FIXED_STEPS);
@@ -527,7 +532,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	public get fixedAlpha(): number {
-		return this._accumulator / this._fixedTimestep;
+		return this._store.frameClock.accumulator / this._fixedTimestep;
 	}
 
 	/** Attach (or detach with `null`) a per-world frame-trace sink:
@@ -1401,6 +1406,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * requestAnimationFrame(frame);
 	 */
 	public update(dt: number): void {
+		validateDeltaTime(dt);
+		const clock = this._store.frameClock;
+		let settled = false;
 		// Multi-world re-entrancy: a system may drive a *second* world's
 		// tick from inside its own open access span, e.g. a host running N
 		// worlds where world A's system calls `worldB.update()`. The schedule's
@@ -1416,8 +1424,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const prevAccessSpan = DEV ? accessCheck.current() : null;
 		try {
 			if (DEV) this._updating = true;
-			this._store.tick = this._tick;
-			if (DEV) this._store.trace?.tickBegin(this._tick, dt);
+			this._store.tick = clock.nextTick;
+			if (DEV) this._store.trace?.tickBegin(clock.nextTick, dt);
 
 			// Publish row counts before the first phase runs. Covers any
 			// immediate-mode `addComponents`, `removeComponents` or
@@ -1428,14 +1436,14 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.publishRowCounts();
 
 			if (this._schedule.hasFixedSystems()) {
-				this._accumulator += dt;
+				clock.accumulator += dt;
 				const maxAcc = this._maxFixedSteps * this._fixedTimestep;
-				if (this._accumulator > maxAcc) {
-					this._accumulator = maxAcc;
+				if (clock.accumulator > maxAcc) {
+					clock.accumulator = maxAcc;
 				}
-				while (this._accumulator >= this._fixedTimestep) {
+				while (clock.accumulator >= this._fixedTimestep) {
 					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
-					this._accumulator -= this._fixedTimestep;
+					clock.accumulator -= this._fixedTimestep;
 				}
 			}
 
@@ -1469,17 +1477,34 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				);
 			}
 			if (this._store.hasEvents) this._store.events.clear();
-			if (DEV) this._store.trace?.tickEnd(this._tick);
-			this._tick++;
+			if (DEV) this._store.trace?.tickEnd(clock.nextTick);
+			clock.nextTick++;
 			// The host window. A write between two updates stamps the value this
 			// leaves, which is above every system's last run and above the onSet
 			// dispatch, so the next frame reports it once at both grains.
 			this._store.advanceChangeTick();
+			settled = true;
 		} finally {
+			if (!settled && this._store.hasEvents) this._store.events.clear();
 			if (DEV) this._updating = false;
 			// Restore the outer world's access span (no-op when not nested).
 			if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);
 		}
+	}
+
+	/** Give `ecs.transact` state that the world does not own, such as a random
+	 * number generator or the inside of a resource. `save` runs before each
+	 * transacted frame, and the call it returns runs only when the frame throws.
+	 * Returns a function that takes the hook out.
+	 *
+	 * @example
+	 * ecs.onTransact(() => {
+	 *   const seed = random.seed;
+	 *   return () => { random.seed = seed; };
+	 * });
+	 */
+	public onTransact(save: SaveState): () => void {
+		return this._store.onTransact(save);
 	}
 
 	public dispose(): void {

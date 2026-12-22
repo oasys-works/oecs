@@ -73,6 +73,16 @@ export class EventChannel {
 		this._readerLen.length++;
 	}
 
+	public save(): () => void {
+		const length = this._readerLen.length;
+		const saved = this.columns.map((col) => col.slice());
+		return () => {
+			this.clear();
+			this._readerLen.length = length;
+			for (let i = 0; i < saved.length; i++) for (const v of saved[i]) this.columns[i].push(v);
+		};
+	}
+
 	public clear(): void {
 		this._readerLen.length = 0;
 		const cols = this.columns;

@@ -162,6 +162,8 @@ interface InstalledView {
 	 * at settle. */
 	readonly pending: Set<EntityID>;
 	publish(run: number): void;
+	/** Make the view equal to the world, whatever it published before. */
+	resync(): void;
 }
 
 /**
@@ -337,6 +339,12 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._flushKeys();
 	}
 
+	resync(): void {
+		for (const eid of this._values.keys()) if (!this._isPublishable(eid)) this._deleteOne(eid);
+		this.pending.clear();
+		this.seed();
+	}
+
 	dispose(): void {
 		if (this._disposed) return;
 		this._disposed = true;
@@ -477,6 +485,12 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		}
 	}
 
+	resync(): void {
+		this.pending.clear();
+		if (this._isPublishable()) this._publish();
+		else this._reset();
+	}
+
 	dispose(): void {
 		if (this._disposed) return;
 		this._disposed = true;
@@ -508,11 +522,18 @@ class SolidViews implements ECSSolid {
 	private readonly _host: PluginHost;
 	private readonly _views: InstalledView[] = [];
 	private readonly _byCid = new Map<number, InstalledView[]>();
+	private _settled = false;
 
 	constructor(host: PluginHost) {
 		this._host = host;
 		host.changes.addStructuralHook(this._onStructural);
 		host.onSettle(this._onSettle);
+		host.store.onTransact(() => {
+			this._settled = false;
+			return () => {
+				if (this._settled) batch(() => this._views.forEach((view) => view.resync()));
+			};
+		});
 	}
 
 	component<S extends ComponentSchema, V>(
@@ -670,6 +691,7 @@ class SolidViews implements ECSSolid {
 	private readonly _onSettle = (run: number): void => {
 		if (this._views.length === 0) return;
 		this._run = run;
+		this._settled = true;
 		batch(this._publishAll);
 	};
 }
