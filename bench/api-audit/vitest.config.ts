@@ -1,0 +1,25 @@
+import { defineConfig } from "vitest/config";
+import fs from "fs";
+import path from "path";
+
+const root = path.resolve(__dirname, "../..");
+const alias = Object.fromEntries(
+	fs
+		.readdirSync(path.join(root, "src"), { withFileTypes: true })
+		.filter((dirent) => dirent.isDirectory())
+		.map((dirent) => [dirent.name, path.join(root, "src", dirent.name)])
+);
+
+const project = (name: string, dev: boolean) => ({
+	define: { __DEV__: dev },
+	test: {
+		name,
+		root,
+		environment: "node" as const,
+		include: ["bench/api-audit/*.test.ts"],
+		testTimeout: 60000,
+		alias
+	}
+});
+
+export default defineConfig({ test: { projects: [project("dev", true), project("prod", false)] } });
