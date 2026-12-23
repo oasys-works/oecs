@@ -262,7 +262,7 @@ for (const c of cases) {
 			// Float accumulation order differs between a dense column walk and an
 			// id-indexed walk, so an exact match is not required, a relative
 			// tolerance well below any real "wrong entity set" error is.
-			if (Math.abs(v - ref) > Math.abs(ref) * 1e-9 + 1e-9) {
+			if (!(Math.abs(v - ref) <= Math.abs(ref) * 1e-9 + 1e-9)) {
 				bad.push(`${c}: ${vals[0][0]}=${ref} but ${l}=${v}`);
 			}
 		}

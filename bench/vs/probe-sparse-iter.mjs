@@ -1,6 +1,6 @@
 /**
  * A diagnostic for the `iter2` row of the `oecs-sparse` entry. It splits the cost
- * of `query(Slot).andSparse(Pos, Vel).forEachEntity` into its parts, so the table
+ * of `query(Slot).and(Pos, Vel).forEachEntity` into its parts, so the table
  * can give the reason, and not a ratio only.
  *
  * Each variant runs in its own process. All the variants in one process give more
@@ -117,16 +117,16 @@ if (variant === "packed") {
 	};
 } else {
 	const Slot = ecs.registerTag();
-	const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
-	const Vel = ecs.registerSparseComponent({ vx: "f64", vy: "f64" });
+	const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
+	const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" }, { storage: "sparse" });
 	const ids = ecs.spawnMany(ecs.template(Slot), N);
 	for (let i = 0; i < N; i++) {
-		ecs.addSparse(ids[i], Pos, { x: 0, y: 0 });
-		ecs.addSparse(ids[i], Vel, { vx: 1, vy: 1 });
+		ecs.addComponent(ids[i], Pos, { x: 0, y: 0 });
+		ecs.addComponent(ids[i], Vel, { vx: 1, vy: 1 });
 	}
-	const q = ecs.query(Slot).andSparse(Pos, Vel);
-	const p = ecs.sparseCursor(Pos);
-	const v = ecs.sparseCursorRead(Vel);
+	const q = ecs.query(Slot).and(Pos, Vel);
+	const p = ecs.cursor(Pos);
+	const v = ecs.cursorRead(Vel);
 	const step = (e) => {
 		p.at(e);
 		v.at(e);

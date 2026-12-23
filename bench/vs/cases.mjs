@@ -72,6 +72,13 @@ export function oecsCases(lib) {
 	const PRESIZED = { memory: { columnCapacity: Math.round(N * 1.2) } };
 	const PRESIZED_BULK = { memory: { columnCapacity: N * 6 } };
 	const cases = {};
+	const count = (q) => {
+		let n = 0;
+		q.forEachEntity(() => {
+			n++;
+		});
+		return n;
+	};
 
 	{
 		const ecs = new ECS(PRESIZED);
@@ -195,10 +202,19 @@ export function oecsCases(lib) {
 			const ecs = new ECS(PRESIZED_BULK);
 			const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
 			const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" });
-			return { ecs, t: ecs.template(Pos({ x: 1, y: 2 }), Vel({ vx: 0, vy: 0 })) };
+			return { ecs, t: ecs.template(Pos({ x: 1, y: 2 }), Vel({ vx: 3, vy: 4 })), Pos, Vel };
 		},
 		fn: (s) => {
 			for (let i = 0; i < 3 * N; i++) s.ecs.spawn(s.t);
+		},
+		check: ({ ecs, Pos, Vel }) => {
+			let s = 0;
+			ecs.query(Pos, Vel).forEachColumns((cols, count) => {
+				const { x, y } = cols.read(Pos);
+				const { vx, vy } = cols.read(Vel);
+				for (let i = 0; i < count; i++) s += x[i] + y[i] + vx[i] + vy[i];
+			});
+			return s;
 		}
 	};
 
@@ -208,11 +224,12 @@ export function oecsCases(lib) {
 			const ecs = new ECS(PRESIZED);
 			const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
 			const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
-			return { ecs, ids };
+			return { ecs, ids, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) s.ecs.despawn(s.ids[i]);
-		}
+		},
+		check: ({ ecs, Pos }) => count(ecs.query(Pos))
 	};
 
 	cases.add_remove = {
@@ -225,7 +242,7 @@ export function oecsCases(lib) {
 			// Make the [Pos, Tag] archetype outside the timed part.
 			ecs.addComponent(ids[0], Tag);
 			ecs.removeComponent(ids[0], Tag);
-			return { ecs, ids, Tag };
+			return { ecs, ids, Pos, Tag };
 		},
 		fn: (s) => {
 			const { ecs, ids, Tag } = s;
@@ -233,6 +250,10 @@ export function oecsCases(lib) {
 				for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag);
 				for (let i = 0; i < ids.length; i++) ecs.removeComponent(ids[i], Tag);
 			}
+		},
+		check: ({ ecs, ids, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag);
+			return count(ecs.query(Pos, Tag));
 		}
 	};
 
@@ -253,20 +274,27 @@ export function oecsSparseCases(lib) {
 	const PRESIZED = { memory: { columnCapacity: Math.round(N * 1.2) } };
 	const PRESIZED_BULK = { memory: { columnCapacity: N * 6 } };
 	const cases = {};
+	const count = (q) => {
+		let n = 0;
+		q.forEachEntity(() => {
+			n++;
+		});
+		return n;
+	};
 
 	{
 		const ecs = new ECS(PRESIZED);
 		const Slot = ecs.registerTag();
-		const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
-		const Vel = ecs.registerSparseComponent({ vx: "f64", vy: "f64" });
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
+		const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" }, { storage: "sparse" });
 		const ids = ecs.spawnMany(ecs.template(Slot), N);
 		for (let i = 0; i < N; i++) {
-			ecs.addSparse(ids[i], Pos, { x: 0, y: 0 });
-			ecs.addSparse(ids[i], Vel, { vx: 1, vy: 1 });
+			ecs.addComponent(ids[i], Pos, { x: 0, y: 0 });
+			ecs.addComponent(ids[i], Vel, { vx: 1, vy: 1 });
 		}
-		const q = ecs.query(Slot).andSparse(Pos, Vel);
-		const p = ecs.sparseCursor(Pos);
-		const v = ecs.sparseCursorRead(Vel);
+		const q = ecs.query(Slot).and(Pos, Vel);
+		const p = ecs.cursor(Pos);
+		const v = ecs.cursorRead(Vel);
 		const step = (e) => {
 			p.at(e);
 			v.at(e);
@@ -291,7 +319,7 @@ export function oecsSparseCases(lib) {
 
 	{
 		const ecs = new ECS(PRESIZED);
-		const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
 		const tags = [];
 		for (let i = 0; i < FRAG_BITS; i++) tags.push(ecs.registerTag());
 		const Slot = ecs.registerTag();
@@ -299,10 +327,10 @@ export function oecsSparseCases(lib) {
 			const items = [Slot];
 			for (let b = 0; b < FRAG_BITS; b++) if (mask & (1 << b)) items.push(tags[b]);
 			const ids = ecs.spawnMany(ecs.template(...items), FRAG_PER);
-			for (let i = 0; i < ids.length; i++) ecs.addSparse(ids[i], Pos, { x: 0, y: 0 });
+			for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Pos, { x: 0, y: 0 });
 		}
-		const q = ecs.query(Slot).andSparse(Pos);
-		const p = ecs.sparseCursor(Pos);
+		const q = ecs.query(Slot).and(Pos);
+		const p = ecs.cursor(Pos);
 		const step = (e) => {
 			p.at(e);
 			p.x += 2;
@@ -326,12 +354,12 @@ export function oecsSparseCases(lib) {
 	{
 		const ecs = new ECS(PRESIZED);
 		const Slot = ecs.registerTag();
-		const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
 		const ids = ecs.spawnMany(ecs.template(Slot), N);
-		for (let i = 0; i < N; i++) ecs.addSparse(ids[i], Pos, { x: 1, y: 1 });
+		for (let i = 0; i < N; i++) ecs.addComponent(ids[i], Pos, { x: 1, y: 1 });
 		// The sparse cursor is the read by id that the docs recommend for this
 		// layout: `at` writes the entity index, and a field read is one load.
-		const pos = ecs.sparseCursorRead(Pos);
+		const pos = ecs.cursorRead(Pos);
 		cases.read_by_id = {
 			iters: 20 * N,
 			fn: () => {
@@ -362,27 +390,34 @@ export function oecsSparseCases(lib) {
 		setup: () => {
 			const ecs = new ECS(PRESIZED_BULK);
 			const Slot = ecs.registerTag();
-			const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
-			const Vel = ecs.registerSparseComponent({ vx: "f64", vy: "f64" });
+			const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
+			const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" }, { storage: "sparse" });
 			// The dense entry pre-sizes its columns so the allocator stays out of the
 			// timed part. The sparse columns grow with the highest member index, so
-			// the setup spawns the full population one time, gives the last entity
-			// both components, and despawns them all: the columns then cover every
-			// index the timed loop will reuse.
-			const t = ecs.template(Slot);
+			// the setup spawns the full population one time and despawns it: the
+			// columns then cover every index the timed loop will reuse.
+			const t = ecs.template(Slot, Pos({ x: 1, y: 2 }), Vel({ vx: 3, vy: 4 }));
 			const warm = ecs.spawnMany(t, 3 * N);
-			ecs.addSparse(warm[warm.length - 1], Pos, { x: 0, y: 0 });
-			ecs.addSparse(warm[warm.length - 1], Vel, { vx: 0, vy: 0 });
 			for (let i = 0; i < warm.length; i++) ecs.despawn(warm[i]);
-			return { ecs, t, Pos, Vel, pv: { x: 1, y: 2 }, vv: { vx: 0, vy: 0 } };
+			return { ecs, t, Pos, Vel, Slot };
 		},
 		fn: (s) => {
-			const { ecs, t, Pos, Vel, pv, vv } = s;
-			for (let i = 0; i < 3 * N; i++) {
-				const e = ecs.spawn(t);
-				ecs.addSparse(e, Pos, pv);
-				ecs.addSparse(e, Vel, vv);
-			}
+			const { ecs, t } = s;
+			for (let i = 0; i < 3 * N; i++) ecs.spawn(t);
+		},
+		check: ({ ecs, Slot, Pos, Vel }) => {
+			let s = 0;
+			const p = ecs.cursorRead(Pos);
+			const v = ecs.cursorRead(Vel);
+			ecs
+				.query(Slot)
+				.and(Pos, Vel)
+				.forEachEntity((e) => {
+					p.at(e);
+					v.at(e);
+					s += p.x + p.y + v.vx + v.vy;
+				});
+			return s;
 		}
 	};
 
@@ -391,14 +426,15 @@ export function oecsSparseCases(lib) {
 		setup: () => {
 			const ecs = new ECS(PRESIZED);
 			const Slot = ecs.registerTag();
-			const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
+			const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
 			const ids = ecs.spawnMany(ecs.template(Slot), N);
-			for (let i = 0; i < N; i++) ecs.addSparse(ids[i], Pos, { x: 1, y: 1 });
-			return { ecs, ids };
+			for (let i = 0; i < N; i++) ecs.addComponent(ids[i], Pos, { x: 1, y: 1 });
+			return { ecs, ids, Slot, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) s.ecs.despawn(s.ids[i]);
-		}
+		},
+		check: ({ ecs, Slot, Pos }) => count(ecs.query(Slot).and(Pos))
 	};
 
 	cases.add_remove = {
@@ -406,18 +442,22 @@ export function oecsSparseCases(lib) {
 		setup: () => {
 			const ecs = new ECS(PRESIZED);
 			const Slot = ecs.registerTag();
-			const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
-			const Tag = ecs.registerSparseTag();
+			const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
+			const Tag = ecs.registerTag({ storage: "sparse" });
 			const ids = ecs.spawnMany(ecs.template(Slot), N);
-			for (let i = 0; i < N; i++) ecs.addSparse(ids[i], Pos, { x: 1, y: 1 });
-			return { ecs, ids, Tag };
+			for (let i = 0; i < N; i++) ecs.addComponent(ids[i], Pos, { x: 1, y: 1 });
+			return { ecs, ids, Slot, Pos, Tag };
 		},
 		fn: (s) => {
 			const { ecs, ids, Tag } = s;
 			for (let r = 0; r < 5; r++) {
-				for (let i = 0; i < ids.length; i++) ecs.addSparse(ids[i], Tag);
-				for (let i = 0; i < ids.length; i++) ecs.removeSparse(ids[i], Tag);
+				for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag);
+				for (let i = 0; i < ids.length; i++) ecs.removeComponent(ids[i], Tag);
 			}
+		},
+		check: ({ ecs, ids, Slot, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag);
+			return count(ecs.query(Slot).and(Pos, Tag));
 		}
 	};
 
@@ -570,7 +610,18 @@ export function bitecsCases(lib) {
 				addComponents(world, e, Pos, Vel);
 				Pos.x[e] = 1;
 				Pos.y[e] = 2;
+				Vel.vx[e] = 3;
+				Vel.vy[e] = 4;
 			}
+		},
+		check: ({ world, Pos, Vel }) => {
+			let s = 0;
+			const ents = query(world, [Pos, Vel]);
+			for (let i = 0; i < ents.length; i++) {
+				const e = ents[i];
+				s += Pos.x[e] + Pos.y[e] + Vel.vx[e] + Vel.vy[e];
+			}
+			return s;
 		}
 	};
 
@@ -585,11 +636,12 @@ export function bitecsCases(lib) {
 				addComponent(world, e, Pos);
 				ids.push(e);
 			}
-			return { world, ids };
+			return { world, ids, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) removeEntity(s.world, s.ids[i]);
-		}
+		},
+		check: ({ world, Pos }) => query(world, [Pos]).length
 	};
 
 	cases.add_remove = {
@@ -606,7 +658,7 @@ export function bitecsCases(lib) {
 			}
 			addComponent(world, ids[0], Tag);
 			removeComponent(world, ids[0], Tag);
-			return { world, ids, Tag };
+			return { world, ids, Pos, Tag };
 		},
 		fn: (s) => {
 			const { world, ids, Tag } = s;
@@ -614,6 +666,10 @@ export function bitecsCases(lib) {
 				for (let i = 0; i < ids.length; i++) addComponent(world, ids[i], Tag);
 				for (let i = 0; i < ids.length; i++) removeComponent(world, ids[i], Tag);
 			}
+		},
+		check: ({ world, ids, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) addComponent(world, ids[i], Tag);
+			return query(world, [Pos, Tag]).length;
 		}
 	};
 
@@ -628,6 +684,12 @@ export function harmonyCases(lib) {
 	const { World, Schema, Entity, Query, Format } = lib;
 	const V2 = { x: Format.float64, y: Format.float64 };
 	const cases = {};
+	const count = (world, type) => {
+		const q = Query.make(world, type);
+		let n = 0;
+		for (let a = 0; a < q.length; a++) n += q[a][0].length;
+		return n;
+	};
 
 	{
 		const world = World.make(N * 8);
@@ -707,12 +769,14 @@ export function harmonyCases(lib) {
 		const Pos = Schema.makeBinary(world, V2);
 		const ids = [];
 		for (let i = 0; i < N; i++) ids.push(Entity.make(world, [Pos], [{ x: 1, y: 1 }]));
+		// `Entity.get` takes an array of schemas and gives an array of values.
+		const readType = [Pos];
 		cases.read_by_id = {
 			iters: 20 * N,
 			fn: () => {
 				let s = 0;
 				for (let r = 0; r < 20; r++)
-					for (let i = 0; i < N; i++) s += Entity.get(world, ids[i], Pos).x;
+					for (let i = 0; i < N; i++) s += Entity.get(world, ids[i], readType)[0].x;
 				sink = s;
 			},
 			check: () => sink
@@ -742,10 +806,26 @@ export function harmonyCases(lib) {
 			const world = World.make(N * 8);
 			const Pos = Schema.makeBinary(world, V2);
 			const Vel = Schema.makeBinary(world, V2);
-			return { world, type: [Pos, Vel] };
+			return {
+				world,
+				type: [Pos, Vel],
+				init: [
+					{ x: 1, y: 2 },
+					{ x: 3, y: 4 }
+				]
+			};
 		},
 		fn: (s) => {
-			for (let i = 0; i < 3 * N; i++) Entity.make(s.world, s.type);
+			for (let i = 0; i < 3 * N; i++) Entity.make(s.world, s.type, s.init);
+		},
+		check: ({ world, type }) => {
+			let s = 0;
+			const q = Query.make(world, type);
+			for (let a = 0; a < q.length; a++) {
+				const [entities, [p, v]] = q[a];
+				for (let i = 0; i < entities.length; i++) s += p.x[i] + p.y[i] + v.x[i] + v.y[i];
+			}
+			return s;
 		}
 	};
 
@@ -756,11 +836,12 @@ export function harmonyCases(lib) {
 			const Pos = Schema.makeBinary(world, V2);
 			const ids = [];
 			for (let i = 0; i < N; i++) ids.push(Entity.make(world, [Pos]));
-			return { world, ids };
+			return { world, ids, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) Entity.destroy(s.world, s.ids[i]);
-		}
+		},
+		check: ({ world, Pos }) => count(world, [Pos])
 	};
 
 	cases.add_remove = {
@@ -773,7 +854,7 @@ export function harmonyCases(lib) {
 			for (let i = 0; i < N; i++) ids.push(Entity.make(world, [Pos]));
 			Entity.set(world, ids[0], [Tag]);
 			Entity.unset(world, ids[0], [Tag]);
-			return { world, ids, Tag };
+			return { world, ids, Pos, Tag };
 		},
 		fn: (s) => {
 			const { world, ids, Tag } = s;
@@ -782,6 +863,10 @@ export function harmonyCases(lib) {
 				for (let i = 0; i < ids.length; i++) Entity.set(world, ids[i], t);
 				for (let i = 0; i < ids.length; i++) Entity.unset(world, ids[i], t);
 			}
+		},
+		check: ({ world, ids, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) Entity.set(world, ids[i], [Tag]);
+			return count(world, [Pos, Tag]);
 		}
 	};
 
@@ -795,6 +880,10 @@ export function harmonyCases(lib) {
 export function wolfCases(lib) {
 	const { ECS, types, all } = lib;
 	const cases = {};
+	const members = (ecs, ...types) => {
+		const q = ecs.createQuery(all(...types));
+		return q.archetypes.flatMap((a) => Array.from(a.entities));
+	};
 	const MAX = N * 8;
 
 	{
@@ -915,7 +1004,18 @@ export function wolfCases(lib) {
 				ecs.addComponent(e, Vel, false);
 				Pos.x[e] = 1;
 				Pos.y[e] = 2;
+				Vel.vx[e] = 3;
+				Vel.vy[e] = 4;
 			}
+		},
+		check: ({ ecs, Pos, Vel }) => {
+			let s = 0;
+			const ents = members(ecs, Pos, Vel);
+			for (let i = 0; i < ents.length; i++) {
+				const e = ents[i];
+				s += Pos.x[e] + Pos.y[e] + Vel.vx[e] + Vel.vy[e];
+			}
+			return s;
 		}
 	};
 
@@ -930,11 +1030,12 @@ export function wolfCases(lib) {
 				ecs.addComponent(e, Pos, false);
 				ids.push(e);
 			}
-			return { ecs, ids };
+			return { ecs, ids, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) s.ecs.destroyEntity(s.ids[i], false);
-		}
+		},
+		check: ({ ecs, Pos }) => members(ecs, Pos).length
 	};
 
 	cases.add_remove = {
@@ -951,7 +1052,7 @@ export function wolfCases(lib) {
 			}
 			ecs.addComponent(ids[0], Tag, false);
 			ecs.removeComponent(ids[0], Tag, false);
-			return { ecs, ids, Tag };
+			return { ecs, ids, Pos, Tag };
 		},
 		fn: (s) => {
 			const { ecs, ids, Tag } = s;
@@ -959,6 +1060,10 @@ export function wolfCases(lib) {
 				for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag, false);
 				for (let i = 0; i < ids.length; i++) ecs.removeComponent(ids[i], Tag, false);
 			}
+		},
+		check: ({ ecs, ids, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Tag, false);
+			return members(ecs, Pos, Tag).length;
 		}
 	};
 
@@ -973,6 +1078,19 @@ export function wolfCases(lib) {
 export function piecsCases(lib) {
 	const { World, buildQuery, createArchetypeSystem } = lib;
 	const cases = {};
+	const members = (world, ...ids) => {
+		let found = [];
+		world.registerSystem(
+			createArchetypeSystem(
+				(archetypes) => {
+					found = archetypes.flatMap((a) => Array.from(a.entities));
+				},
+				buildQuery((b) => b.every(...ids))
+			)
+		);
+		world.update();
+		return found;
+	};
 
 	{
 		const x = new Float64Array(N + 1);
@@ -1118,11 +1236,35 @@ export function piecsCases(lib) {
 			const Vel = world.createComponentId();
 			const prefab = world.prefabricate([Pos, Vel]);
 			world.initialize();
-			return { world, prefab };
+			// The caller owns the data in piecs, so the caller writes it at the spawn.
+			const column = () => new Float64Array(3 * N + 1);
+			return {
+				world,
+				prefab,
+				Pos: { x: column(), y: column() },
+				Vel: { vx: column(), vy: column() },
+				posId: Pos,
+				velId: Vel
+			};
 		},
 		fn: (s) => {
-			const { world, prefab } = s;
-			for (let i = 0; i < 3 * N; i++) world.createEntity(prefab);
+			const { world, prefab, Pos, Vel } = s;
+			for (let i = 0; i < 3 * N; i++) {
+				const e = world.createEntity(prefab);
+				Pos.x[e] = 1;
+				Pos.y[e] = 2;
+				Vel.vx[e] = 3;
+				Vel.vy[e] = 4;
+			}
+		},
+		check: ({ world, Pos, Vel, posId, velId }) => {
+			let s = 0;
+			const ents = members(world, posId, velId);
+			for (let i = 0; i < ents.length; i++) {
+				const e = ents[i];
+				s += Pos.x[e] + Pos.y[e] + Vel.vx[e] + Vel.vy[e];
+			}
+			return s;
 		}
 	};
 
@@ -1138,11 +1280,12 @@ export function piecsCases(lib) {
 				world.addComponent(e, Pos);
 				ids.push(e);
 			}
-			return { world, ids };
+			return { world, ids, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.ids.length; i++) s.world.deleteEntity(s.ids[i]);
-		}
+		},
+		check: ({ world, Pos }) => members(world, Pos).length
 	};
 
 	cases.add_remove = {
@@ -1160,7 +1303,7 @@ export function piecsCases(lib) {
 			}
 			world.addComponent(ids[0], Tag);
 			world.removeComponent(ids[0], Tag);
-			return { world, ids, Tag };
+			return { world, ids, Pos, Tag };
 		},
 		fn: (s) => {
 			const { world, ids, Tag } = s;
@@ -1168,6 +1311,10 @@ export function piecsCases(lib) {
 				for (let i = 0; i < ids.length; i++) world.addComponent(ids[i], Tag);
 				for (let i = 0; i < ids.length; i++) world.removeComponent(ids[i], Tag);
 			}
+		},
+		check: ({ world, ids, Pos, Tag }) => {
+			for (let i = 0; i < ids.length; i++) world.addComponent(ids[i], Tag);
+			return members(world, Pos, Tag).length;
 		}
 	};
 
@@ -1281,11 +1428,21 @@ export function kootaCases(lib) {
 		iters: 3 * N,
 		setup: () => {
 			const Pos = trait({ x: 1, y: 2 });
-			const Vel = trait({ vx: 0, vy: 0 });
+			const Vel = trait({ vx: 3, vy: 4 });
 			return { world: createWorld(), Pos, Vel };
 		},
 		fn: (s) => {
 			for (let i = 0; i < 3 * N; i++) s.world.spawn(s.Pos, s.Vel);
+		},
+		check: ({ world, Pos, Vel }) => {
+			let s = 0;
+			world.query(Pos, Vel).useStores(([p, v], ents) => {
+				for (let i = 0; i < ents.length; i++) {
+					const e = ents[i].id();
+					s += p.x[e] + p.y[e] + v.vx[e] + v.vy[e];
+				}
+			});
+			return s;
 		}
 	};
 
@@ -1296,11 +1453,12 @@ export function kootaCases(lib) {
 			const world = createWorld();
 			const es = [];
 			for (let i = 0; i < N; i++) es.push(world.spawn(Pos));
-			return { es };
+			return { world, es, Pos };
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.es.length; i++) s.es[i].destroy();
-		}
+		},
+		check: ({ world, Pos }) => world.query(Pos).length
 	};
 
 	cases.add_remove = {
@@ -1313,7 +1471,7 @@ export function kootaCases(lib) {
 			for (let i = 0; i < N; i++) es.push(world.spawn(Pos));
 			es[0].add(Tag);
 			es[0].remove(Tag);
-			return { es, Tag };
+			return { world, es, Pos, Tag };
 		},
 		fn: (s) => {
 			const { es, Tag } = s;
@@ -1321,6 +1479,10 @@ export function kootaCases(lib) {
 				for (let i = 0; i < es.length; i++) es[i].add(Tag);
 				for (let i = 0; i < es.length; i++) es[i].remove(Tag);
 			}
+		},
+		check: ({ world, es, Pos, Tag }) => {
+			for (let i = 0; i < es.length; i++) es[i].add(Tag);
+			return world.query(Pos, Tag).length;
 		}
 	};
 
@@ -1443,7 +1605,13 @@ export function miniplexCases(lib) {
 		iters: 3 * N,
 		setup: () => ({ world: new World() }),
 		fn: (s) => {
-			for (let i = 0; i < 3 * N; i++) s.world.add({ pos: { x: 1, y: 2 }, vel: { vx: 0, vy: 0 } });
+			for (let i = 0; i < 3 * N; i++) s.world.add({ pos: { x: 1, y: 2 }, vel: { vx: 3, vy: 4 } });
+		},
+		check: ({ world }) => {
+			let s = 0;
+			for (const e of world.with("pos", "vel").entities)
+				s += e.pos.x + e.pos.y + e.vel.vx + e.vel.vy;
+			return s;
 		}
 	};
 
@@ -1457,7 +1625,8 @@ export function miniplexCases(lib) {
 		},
 		fn: (s) => {
 			for (let i = 0; i < s.es.length; i++) s.world.remove(s.es[i]);
-		}
+		},
+		check: ({ world }) => world.with("pos").entities.length
 	};
 
 	cases.add_remove = {
@@ -1480,6 +1649,10 @@ export function miniplexCases(lib) {
 				for (let i = 0; i < es.length; i++) world.addComponent(es[i], "tag", true);
 				for (let i = 0; i < es.length; i++) world.removeComponent(es[i], "tag");
 			}
+		},
+		check: ({ world, es }) => {
+			for (let i = 0; i < es.length; i++) world.addComponent(es[i], "tag", true);
+			return world.with("pos", "tag").entities.length;
 		}
 	};
 
@@ -1487,94 +1660,198 @@ export function miniplexCases(lib) {
 }
 
 // ── becsy ───────────────────────────────────────────────────────────────────
-// The closest design cousin here: declared read and write access, systems-scoped
-// component access, and an SoA store behind an entity-accessor API. That model is
-// also why only three cases appear.
-//
-// `World.create` is async, and all component access must happen inside a system
-// with declared access. There is no host-side read path. So each case is a becsy
-// System, and the repetition loop lives inside `execute()` so the measurement is
-// iteration cost rather than 100 scheduler dispatches (matching what every other
-// library's loop measures).
-//
-// Absent cases: `read_by_id`, `has`, `despawn`, `add_remove` all need stable
-// per-entity handles across ticks, which becsy provides only via explicitly
-// `hold()`-ed references with their own lifetime rules. Emulating that would
-// measure the emulation, so those report `none`.
+// The closest design cousin here: declared read and write access, and an SoA store
+// behind an entity-accessor API. All component access must happen inside a system, so
+// each case hands its loop to one system. The loop is inside `execute()`, and thus a
+// sample holds one scheduler dispatch. A case that needs an entity across frames uses
+// `hold()`, the documented call for it.
 export async function becsyCases(lib) {
-	const { System, Type, World, component, system } = lib;
+	const { System, Type, World } = lib;
 	const cases = {};
+	const vec = (a, b) =>
+		class {
+			static schema = { [a]: Type.float64, [b]: Type.float64 };
+		};
+	const tag = () =>
+		class {
+			static schema = {};
+		};
 
-	{
-		class Pos {
-			static schema = { x: Type.float64, y: Type.float64 };
-		}
-		class Vel {
-			static schema = { vx: Type.float64, vy: Type.float64 };
-		}
-		component(Pos);
-		component(Vel);
-		let doneCheck = 0;
-		// One system, not two. becsy infers system precedence from declared access, and
-		// a separate seeder that writes what the mover also writes is a precedence
-		// cycle it refuses to schedule. Seeding on the first tick from inside the mover
-		// sidesteps that without reaching for explicit ordering.
-		//
-		// `World.create` does not expose its system instances, so the system captures
-		// itself at construction, that handle is how the repetition count is set.
-		let mv = null;
-		class Move extends System {
-			// becsy enforces declared access as oecs does: creating a component
-			// requires naming it writable first. `q.using(...).write` grants access
-			// without producing a result set.
-			granted = this.query((q) => q.using(Pos, Vel).write);
-			ents = this.query((q) => q.current.with(Pos).write.and.with(Vel).read);
-			reps = 0;
-			seeded = false;
+	// One system runs the job of the case. The limits cover the largest case, so the
+	// frame buffers are made in the setup, as the columns of the other libraries are.
+	async function makeWorld(comps) {
+		let sys = null;
+		class Driver extends System {
+			granted = this.query((q) => q.using(...comps).write);
+			ents = this.query((q) => q.current.with(comps[0]).write);
+			job = null;
 			constructor() {
 				super();
-				mv = this;
+				sys = this;
 			}
 			execute() {
-				if (!this.seeded) {
-					this.seeded = true;
-					for (let i = 0; i < N; i++) this.createEntity(Pos, { x: 0, y: 0 }, Vel, { vx: 1, vy: 1 });
-					return;
-				}
-				for (let r = 0; r < this.reps; r++) {
-					for (const e of this.ents.current) {
-						const p = e.write(Pos);
-						const v = e.read(Vel);
-						p.x += v.vx * DT;
-						p.y += v.vy * DT;
-					}
-				}
-				if (this.reps === 0) {
-					let s = 0;
-					for (const e of this.ents.current) s += e.read(Pos).x;
-					doneCheck = s;
-				}
+				const job = this.job;
+				this.job = null;
+				if (job !== null) job(this);
 			}
 		}
-		system(Move);
-		const world = await World.create({ defs: [Pos, Vel, Move], maxEntities: N * 4 });
-		// Tick 1 seeds. Entities become query-visible on the next tick.
-		mv.reps = 0;
-		await world.execute();
-		await world.execute();
+		const world = await World.create({
+			defs: [...comps, Driver],
+			maxEntities: N * 4,
+			maxLimboComponents: N * 16,
+			maxShapeChangesPerFrame: N * 16
+		});
+		const run = (job) => {
+			sys.job = job;
+			return world.execute();
+		};
+		const ask = async (job) => {
+			let out;
+			await run((s) => {
+				out = job(s);
+			});
+			return out;
+		};
+		return { world, run, ask };
+	}
+	const seed = async (w, ...init) => {
+		await w.run((s) => {
+			for (let i = 0; i < N; i++) s.createEntity(...init);
+		});
+		return w.ask((s) => s.ents.current.map((e) => e.hold()));
+	};
+
+	{
+		const Pos = vec("x", "y");
+		const Vel = vec("vx", "vy");
+		const w = await makeWorld([Pos, Vel]);
+		await seed(w, Pos, { x: 0, y: 0 }, Vel, { vx: 1, vy: 1 });
 		cases.iter2 = {
 			iters: 100 * N,
-			fn: () => {
-				mv.reps = 100;
-				return world.execute();
-			},
-			check: async () => {
-				mv.reps = 0;
-				await world.execute();
-				return doneCheck;
-			}
+			fn: () =>
+				w.run((s) => {
+					for (let r = 0; r < 100; r++) {
+						for (const e of s.ents.current) {
+							const p = e.write(Pos);
+							const v = e.read(Vel);
+							p.x += v.vx * DT;
+							p.y += v.vy * DT;
+						}
+					}
+				}),
+			check: () => w.ask((s) => s.ents.current.reduce((a, e) => a + e.read(Pos).x, 0))
 		};
 	}
+
+	{
+		const Pos = vec("x", "y");
+		const tags = [];
+		for (let i = 0; i < FRAG_BITS; i++) tags.push(tag());
+		const w = await makeWorld([Pos, ...tags]);
+		await w.run((s) => {
+			for (let mask = 0; mask < FRAG_ARCH; mask++) {
+				const items = [Pos, { x: 0, y: 0 }];
+				for (let b = 0; b < FRAG_BITS; b++) if (mask & (1 << b)) items.push(tags[b]);
+				for (let k = 0; k < FRAG_PER; k++) s.createEntity(...items);
+			}
+		});
+		cases.iter_frag = {
+			iters: 300 * FRAG_PER * FRAG_ARCH,
+			fn: () =>
+				w.run((s) => {
+					for (let r = 0; r < 300; r++) for (const e of s.ents.current) e.write(Pos).x += 2;
+				}),
+			check: () => w.ask((s) => s.ents.current.reduce((a, e) => a + e.read(Pos).x, 0))
+		};
+	}
+
+	{
+		const Pos = vec("x", "y");
+		const w = await makeWorld([Pos]);
+		const held = await seed(w, Pos, { x: 1, y: 1 });
+		cases.read_by_id = {
+			iters: 20 * N,
+			fn: () =>
+				w.run(() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++) for (let i = 0; i < N; i++) s += held[i].read(Pos).x;
+					sink = s;
+				}),
+			check: () => sink
+		};
+		cases.has = {
+			iters: 20 * N,
+			fn: () =>
+				w.run(() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++) for (let i = 0; i < N; i++) s += held[i].has(Pos) ? 1 : 0;
+					sink = s;
+				}),
+			check: () => sink
+		};
+	}
+
+	// The timed part of these three includes the end of the frame, because becsy
+	// updates its queries and frees its slots there.
+	cases.spawn = {
+		iters: 3 * N,
+		setup: async () => {
+			const Pos = vec("x", "y");
+			const Vel = vec("vx", "vy");
+			return { w: await makeWorld([Pos, Vel]), Pos, Vel, pv: { x: 1, y: 2 }, vv: { vx: 3, vy: 4 } };
+		},
+		fn: ({ w, Pos, Vel, pv, vv }) =>
+			w.run((s) => {
+				for (let i = 0; i < 3 * N; i++) s.createEntity(Pos, pv, Vel, vv);
+			}),
+		check: ({ w, Pos, Vel }) =>
+			w.ask((s) => {
+				let sum = 0;
+				for (const e of s.ents.current) {
+					const p = e.read(Pos);
+					const v = e.read(Vel);
+					sum += p.x + p.y + v.vx + v.vy;
+				}
+				return sum;
+			})
+	};
+
+	cases.despawn = {
+		iters: N,
+		setup: async () => {
+			const Pos = vec("x", "y");
+			const w = await makeWorld([Pos]);
+			return { w, held: await seed(w, Pos, { x: 1, y: 1 }) };
+		},
+		fn: ({ w, held }) =>
+			w.run(() => {
+				for (let i = 0; i < held.length; i++) held[i].delete();
+			}),
+		check: ({ w }) => w.ask((s) => s.ents.current.length)
+	};
+
+	cases.add_remove = {
+		iters: 10 * N,
+		setup: async () => {
+			const Pos = vec("x", "y");
+			const Tag = tag();
+			const w = await makeWorld([Pos, Tag]);
+			return { w, held: await seed(w, Pos, { x: 1, y: 1 }), Tag };
+		},
+		fn: ({ w, held, Tag }) =>
+			w.run(() => {
+				for (let r = 0; r < 5; r++) {
+					for (let i = 0; i < held.length; i++) held[i].add(Tag);
+					for (let i = 0; i < held.length; i++) held[i].remove(Tag);
+				}
+			}),
+		check: async ({ w, held, Tag }) => {
+			await w.run(() => {
+				for (let i = 0; i < held.length; i++) held[i].add(Tag);
+			});
+			return w.ask((s) => s.ents.current.filter((e) => e.has(Tag)).length);
+		}
+	};
 
 	return cases;
 }
@@ -1640,9 +1917,9 @@ export const IMPLS = {
 	"oecs-sparse": { kind: "bundle", make: oecsSparseCases },
 	bitecs: { kind: "npm", pkg: "bitecs", make: bitecsCases },
 	koota: { kind: "npm", pkg: "koota", make: kootaCases },
-	// no `exports` map, and the `main` field is umd, the ESM build has to be named
-	// explicitly or a bare import yields an empty namespace.
-	becsy: { kind: "npm", pkg: "@lastolivegames/becsy/index.js", make: becsyCases },
+	// `index.js` keeps the development checks. `perf.js` is the release build, and the
+	// package has no `exports` map, so the file has to be named explicitly.
+	becsy: { kind: "npm", pkg: "@lastolivegames/becsy/lib/perf.js", make: becsyCases },
 	miniplex: { kind: "npm", pkg: "miniplex", make: miniplexCases },
 	harmony: { kind: "npm", pkg: "harmony-ecs", make: harmonyCases },
 	wolf: { kind: "npm", pkg: "wolf-ecs", make: wolfCases },
