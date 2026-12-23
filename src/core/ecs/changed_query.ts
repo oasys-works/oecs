@@ -14,7 +14,7 @@
 
 import type { ArchetypeView } from "./archetype";
 import { _setIterAllRows } from "./archetype";
-import type { ComponentDef } from "./component";
+import type { ComponentDef, DenseOnly } from "./component";
 import type { Query } from "./query";
 import { ChunkColumns } from "./chunk_columns";
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -69,6 +69,9 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		return new ChangedQuery(this._query.optional(...defs), this._changedIds);
 	}
 
+	public forEachArchetype(
+		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
+	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
 		// Mirror Query.forEachArchetype's include-disabled handling: publish the
 		// all-rows flag so the SoA loop's `arch.entityCount` spans disabled rows.
@@ -90,6 +93,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
 			// no-scope branch and the `.optional(T)` gate never fires here.
 			// Dev-only. Prod runs the bare loop below byte-for-byte.
+			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
@@ -127,6 +131,9 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 	 * and a row above `cols.since` changed since the previous run of the
 	 * system. `def` needs row ticks (`ecs.trackRows`). Same include-disabled
 	 * handling as `Query.forEachColumns`. */
+	public forEachColumns(
+		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
+	): void;
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
 		if (this._query.includesDisabled) {
 			const prev = _setIterAllRows(true);
@@ -212,6 +219,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
 			// no-scope branch and the `.optional(T)` gate never fires here.
 			// Dev-only. Prod runs the bare loop below byte-for-byte.
+			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {

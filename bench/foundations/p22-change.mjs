@@ -353,12 +353,12 @@ async function sparseWrite(kind) {
 	const ecs = ECS.create({ memory: { entities: N }, plugins: [observers()] });
 	KEEP.push(ecs);
 	const Pos = ecs.registerComponent({ x: "f32" });
-	const Cool = ecs.registerSparseComponent({ v: "f32" });
+	const Cool = ecs.registerComponent({ v: "f32" }, { storage: "sparse" });
 	let fired = 0;
 	if (kind.endsWith("-tracked")) {
 		ecs.observe(Cool, {
 			granularity: "entity",
-			access: { sparseReads: [Cool], reads: [], writes: [] },
+			access: { reads: [Cool], writes: [] },
 			onSet: () => {
 				fired++;
 			}
@@ -369,21 +369,19 @@ async function sparseWrite(kind) {
 	let cur = null;
 	const sys = ecs.registerSystem({
 		reads: [Pos],
-		writes: [],
-		sparseReads: [Cool],
-		sparseWrites: [Cool],
+		writes: [Cool],
 		fn: (ctx) => {
 			const t0 = performance.now();
 			if (kind === "cursor" || kind === "cursor-tracked") {
-				if (cur === null) cur = ctx.sparseCursor(Cool);
+				if (cur === null) cur = ctx.cursor(Cool);
 				for (let i = 0; i < N; i++) cur.at(ids[order[i]]).v = i;
 			} else if (kind === "cursorread") {
-				if (cur === null) cur = ctx.sparseCursorRead(Cool);
+				if (cur === null) cur = ctx.cursorRead(Cool);
 				let s = 0;
 				for (let i = 0; i < N; i++) s += cur.at(ids[order[i]]).v;
 				st.sink = s;
 			} else if (kind === "setfield" || kind === "setfield-tracked") {
-				for (let i = 0; i < N; i++) ctx.setSparseField(ids[order[i]], Cool, "v", i);
+				for (let i = 0; i < N; i++) ctx.setField(ids[order[i]], Cool, "v", i);
 			}
 			st.loopMs += performance.now() - t0;
 		}
@@ -394,7 +392,7 @@ async function sparseWrite(kind) {
 	const ids = new Uint32Array(N);
 	for (let i = 0; i < N; i++) {
 		ids[i] = ecs.spawn(T);
-		ecs.addSparse(ids[i], Cool, { v: 0 });
+		ecs.addComponent(ids[i], Cool, { v: 0 });
 	}
 	const w = { ecs, st };
 	const { total, loop } = timeUpdates(w);
@@ -534,7 +532,7 @@ async function facts() {
 	// Sparse components.
 	{
 		const ecs = ECS.create({ memory: { entities: 1000 }, plugins: [observers()] });
-		const S = ecs.registerSparseComponent({ v: "f32" });
+		const S = ecs.registerComponent({ v: "f32" }, { storage: "sparse" });
 		const Pos = ecs.registerComponent({ x: "f32" });
 		try {
 			ecs.observe(S, { granularity: "entity", access: { reads: [], writes: [] }, onSet: () => {} });
@@ -543,7 +541,7 @@ async function facts() {
 			lines.push(`observe(sparse): throws "${e.message}"`);
 		}
 		try {
-			ecs.query(Pos).andSparse(S).changed(S);
+			ecs.query(Pos).and(S).changed(S);
 			lines.push(
 				"changed(sparse): accepted, and nothing stamps a sparse column, so it never matches"
 			);

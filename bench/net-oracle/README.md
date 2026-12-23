@@ -45,7 +45,7 @@ The harness uses these mechanisms continuously, but the unit tests use them one 
   `changed().forEachChunk`, with the sparse half through `ctx.sparseChanged`
 
 Use this tool only for local work, as you use the other tools in `bench/`. It is not a part of the
-package. **It is not a part of `pnpm test` or of the release gate.**
+package. The vitest layer is a part of `pnpm verify`, and it is not a part of `pnpm test`.
 
 In this document, **pressure** means continuous use of a mechanism during a run.
 
@@ -56,24 +56,25 @@ node bench/net-oracle/run.mjs --stress   # large nets, the fingerprint at each t
 node bench/net-oracle/run.mjs --surface  # the probes for the API surface, and no simulation
 node bench/net-oracle/run.mjs --memory   # the store base, the cap and the fixed buffer, and no suite
 node bench/net-oracle/run.mjs --workers  # one system of the net across a pool, and no suite
+node bench/net-oracle/run.mjs --transact # each tick fails, goes back and is retried, and no suite
 node bench/net-oracle/mutants.mjs        # show that the oracle finds a bug
 node bench/net-oracle/mutants.mjs --only=split-end-short-by-one   # one mutant, while you write it
 
 # the same layers against the live TypeScript sources, through vitest
-pnpm exec vitest run --config bench/net-oracle/vitest.config.ts
+pnpm test:oracle
 ```
 
-## The oracle is not in the gate
+## The oracle in the gate
 
-`vitest.config.ts` at the root collects `src/**` and nothing else. `bench/` is a local tool, so
-`pnpm test` does not run the oracle, and no workflow runs it.
+`pnpm verify` runs the vitest layer of the oracle, and a release runs `pnpm verify`. That layer
+takes about a minute. To run it alone, use `pnpm test:oracle`.
 
-`oracle.test.mjs` is still a vitest file, for one reason. Vitest resolves the sources in `src/`
-directly, and it defines `__DEV__ = true`. So that file tests **the code in the tree**, with the
-access checker and each internal assertion active. `run.mjs` tests **a bundle**, which is what
-`mutants.mjs` needs. A file outside the `include` list of a configuration cannot run, not even by
-its name. Therefore `bench/net-oracle/vitest.config.ts` exists, and the command above names it. No
-script in `package.json` names it.
+`pnpm test` does not run it, because the root `vitest.config.ts` collects `src/**` alone. The suite
+of `run.mjs` and the battery of `mutants.mjs` are in no gate. Run both by hand before a release.
+
+The two entry points test different code. Vitest reads the sources in `src/` with `__DEV__ = true`,
+so `oracle.test.mjs` tests the code in the tree. `run.mjs` tests a bundle, which is what
+`mutants.mjs` needs.
 
 ## The simulation
 
@@ -489,6 +490,31 @@ prefix give two different nets, which is correct behaviour that looks like a fau
     same counter must follow the ticks in the world with no pool, which keeps the
     zero from being trivial.
 
+25. **A tick that fails and is retried.** A run where every tick fails two times first must end as
+    the same world as a run with no fault.
+
+    For example, tick 1 runs under `ecs.transact` and throws in the middle of a cascade. The world
+    must equal its state from before the tick, and the caller must get the injected error itself.
+    The tick then runs again and lands.
+
+    - The first fault of each tick is after the last observer call, so the whole tick goes back.
+      The second is at a random call of the site with the fewest faults so far. `FAULT_SITES` in
+      `world.mjs` names each site, and the arm fails if one of them is never reached.
+    - In a world with a pool, the kernel also writes junk into half of its rows and throws inside
+      the worker. In a world with a byte cap, the tick also spawns until the store refuses to grow.
+    - The host queues events before every tick. The rollback must return them, and the tick that
+      lands must read each one, one time.
+    - The harness compares an imprint of the world around each fault: every row in order, each
+      column, the relation pairs, the sparse and plugin stores, and the queued host commands.
+    - The retried tick gets every layer above. A change mark or an observer call that the rollback
+      lost is then a divergence.
+    - A failed tick also writes junk that the retried tick never writes. Without it, a change mark
+      left behind by the failed tick looks correct, because the retry makes the same mark.
+    - `stateHash` counts an empty archetype, and a rollback keeps one that the failed tick made. So
+      the imprint leaves the hash out for such a tick. The two runs must still end with one hash.
+    - A rollback builds the reverse index again, as a restore does. So each key that `compact()`
+      reclaimed comes back.
+
 ## The arms for the profile
 
 The same layers run over three different worlds. Each arm is a case of the suite. So the arm gets the
@@ -510,6 +536,9 @@ the default ceiling. A fault in either one is inert there.
 
 `node bench/net-oracle/run.mjs --workers` runs the pair for the pool alone. `mutants.mjs` names it
 for the same reason.
+
+`node bench/net-oracle/run.mjs --transact` runs layer 25 alone, on six worlds: the default, `f64`,
+the shared backing, a byte cap, a fixed buffer and a pool of two workers. No other case calls `ecs.transact`.
 
 The worker thread runs the bundle, and not the sources. `src/worker.ts` is the entry the package
 ships, and it imports the sources of the tree. A worker started from it runs the sources, whatever
@@ -661,6 +690,29 @@ nonzero exit as a catch by the oracle.
 | a cycle in the phases throws the `TypeError` of the sort | the same probe | oracle |
 | a `before` edge between two phases points the wrong way | the census in the phase before UPDATE | oracle |
 | the write seam drains at its default phases, not the one the caller named | the probe for the seam at an added phase | oracle |
+| a rollback leaves the rows of each archetype as the failed frame left them | the read of the world after the rollback | oracle |
+| a rollback leaves the rows in an archetype that the failed frame made | the same read | oracle |
+| a rollback leaves the change tick of each column as the failed frame set it | the idle tail, which must report no change | oracle |
+| a rollback leaves the generations of the destroyed entities | the imprint of the world around the failed tick | oracle |
+| a rollback leaves the free list and the live count of the failed frame | the same imprint | oracle |
+| a rollback leaves the sparse stores as the failed frame left them | the same imprint | oracle |
+| a rollback does not build the reverse index of an exclusive relation | the self-consistency of the retried tick | oracle |
+| a rollback leaves the deferred queues and the change records of the failed frame | the per-entity `onSet` of the retried tick, against the model | oracle |
+| a rollback calls no onTransact hook | the imprint | oracle |
+| a rollback leaves the stores of a plugin | the imprint | oracle |
+| a rollback leaves the last run tick of each system | the row grain of the retried tick | oracle |
+| a rollback leaves the tick that each onSet observer last read | the count of the `onSet` calls, against the run with no fault | oracle |
+| a rollback leaves the observer calls that the failed flush had queued | the redex observer of the retried tick | oracle |
+| a rollback does not return the drained host commands | the imprint | oracle |
+| a rollback leaves the failed frame in the command log | the check of the command log | oracle |
+| a rollback leaves the resources that the failed frame wrote | the imprint | oracle |
+| a transact that rolled back does not throw | the check that the caller gets the injected error | oracle |
+| a rollback does not return the events that the host queued before the frame | the host events of the retried tick | oracle |
+| an event that a rollback returned stays for the next frame as well | the same check | oracle |
+| a kernel that throws in a worker does not fail the frame | the check that the caller gets the error | oracle |
+| a rollback leaves the high-water mark of the entity indices | `stateHash` at the end, against the run with no fault | oracle |
+| a rollback leaves the columns at the size that the failed frame gave them | the arm with a byte cap, where a later tick no longer fits | oracle |
+| a store that gave memory back places the next column at the end of the buffer | the same arm, on the growable shared buffer | oracle |
 | the rebuild of a query keeps every archetype the mask picked | the archetype terms, against the model | oracle |
 | a derive of a query drops the archetype terms | the archetype terms, against the model | oracle |
 
@@ -673,31 +725,33 @@ builds were measured, and this is the result:
 
 | build | mutants run | caught by an oracle layer | caught by an engine error | escaped | skipped |
 | --- | --- | --- | --- | --- | --- |
-| development | 82 | 74 | 8 | 0 | 0 |
-| production | 77 | 69 | 8 | 0 | 5 |
+| development | 127 | 118 | 9 | 0 | 0 |
+| production | 115 | 107 | 8 | 0 | 12 |
 
 `--only=id[,id]` runs the named mutants and no others. Use it while you write one. A gate runs the
 whole list, because a run that names a subset says nothing about the rest.
 
 The two builds agree on the mechanism for each mutant that both run. So the choice of the default
-costs no coverage. An engine error finds eight of them, and they come from four places:
+costs no coverage. An engine error finds nine of them, and they come from five places:
 
 - three on the growth path of the row plane
 - three in the sparse store, where the relations share the store class and throw first
 - one on the store base, where a view that drops the base reads the header of another region.
   The check on the order of the descriptors fires before a layer looks
 - one on the fixed buffer, where the allocator refuses the grow itself
+- one on the domain access check, in a development build only, where the check refuses the read
 
-Read those eight rows as "this bug is fatal", and not as "the oracle finds this bug". Unit tests
+Read those nine rows as "this bug is fatal", and not as "the oracle finds this bug". Unit tests
 (`archetype_row_plane.test.ts` and `sparse_id_indexed.test.ts`) hold the first six paths instead.
 
-Five mutants carry `devOnly`, and a production build skips them. Each one names a guard that a
+Twelve mutants carry `devOnly`, and a production build skips them. Each one names a guard that a
 production build does not run:
 
 - `assertTemplate`, and the array shape of a template
 - the refusal of a dense reader on a query that carries an archetype term
 - the same refusal for a sparse term
 - the surface guard of a plugin
+- the access check on a domain, which seven of them patch
 
 There the flag is false, so the branch and the mutation are both inert. A skip is the honest
 result, and an escape would be a false report.
@@ -770,6 +824,9 @@ source of growth with no limit, because some seeds give more than 800,000 live a
 The harness does **not** cover the items below. This document states them, so that no person gives
 more meaning to a successful run than it has:
 
+- **A worker that dies during a transacted tick.** The kernel fault here throws, and the worker
+  reports it. A worker that never answers takes the `joinTimeoutMs` path, which
+  `parallel_timeout.test.ts` holds.
 - **A compute backend.** `attachBackend` and `backendHandle` route a system to a `ComputeBackend`
   instead of its TypeScript body. The engine ships the seam, and the worker and the compiled module
   are the consumer's to provide. Therefore this harness has nothing to attach. The arm for the

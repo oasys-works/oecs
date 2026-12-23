@@ -23,7 +23,7 @@
  ***/
 
 import type { ECS } from "../../core/ecs/ecs";
-import type { OnDeleteTarget, RelationDef } from "../../core/ecs/relation";
+import type { OnDeleteTarget, RelationDef, TargetUnder } from "../../core/ecs/relation";
 import type { RelationsPlugin } from "./index";
 
 /** A world with the relations plugin installed. These helpers register a
@@ -33,10 +33,10 @@ type RelationalWorld = ECS<RelationsPlugin> & RelationsPlugin;
 /** Options for a built-in relation. `exclusive` and `multi` are fixed (always
  * exclusive, required for the chain and tree traversal helpers), so only the
  * target-deletion cleanup policy is tunable. */
-export interface BuiltinRelationOptions {
+export interface BuiltinRelationOptions<P extends OnDeleteTarget = OnDeleteTarget> {
 	/** What happens to a relation's sources when a target is destroyed.
 	 * Defaults per relation (see each registrar). */
-	readonly onDeleteTarget?: OnDeleteTarget;
+	readonly onDeleteTarget?: P;
 }
 
 /**
@@ -55,6 +55,10 @@ export interface BuiltinRelationOptions {
  * flecs's `IsA`-remove, since there is no inherited data to strip). Pass
  * `"delete"` for strong instance-of (exemplar death cascade-destroys instances).
  */
+export function registerIsA<P extends OnDeleteTarget = "clear">(
+	ecs: RelationalWorld,
+	opts?: BuiltinRelationOptions<P>
+): RelationDef<"exclusive", TargetUnder<P>>;
 export function registerIsA(
 	ecs: RelationalWorld,
 	opts?: BuiltinRelationOptions
@@ -79,6 +83,10 @@ export function registerIsA(
  * its whole subtree (flecs's default). Pass `"clear"` to let children survive as
  * roots, or `"keep"` to leave a dangling `targetOf`.
  */
+export function registerChildOf<P extends OnDeleteTarget = "delete">(
+	ecs: RelationalWorld,
+	opts?: BuiltinRelationOptions<P>
+): RelationDef<"exclusive", TargetUnder<P>>;
 export function registerChildOf(
 	ecs: RelationalWorld,
 	opts?: BuiltinRelationOptions

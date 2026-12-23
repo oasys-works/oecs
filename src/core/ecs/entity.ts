@@ -32,7 +32,14 @@ import { ECS_ERROR, ECSError } from "./utils/error";
 import { TOTAL_PACKED_BITS } from "./utils/constants";
 import { DEV } from "../../dev_flag";
 
-export type EntityID = Brand<number, "entity_id">;
+declare const storedEntity: unique symbol;
+
+/** An id that was usable once. The entity can be dead by now, so `isAlive`
+ * stands between it and every call that takes an `EntityID`. */
+export type StoredEntity = number & { readonly [storedEntity]: true };
+
+/** An id that is usable now. It is also a `StoredEntity`. */
+export type EntityID = StoredEntity & Brand<number, "entity_id">;
 
 /**
  * Compile-time readonly view of a `Uint32Array` whose elements are packed
@@ -85,9 +92,9 @@ export const createEntityId = (index: number, generation: number): EntityID => {
 	return unsafeCast<EntityID>((generation << INDEX_BITS) | index);
 };
 
-export const getEntityIndex = (id: EntityID): number => id & INDEX_MASK;
+export const getEntityIndex = (id: StoredEntity): number => id & INDEX_MASK;
 
-export const getEntityGeneration = (id: EntityID): number => (id as number) >> INDEX_BITS;
+export const getEntityGeneration = (id: StoredEntity): number => (id as number) >> INDEX_BITS;
 
 /** Build the `ENTITY_NOT_ALIVE` error every dev-mode liveness guard throws:
  * names the failing operation, the packed id, and its decoded index and generation

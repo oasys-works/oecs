@@ -13,6 +13,7 @@
  * something the world already carries.
  */
 
+import { sparseIdOf } from "../../component";
 import { describe, expect, it, vi } from "vitest";
 import { Store } from "../../store";
 import { ECS } from "../../ecs";
@@ -105,7 +106,7 @@ describe("a drain runs once per run", () => {
 	it("gives the second sparse consumer of one run the members the first one got", () => {
 		const store = new Store();
 		const Cool = store.registerSparseComponent({ v: "f64" });
-		const sid = Cool as unknown as number;
+		const sid = sparseIdOf(Cool);
 		store.configureSparseObservation("a", sid, true);
 		const e = store.createEntity();
 		store.addSparse(e, Cool, { v: 0 });

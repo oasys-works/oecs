@@ -172,12 +172,16 @@ function refusalShape(lib, what, name, err, ECSRestoreError) {
  * reaches a path that fails somewhere else. No export answers the question, so
  * this reads a behaviour that the two builds document differently.
  *
- * `Query.singleEntity` is that behaviour. A development build counts the
- * matches and throws `QUERY_NOT_SINGLETON`. A production build skips the count
- * and gives the first match, which is `undefined` for a query that matches
- * nothing. Therefore an empty query separates the two builds, and each arm here
- * is the documented answer of one of them. That is the arm of `singleEntity`
- * which the net cannot reach, because the net holds exactly one ROOT.
+ * `ecs.getField` of a field that the component does not have is that behaviour.
+ * A development build throws `FIELD_NOT_REGISTERED`, and a production build
+ * gives `NaN`. Therefore each arm here is the documented answer of one of them.
+ *
+ * `ecs.getField` of a component that the entity does not hold runs here too. Both
+ * builds throw `COMPONENT_NOT_REGISTERED`.
+ *
+ * `singleEntity` on an empty query runs here as well. Both builds throw
+ * `QUERY_NOT_SINGLETON`, and the net cannot reach that arm, because the net holds
+ * exactly one ROOT.
  *
  * The answer is a property of the module under test, so this runs one time. It
  * counts no assertion of its own. Therefore the work that both builds do
@@ -189,25 +193,43 @@ function devBuild(lib) {
 	const what = "build";
 	const ecs = new lib.ECS({ deterministic: true });
 	const Absent = ecs.registerComponent({ v: "i32" }, { name: "Absent" });
-	let err = null;
-	let got;
-	try {
-		got = ecs.query(Absent).singleEntity();
-	} catch (e) {
-		err = e;
-	}
+	const attempt = (fn) => {
+		try {
+			return { err: null, got: fn() };
+		} catch (err) {
+			return { err, got: undefined };
+		}
+	};
+	const single = attempt(() => ecs.query(Absent).singleEntity());
+	const missing = attempt(() => ecs.getField(ecs.spawn(), Absent, "v"));
+	const { err, got } = attempt(() =>
+		ecs.getField(ecs.spawnBundle(Absent({ v: 1 })), Absent, "nope")
+	);
 	ecs.dispose();
+	if (!lib.isEcsError(single.err) || single.err.category !== lib.ECS_ERROR.QUERY_NOT_SINGLETON) {
+		bad(
+			what,
+			`singleEntity on a query with no match gave ${single.err?.category ?? single.err ?? single.got}, want QUERY_NOT_SINGLETON`
+		);
+	}
+	const refused = missing.err?.category ?? missing.err?.name ?? missing.got;
+	if (!lib.isEcsError(missing.err) || refused !== lib.ECS_ERROR.COMPONENT_NOT_REGISTERED) {
+		bad(
+			what,
+			`getField of a component the entity lacks gave ${refused}, want COMPONENT_NOT_REGISTERED`
+		);
+	}
 	if (err === null) {
-		if (got !== undefined) {
-			bad(what, `singleEntity on a query with no match gave ${got}, want undefined`);
+		if (!Number.isNaN(got)) {
+			bad(what, `getField of a field the component lacks gave ${got}, want NaN`);
 		}
 		DEV_BUILD = false;
 		return DEV_BUILD;
 	}
-	if (!lib.isEcsError(err) || err.category !== lib.ECS_ERROR.QUERY_NOT_SINGLETON) {
+	if (!lib.isEcsError(err) || err.category !== lib.ECS_ERROR.FIELD_NOT_REGISTERED) {
 		bad(
 			what,
-			`singleEntity on a query with no match threw ${err.category ?? err.name}, want QUERY_NOT_SINGLETON`
+			`getField of a field the component lacks threw ${err.category ?? err.name}, want FIELD_NOT_REGISTERED`
 		);
 	}
 	DEV_BUILD = true;
@@ -961,19 +983,19 @@ export function sparseRestoreGuard(lib) {
 	const at = CHECKS;
 	const { ECS, SparseRestoreError } = lib;
 	const a = snapshotWorld(lib, { deterministic: true });
-	const A1 = a.registerSparseComponent({ k: "i32" }, { name: "S1" });
+	const A1 = a.registerComponent({ k: "i32" }, { storage: "sparse", name: "S1" });
 	const ea = a.spawn();
-	a.addSparse(ea, A1, { k: 5 });
+	a.addComponent(ea, A1, { k: 5 });
 	const bytes = a.snapshots.captureSparse();
 	// The same shape restores.
-	a.setSparseField(ea, A1, "k", 9);
+	a.setField(ea, A1, "k", 9);
 	a.snapshots.restoreSparse(bytes);
-	eq(what, "the field after a restore into the same world", a.getSparseField(ea, A1, "k"), 5);
+	eq(what, "the field after a restore into the same world", a.getField(ea, A1, "k"), 5);
 
 	// A world with a different sparse shape must refuse the bytes.
 	const b = snapshotWorld(lib, { deterministic: true });
-	b.registerSparseComponent({ k: "i32", extra: "i32" }, { name: "S1" });
-	b.registerSparseComponent({ z: "u8" }, { name: "S2" });
+	b.registerComponent({ k: "i32", extra: "i32" }, { storage: "sparse", name: "S1" });
+	b.registerComponent({ z: "u8" }, { storage: "sparse", name: "S2" });
 	let err = null;
 	try {
 		b.snapshots.restoreSparse(bytes);
@@ -1412,13 +1434,13 @@ export function worldRestoreGuard(lib) {
 	const ecs = snapshotWorld(lib, { deterministic: true });
 	const Pos = ecs.registerComponent({ x: "i32", y: "i32" }, { name: "Pos" });
 	const Mark = ecs.registerComponent({}, { name: "Mark" });
-	const S = ecs.registerSparseComponent({ v: "i32" }, { name: "S" });
+	const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse", name: "S" });
 	const ents = [];
 	for (let i = 0; i < 6; i++) {
 		const e = ecs.spawn();
 		ecs.addComponent(e, Pos, { x: i, y: i * 10 });
 		if (i % 2 === 0) ecs.addComponent(e, Mark);
-		ecs.addSparse(e, S, { v: i * 100 });
+		ecs.addComponent(e, S, { v: i * 100 });
 		ents.push(e);
 	}
 	ecs.startup();
@@ -1437,10 +1459,10 @@ export function worldRestoreGuard(lib) {
 	// The good path first. Without it every refusal below could pass while the bytes
 	// themselves were bad, and the probe would show nothing.
 	ecs.setField(ents[0], Pos, "x", 999);
-	ecs.setSparseField(ents[0], S, "v", 999);
+	ecs.setField(ents[0], S, "v", 999);
 	ecs.snapshots.restore(bytes);
 	eq(what, "a dense field after a good restore", ecs.getField(ents[0], Pos, "x"), 0);
-	eq(what, "a sparse field after a good restore", ecs.getSparseField(ents[0], S, "v"), 0);
+	eq(what, "a sparse field after a good restore", ecs.getField(ents[0], S, "v"), 0);
 	eq(what, "the hash after a good restore", ecs.snapshots.stateHash(), hash0);
 
 	/** Require a restore to refuse the bytes and to change nothing. */
@@ -1817,7 +1839,7 @@ export function denseReaderRefusals(lib) {
 	const Base = ecs.registerComponent({ v: "i32" }, { name: "Base" });
 	const A = ecs.registerComponent({}, { name: "A" });
 	const B = ecs.registerComponent({}, { name: "B" });
-	const Sp = ecs.registerSparseComponent({ k: "i32" }, { name: "Sp" });
+	const Sp = ecs.registerComponent({ k: "i32" }, { storage: "sparse", name: "Sp" });
 	const R = ecs.relations.register({ exclusive: true, onDeleteTarget: "clear" });
 
 	// Three archetypes over `Base`: {Base}, {Base, A} and {Base, B}.
@@ -1837,8 +1859,8 @@ export function denseReaderRefusals(lib) {
 	// The sparse member and the relation source are two of the `Base` rows. So
 	// the filtered set is smaller than the dense one. A reader that ignored the
 	// term gives another number.
-	ecs.addSparse(withA[0], Sp, { k: 1 });
-	ecs.addSparse(withB[0], Sp, { k: 2 });
+	ecs.addComponent(withA[0], Sp, { k: 1 });
+	ecs.addComponent(withB[0], Sp, { k: 2 });
 	ecs.relations.add(plain[0], R, plain[1]);
 
 	const q = ecs.query(Base);
@@ -1868,7 +1890,7 @@ export function denseReaderRefusals(lib) {
 	eq(what, "the archetypes that some visited before it stopped", stopped, 1);
 
 	// ── the sparse term and the relation term ───────────────────────────────
-	const qSparse = q.andSparse(Sp);
+	const qSparse = q.and(Sp);
 	const qRel = q.andRelation(R);
 	eq(what, "forEachEntity on an andSparse query", walk(qSparse), 2);
 	eq(what, "forEachEntity on an andRelation query", walk(qRel), 1);

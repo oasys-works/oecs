@@ -34,7 +34,7 @@ import type {
 	SnapshotHooks,
 	SnapshotHost
 } from "../../core/ecs/snapshot";
-import { snapshotRelations, restoreRelations } from "../relations/relation_store";
+import { assertRelations, snapshotRelations, restoreRelations } from "../relations/relation_store";
 import { restoreColumnStore, columnStoreBytesView } from "../../core/store";
 import type { StorageProvider } from "../../core/ecs/storage_provider";
 import {
@@ -48,6 +48,12 @@ import {
 	unframeWorldSnapshot,
 	type StorageSection
 } from "./resume";
+
+/** A `snapshotSparse` buffer that passed its checks, split into its parts. */
+interface CheckedSparse {
+	readonly sparse: Uint8Array;
+	readonly relations: Uint8Array;
+}
 
 export class SnapshotService implements SnapshotHooks {
 	private readonly _host: SnapshotHost;
@@ -90,28 +96,15 @@ export class SnapshotService implements SnapshotHooks {
 	 * sets). The sparse components and relations must already be registered in
 	 * the same order, restore carries data, not the registration (which is
 	 * code). Throws `SparseRestoreError` if the snapshot's shape, field identity,
-	 * entity-index bounds, or frame length don't validate. */
+	 * entity-index bounds, or frame length don't validate, before any store
+	 * changes. */
 	public restoreSparse(bytes: Uint8Array): void {
-		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-		if (bytes.byteLength < 8) {
-			throw new SparseRestoreError(
-				`sparse snapshot truncated: need 8 header bytes, have ${bytes.byteLength}`
-			);
-		}
-		const sparseLen = view.getUint32(0, true);
-		const relLen = view.getUint32(4, true);
-		// Exact frame, not a lower bound: a buffer longer than the declared frame
-		// must be rejected too, or two buffers differing only in trailing padding
-		// would restore identically, the snapshot wouldn't be a canonical
-		// encoding. `!==` also subsumes the old under-declared (truncated)
-		// case.
-		if (8 + sparseLen + relLen !== bytes.byteLength) {
-			throw new SparseRestoreError(
-				`sparse snapshot frame mismatch: header declares 8+${sparseLen}+${relLen}=${8 + sparseLen + relLen} bytes, buffer is ${bytes.byteLength}`
-			);
-		}
-		restoreSparseStores(this._host.sparseStores(), bytes.subarray(8, 8 + sparseLen));
-		this._rebuildRelationIndices(bytes.subarray(8 + sparseLen, 8 + sparseLen + relLen));
+		this._applySparse(this._checkSparse(bytes));
+	}
+
+	private _applySparse({ sparse, relations }: CheckedSparse): void {
+		restoreSparseStores(this._host.sparseStores(), sparse);
+		this._rebuildRelationIndices(relations);
 	}
 
 	/** Rebuild every relation's derived side indices after the sparse stores have
@@ -128,7 +121,10 @@ export class SnapshotService implements SnapshotHooks {
 		// Exclusive relations rebuild their reverse index from the newly restored
 		// sparse target field. Multi relations already rebuilt theirs alongside the
 		// forward sets in `restoreRelations`. The cardinality split is virtual.
-		for (let r = 0; r < rels.length; r++) rels[r].rebuildReverse(createId);
+		for (let r = 0; r < rels.length; r++) {
+			rels[r].rebuildReverse(createId);
+			rels[r].dropDeadTargets(this._host.isAlive);
+		}
 	}
 
 	/** Capture the full live world to one self-contained byte buffer that
@@ -252,7 +248,7 @@ export class SnapshotService implements SnapshotHooks {
 			this._host.columnStore().archetypes,
 			this._host.entityIndexCapacity()
 		);
-		this._assertSparseMatchesLive(sections.sparse);
+		const sparse = this._checkSparse(sections.sparse);
 		const storageSections = this._matchStorageSections(sections.storage);
 
 		// --- Mount: build the restored dense store (now safe to overwrite the
@@ -278,9 +274,8 @@ export class SnapshotService implements SnapshotHooks {
 		this._host.invalidateCaches();
 
 		// Restore the sparse and relation half in place (rebuilds relation reverse
-		// indices). Its shape was already validated above, so this only commits data
-		// (a registration mismatch would have failed closed before the dense mount).
-		this.restoreSparse(sections.sparse);
+		// indices). It was already validated above, so this only commits data.
+		this._applySparse(sparse);
 
 		// Last, so each store reads the restored world.
 		for (let i = 0; i < storageSections.length; i++) {
@@ -288,15 +283,10 @@ export class SnapshotService implements SnapshotHooks {
 		}
 	}
 
-	/** Read-only validation of a `snapshotSparse` Section (the framed
-	 * `[sparseLen][relLen][sparse][rel]` buffer) against the live registry, used
-	 * by `restore` to fail closed on a sparse-registration mismatch before the
-	 * dense mount commits. Mirrors `restoreSparse`'s frame check, then validates the
-	 * sparse-stores sub-section without mutating. A relation-registration difference
-	 * surfaces here too: every `registerRelation` adds a backing sparse store, so a
-	 * differing relation set changes the sparse store count or its schema. Throws
-	 * `SparseRestoreError` on a mismatch. */
-	private _assertSparseMatchesLive(bytes: Uint8Array): void {
+	/** Read-only validation of a `snapshotSparse` section (the framed
+	 * `[sparseLen][relLen][sparse][rel]` buffer) against the live registry.
+	 * Throws `SparseRestoreError` on a mismatch. */
+	private _checkSparse(bytes: Uint8Array): CheckedSparse {
 		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		if (bytes.byteLength < 8) {
 			throw new SparseRestoreError(
@@ -305,11 +295,19 @@ export class SnapshotService implements SnapshotHooks {
 		}
 		const sparseLen = view.getUint32(0, true);
 		const relLen = view.getUint32(4, true);
+		// Exact frame, not a lower bound: a buffer longer than the declared frame
+		// must be rejected too, or two buffers differing only in trailing padding
+		// would restore identically, the snapshot wouldn't be a canonical
+		// encoding.
 		if (8 + sparseLen + relLen !== bytes.byteLength) {
 			throw new SparseRestoreError(
 				`sparse snapshot frame mismatch: header declares 8+${sparseLen}+${relLen}=${8 + sparseLen + relLen} bytes, buffer is ${bytes.byteLength}`
 			);
 		}
-		assertSparseStores(this._host.sparseStores(), bytes.subarray(8, 8 + sparseLen));
+		const sparse = bytes.subarray(8, 8 + sparseLen);
+		const relations = bytes.subarray(8 + sparseLen);
+		assertSparseStores(this._host.sparseStores(), sparse);
+		assertRelations(this._host.relationStores(), relations);
+		return { sparse, relations };
 	}
 }

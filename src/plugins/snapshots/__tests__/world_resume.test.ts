@@ -59,7 +59,7 @@ function build(memory: ECSOptions): World {
 	const world = ECS.create({ ...memory, plugins: [snapshots()] });
 	const Pos = world.registerComponent({ x: "i32" });
 	const Life = world.registerComponent({ age: "i32", ttl: "i32" });
-	const Mark = world.registerSparseComponent({ tag: "i32" });
+	const Mark = world.registerComponent({ tag: "i32" }, { storage: "sparse" });
 	const movers = world.query(Pos, Life);
 	const sys = world.registerSystem({
 		exclusive: true,
@@ -122,7 +122,7 @@ function step(w: World, i: number): void {
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: id % 97 });
 		world.addComponent(e, Life, { age: 0, ttl: 1 + (id % 4) });
-		world.addSparse(e, Mark, { tag: id % 53 });
+		world.addComponent(e, Mark, { tag: id % 53 });
 		world.flush();
 		if (id % 3 === 0) world.disable(e);
 	}
@@ -376,7 +376,7 @@ describe("restore, fails closed", () => {
 		const other = ECS.create({ ...SAB, plugins: [snapshots()] });
 		const Pos2 = other.registerComponent({ x: "i32", y: "i32" });
 		const Life2 = other.registerComponent({ age: "i32", ttl: "i32" });
-		other.registerSparseComponent({ tag: "i32" });
+		other.registerComponent({ tag: "i32" }, { storage: "sparse" });
 		other.startup();
 		const w = other.spawn();
 		other.addComponent(w, Pos2, { x: 0, y: 0 });
@@ -413,8 +413,8 @@ describe("restore, fails closed", () => {
 		const other = ECS.create({ ...SAB, plugins: [snapshots()] });
 		const Pos2 = other.registerComponent({ x: "i32" });
 		const Life2 = other.registerComponent({ age: "i32", ttl: "i32" });
-		other.registerSparseComponent({ tag: "i32" });
-		other.registerSparseComponent({ extra: "i32" }); // extra store → mismatch
+		other.registerComponent({ tag: "i32" }, { storage: "sparse" });
+		other.registerComponent({ extra: "i32" }, { storage: "sparse" }); // extra store → mismatch
 		other.startup();
 		const w = other.spawn();
 		other.addComponent(w, Pos2, { x: 0 });

@@ -582,6 +582,10 @@ export class Schedule {
 		}
 	}
 
+	public hasStartupSystems(): boolean {
+		return this._startupOrder.some((phase) => phase.nodes.length > 0);
+	}
+
 	public hasFixedSystems(): boolean {
 		// A counter, not a list length: `ECS.update` asks this once per frame
 		// before any phase runs, the fixed loop may hold more than one phase, and

@@ -192,14 +192,14 @@ describe("ECS pass-through band", () => {
 		// events, resources and snapshots delegations moved to the facades.
 		// Shrinking is fine, methods can move out later, but an empty band means
 		// the markers drifted.
-		expect(bandMembers.length).toBeGreaterThan(30);
+		expect(bandMembers.length).toBeGreaterThan(20);
 		const names = new Set(
 			bandMembers.map((m) => (m.name && ts.isIdentifier(m.name) ? m.name.text : "?"))
 		);
 		// Spot-check members that must live in the band today. `observe` used to
 		// be here and is not any more: it arrives with the observers plugin,
 		// so a world that never installs one has no such member to delegate.
-		for (const expected of ["archetypeCount", "registerTag", "flush", "addSystems"]) {
+		for (const expected of ["archetypeCount", "isAlive", "flush", "addSystems"]) {
 			expect(names.has(expected), `expected ${expected} in the band`).toBe(true);
 		}
 	});

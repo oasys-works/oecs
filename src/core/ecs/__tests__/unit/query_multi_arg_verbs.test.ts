@@ -153,8 +153,8 @@ describe("Query.singleEntity on a query that is not dense-only", () => {
 	it("walks the entities to count them, and throws on a count other than one", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Mark = world.registerSparseComponent({ v: "f64" });
-		const q = world.query(Pos).andSparse(Mark);
+		const Mark = world.registerComponent({ v: "f64" }, { storage: "sparse" });
+		const q = world.query(Pos).and(Mark);
 
 		// Zero matches: the walk counts nothing, and the dev guard throws.
 		let empty: unknown;
@@ -173,10 +173,10 @@ describe("Query.singleEntity on a query that is not dense-only", () => {
 		// `b` alone carries the sparse term, so the dense count is two and the
 		// walk count is one. Reading `entityCount` here would throw the
 		// dense-only guard instead of returning `b`.
-		world.addSparse(b, Mark, { v: 1 });
+		world.addComponent(b, Mark, { v: 1 });
 		expect(q.singleEntity()).toBe(b);
 
-		world.addSparse(a, Mark, { v: 1 });
+		world.addComponent(a, Mark, { v: 1 });
 		expect(() => q.singleEntity()).toThrow(/found 2/);
 	});
 });

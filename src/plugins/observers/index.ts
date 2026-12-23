@@ -26,8 +26,7 @@ import type {
 	ObserverHandle,
 	StructuralObserverConfig
 } from "../../core/ecs/observer";
-import type { ComponentHandle } from "../../core/ecs/component";
-import type { SparseComponentDef } from "../../core/ecs/sparse_store";
+import type { ComponentHandle, DenseOnly } from "../../core/ecs/component";
 
 export { ObserverRegistry } from "./observer_registry";
 
@@ -41,10 +40,15 @@ export { ObserverRegistry } from "./observer_registry";
  * so a cascade settles. `onSet` fires at the settle of `update()`. Register
  * before `startup()`. The handle's `dispose()` unregisters. Cold path. */
 export interface ObserversPlugin {
-	observe(def: ComponentHandle, config: StructuralObserverConfig): ObserverHandle;
+	observe<D extends ComponentHandle>(
+		def: D & DenseOnly<D>,
+		config: StructuralObserverConfig
+	): ObserverHandle;
 	observe(def: ComponentHandle, config: EntitySetObserverConfig): ObserverHandle;
-	observe(def: ComponentHandle, config: ArchetypeSetObserverConfig): ObserverHandle;
-	observe(def: SparseComponentDef, config: EntitySetObserverConfig): ObserverHandle;
+	observe<D extends ComponentHandle>(
+		def: D & DenseOnly<D>,
+		config: ArchetypeSetObserverConfig
+	): ObserverHandle;
 }
 
 /** The observers plugin, for `ECS.create({ plugins: [observers()] })`. */
@@ -63,7 +67,7 @@ export function observers(): Plugin<ObserversPlugin> {
 			host.changes.addStructuralHook((ev) => registry.dispatchStructural(ev));
 			host.store.onTransact(() => registry.save());
 			return {
-				observe(def: ComponentHandle | SparseComponentDef, config: ObserverConfig): ObserverHandle {
+				observe(def: ComponentHandle, config: ObserverConfig): ObserverHandle {
 					return registry.register(def, config);
 				}
 			} as ObserversPlugin;

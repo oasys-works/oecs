@@ -13,7 +13,8 @@
  ***/
 
 import { COMPONENT_MASK_WORDS } from "../../core/store/vendored_abi/abi";
-import type { ComponentDef } from "../../core/ecs/component";
+import { isSparseDef, type ComponentDef } from "../../core/ecs/component";
+import { componentLabel } from "../../core/ecs/debug_names";
 import type { Query } from "../../core/ecs/query";
 import type { ParallelConfig, SystemConfig } from "../../core/ecs/system";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
@@ -132,8 +133,6 @@ const REFUSED: readonly (readonly [keyof SystemConfig, string])[] = [
 	["transitions", "a worker makes no structural change"],
 	["resourceReads", "a resource is a main-thread value"],
 	["resourceWrites", "a resource is a main-thread value"],
-	["sparseReads", "a sparse store is a main-thread object"],
-	["sparseWrites", "a sparse store is a main-thread object"],
 	["relationReads", "a relation store is a main-thread object"],
 	["relationWrites", "a relation store is a main-thread object"],
 	["domainReads", "a plugin's own state is a main-thread object"],
@@ -192,6 +191,15 @@ export function assertParallelConfig(config: SystemConfig, query: Query<any>): v
 			ECS_ERROR.PARALLEL_ACCESS,
 			`${who} runs over a query that carries a sparse, relation, hierarchy or disabled term, and a worker resolves a query from the archetype masks alone. Give it a query whose only terms are .and and .not.`
 		);
+	}
+
+	for (const def of [...config.reads, ...config.writes]) {
+		if (isSparseDef(def)) {
+			throw new ECSError(
+				ECS_ERROR.PARALLEL_ACCESS,
+				`${who} declares ${componentLabel(def)} beside 'parallel', and a sparse store is a main-thread object. Drop the declaration, or run the system sequentially.`
+			);
+		}
 	}
 
 	const declared = new Set<number>();

@@ -45,7 +45,7 @@ describe("Component-count cap (SAB descriptor mask width)", () => {
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
 			world.registerComponent([`f${i}`] as const);
 		}
-		expect(() => world.registerComponent(["overflow"] as const)).toThrow(/registerSparseComponent/);
+		expect(() => world.registerComponent(["overflow"] as const)).toThrow(/storage: "sparse"/);
 	});
 
 	it("registers a sparse component past a full dense mask", () => {
@@ -55,11 +55,11 @@ describe("Component-count cap (SAB descriptor mask width)", () => {
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
 			world.registerComponent([`f${i}`] as const);
 		}
-		const Extra = world.registerSparseComponent(["v"] as const);
+		const Extra = world.registerComponent(["v"] as const, { storage: "sparse" });
 		const e = world.spawn();
 		world.flush();
-		world.addSparse(e, Extra, { v: 7 });
-		expect(world.getSparseField(e, Extra, "v")).toBe(7);
+		world.addComponent(e, Extra, { v: 7 });
+		expect(world.getField(e, Extra, "v")).toBe(7);
 	});
 
 	it("keeps the last representable component (top mask bit) fully usable end-to-end", () => {

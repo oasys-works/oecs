@@ -42,6 +42,7 @@ import type {
 	ComponentHandle,
 	ComponentSchema,
 	EntityID,
+	StoredEntity,
 	CompleteFieldValues,
 	HostCommand,
 	HostCommandQueue,
@@ -79,7 +80,7 @@ interface MutableTxn {
 }
 
 /** `(entity, component, field)` → string key for the setField shadow. */
-function fieldKey(entityId: EntityID, def: ComponentHandle, field: string): string {
+function fieldKey(entityId: StoredEntity, def: ComponentHandle, field: string): string {
 	return `${entityId}:${def.id}:${field}`;
 }
 
@@ -166,7 +167,10 @@ export class TransactionBuilder {
 		// `onSpawned` mutates in place, so a redo enqueued before the respawn applies
 		// still despawns the respawned entity (resolved at apply time), not the dead
 		// original.
-		const forwardDespawn: { kind: "despawn"; eid: EntityID } = { kind: "despawn", eid: entityId };
+		const forwardDespawn: { kind: "despawn"; eid: EntityID } = {
+			kind: "despawn",
+			eid: entityId
+		};
 		this._txn.forward.push(forwardDespawn);
 		this._txn.inverse.push({
 			kind: "spawn",

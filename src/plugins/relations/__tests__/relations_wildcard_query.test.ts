@@ -108,7 +108,7 @@ describe("(R, *) andRelation, membership", () => {
 
 	it("still matches an dangling source (membership row persists, like pairsOf)", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // default keep
+		const Targets = world.relations.register({ onDeleteTarget: "keep" });
 		const a = world.spawn();
 		const t = world.spawn();
 		world.relations.add(a, Targets, t);
@@ -166,15 +166,15 @@ describe("(R, *) andRelation and notRelation, composition", () => {
 
 	it("composes (R, *) with andSparse (both must hold)", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const Targets = world.relations.register();
 		const t = world.spawn();
 		const a = world.spawn(); // related + marked
 		world.relations.add(a, Targets, t);
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 		const b = world.spawn(); // related, not marked
 		world.relations.add(b, Targets, t);
-		expect(collect(world.query().andRelation(Targets).andSparse(Marked))).toEqual(sorted([a]));
+		expect(collect(world.query().andRelation(Targets).and(Marked))).toEqual(sorted([a]));
 	});
 
 	it("excludes disabled sources by default, includes them with includeDisabled()", () => {
@@ -298,7 +298,7 @@ describe("(*, T) forEachRelatedTo, any relation, fixed target", () => {
 
 	it("is consistent with sourcesOf on an dangling dead target", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // keep
+		const Targets = world.relations.register({ onDeleteTarget: "keep" });
 		const T = world.spawn();
 		const a = world.spawn();
 		world.relations.add(a, Targets, T);

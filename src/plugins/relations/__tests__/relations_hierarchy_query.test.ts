@@ -197,7 +197,7 @@ describe(".hierarchy(R), intersection and composition", () => {
 	it("composes with andSparse (both must hold), preserving depth order", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const ChildOf = registerChildOf(world);
 		const r = world.spawn();
 		const a = world.spawn();
@@ -205,13 +205,11 @@ describe(".hierarchy(R), intersection and composition", () => {
 		for (const e of [r, a, b]) world.addComponent(e, Node);
 		world.relations.add(a, ChildOf, r);
 		world.relations.add(b, ChildOf, a);
-		world.addSparse(r, Marked);
-		world.addSparse(b, Marked); // a is NOT marked
+		world.addComponent(r, Marked);
+		world.addComponent(b, Marked); // a is NOT marked
 
 		// Only marked nodes, still depth ordered: r(0) then b(2).
-		expect(order(world.query(Node).andSparse(Marked).hierarchy(ChildOf))).toEqual(
-			[r, b].map(Number)
-		);
+		expect(order(world.query(Node).and(Marked).hierarchy(ChildOf))).toEqual([r, b].map(Number));
 	});
 
 	it("is carried through dense composition regardless of order", () => {
@@ -234,7 +232,7 @@ describe(".hierarchy(R), intersection and composition", () => {
 		// hierarchy-last sparse test and assert both orders agree with the spec.
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const ChildOf = registerChildOf(world);
 		const r = world.spawn(); // depth 0, marked
 		const a = world.spawn(); // depth 1, NOT marked
@@ -242,14 +240,14 @@ describe(".hierarchy(R), intersection and composition", () => {
 		for (const e of [r, a, b]) world.addComponent(e, Node);
 		world.relations.add(a, ChildOf, r);
 		world.relations.add(b, ChildOf, a);
-		world.addSparse(r, Marked);
-		world.addSparse(b, Marked);
+		world.addComponent(r, Marked);
+		world.addComponent(b, Marked);
 
 		// Spec: marked ∩ Node, depth-ordered → r(0) before b(2).
 		const expected = [r, b].map(Number);
-		expect(order(world.query(Node).hierarchy(ChildOf).andSparse(Marked))).toEqual(expected);
+		expect(order(world.query(Node).hierarchy(ChildOf).and(Marked))).toEqual(expected);
 		// Hierarchy-last form must agree (the term is symmetric under composition).
-		expect(order(world.query(Node).andSparse(Marked).hierarchy(ChildOf))).toEqual(expected);
+		expect(order(world.query(Node).and(Marked).hierarchy(ChildOf))).toEqual(expected);
 	});
 
 	it("survives an andRelation term composed after hierarchy (routes through _deriveRelation)", () => {

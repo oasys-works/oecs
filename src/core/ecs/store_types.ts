@@ -16,6 +16,7 @@ import type { TypedArrayTag } from "../../type_primitives";
 import type { ArchetypeID } from "./archetype_types";
 import type { ComponentDef } from "./component";
 import type { EntityID } from "./entity";
+import type { SparseComponentStore } from "./sparse_store";
 
 export interface ComponentMeta {
 	/** Optional debug name from `registerComponent(schema, { name })`,
@@ -129,6 +130,13 @@ export interface DrainResult {
 // check, so there is no write-direction hole to close.
 declare const __templateDefs: unique symbol;
 
+export interface TemplateSparseRow {
+	readonly store: SparseComponentStore;
+	/** The override index of the first field, past the dense columns. */
+	readonly base: number;
+	readonly row: readonly number[];
+}
+
 /** A resolved template, an archetype template produced by
  * `ECS.template(...)`. Opaque apart from `defs`. A caller holds it and passes
  * it to `ECS.spawn` or to `ECS.spawnMany`. A caller may also name it in a
@@ -147,5 +155,6 @@ export interface Template<Defs extends readonly ComponentDef[] = readonly Compon
 	readonly overrideIndex: Map<string, number>;
 	/** The component set this template spawns into, in entry order. */
 	readonly defs: readonly ComponentDef[];
+	readonly sparse: readonly TemplateSparseRow[] | null;
 	readonly [__templateDefs]?: Defs;
 }

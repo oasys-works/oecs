@@ -119,8 +119,6 @@ export type {
 	DeclaredWrite,
 	DeclaredAdd,
 	DeclaredRemove,
-	DeclaredSparseRead,
-	DeclaredSparseWrite,
 	DeclaredRelationRead,
 	DeclaredRelationWrite,
 	DeclaredResourceRead,
@@ -131,7 +129,6 @@ export type {
 	SpawnsAccessDecl,
 	RemovesAccessDecl,
 	TransitionsAccessDecl,
-	SparseAccessDecl,
 	RelationsAccessDecl,
 	ResourcesAccessDecl
 } from "./core/ecs";
@@ -141,6 +138,7 @@ export type {
 	ObserverConfig,
 	ObserverHandle,
 	ObserverFn,
+	RemoveObserverFn,
 	ArchetypeObserverFn,
 	StructuralObserverConfig,
 	EntitySetObserverConfig,
@@ -226,7 +224,7 @@ export type { ArchetypeView, ArchetypeID } from "./core/ecs";
 // packed EntityID, needed by replication-style consumers. The generational
 // guard stays the caller's job. The rest of the packed-ID codec
 // (`createEntityId`, the bounds constants) is `@oasys/oecs/internal`.
-export type { EntityID, ReadonlyEntityIDArray } from "./core/ecs";
+export type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./core/ecs";
 export { getEntityIndex } from "./core/ecs";
 
 // Components
@@ -237,6 +235,8 @@ export type {
 	ComponentDef,
 	ComponentHandle,
 	ComponentRegisterOptions,
+	DenseComponentDef,
+	StorageKind,
 	ComponentSchema,
 	SchemaOf,
 	DeclaredQueryTerm,
@@ -256,7 +256,7 @@ export { bundle } from "./core/ecs";
 export type { Bundle, BundleOrDef, StrictBundle, StrictBundles, DefsOf } from "./core/ecs";
 
 // Sparse storage class, out-of-identity components.
-export type { SparseComponentDef, SparseComponentID, SparseSchemaOf } from "./core/ecs";
+export type { SparseComponentDef, SparseComponentID } from "./core/ecs";
 export { SparseRestoreError } from "./core/ecs";
 
 // Relations, (relation, target) pairs on the sparse storage class.

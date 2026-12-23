@@ -3,7 +3,7 @@
  *
  * Module-level singleton that enforces a system's declared access surface
  * (`reads`, `writes`, `spawns`, `removes`, `despawns`, `transitions`,
- * `resourceReads` and `resourceWrites`, plus the optional sparse and relation
+ * `resourceReads` and `resourceWrites`, plus the optional relation
  * terms) at runtime in `DEV`. Schedule calls
  * `accessCheck.enter(desc)` before invoking the system's `fn` (or
  * `onAdded`) and `accessCheck.leave()` after. SystemContext + Archetype
@@ -16,11 +16,10 @@
  * The cost in dev is a single Set.has per access. In prod the entire module
  * is dead-code-eliminated by `DEV` guards at every call site.
  *
- * Sparse components (`SparseComponentID`) and relations (`RelationID`) are
- * each a separate id space from the dense archetype-mask `ComponentID`.
- * Each gets its own `Set<number>` so a sparse id and a dense id sharing the
- * same numeric value never collide. A sparse or relation write implies a read,
- * exactly as for dense components.
+ * Dense and sparse components share one id space, so one set holds both.
+ * Relations (`RelationID`) are a separate id space, so they get their own
+ * `Set<number>` and a relation id never collides with a component id. A
+ * relation write implies a read, exactly as for components.
  *
  * Outside-of-system calls (e.g. `ecs.addComponent(...)` from setup
  * code, or accesses inside `onAdded` callbacks before `enter()` is called
@@ -29,7 +28,6 @@
  ***/
 
 import type { ComponentDef, ComponentHandle } from "./component";
-import type { SparseComponentDef } from "./sparse_store";
 import { ANY_RELATION, type RelationDef } from "./relation";
 import type { ResourceKey } from "./resource";
 import type { AccessDomain } from "./access_domain_types";
@@ -46,8 +44,6 @@ interface AccessSets {
 	resourceReads: Set<symbol>;
 	resourceWrites: Set<symbol>;
 	// Separate id spaces from the dense sets above, see file header.
-	sparseReads: Set<number>;
-	sparseWrites: Set<number>;
 	relationReads: Set<number>;
 	relationWrites: Set<number>;
 	// Keyed by identity.
@@ -69,8 +65,6 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 	const removeAllowed = new Set<number>();
 	const resourceReads = new Set<symbol>();
 	const resourceWrites = new Set<symbol>();
-	const sparseReads = new Set<number>();
-	const sparseWrites = new Set<number>();
 	const relationReads = new Set<number>();
 	const relationWrites = new Set<number>();
 	const domainReads = new Set<AccessDomain>();
@@ -121,24 +115,9 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 		// A write implies a read, same as for components.
 		resourceReads.add(key);
 	}
-	// Sparse and relation terms are optional, a dense-only system omits
-	// them entirely, so coalesce undefined to a no-op. Write implies read, same
-	// as dense. Add, remove and set-field all consult `sparseWrites` or
-	// `relationWrites` (sparse and
-	// relation mutations are not split into add, remove and write like the dense
-	// archetype path, because they trigger no archetype transition).
-	const sparseW = desc.sparseWrites;
-	if (sparseW !== undefined) {
-		for (let i = 0; i < sparseW.length; i++) {
-			const sid = sparseW[i] as unknown as number;
-			sparseWrites.add(sid);
-			sparseReads.add(sid);
-		}
-	}
-	const sparseR = desc.sparseReads;
-	if (sparseR !== undefined) {
-		for (let i = 0; i < sparseR.length; i++) sparseReads.add(sparseR[i] as unknown as number);
-	}
+	// Relation terms are optional, so coalesce undefined to a no-op. Write implies
+	// read, same as for a component. Add and remove both consult
+	// `relationWrites`, because they trigger no archetype transition.
 	const relationW = desc.relationWrites;
 	if (relationW !== undefined) {
 		for (let i = 0; i < relationW.length; i++) {
@@ -172,8 +151,6 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 		canDespawn: desc.despawns,
 		resourceReads,
 		resourceWrites,
-		sparseReads,
-		sparseWrites,
 		relationReads,
 		relationWrites,
 		domainReads,
@@ -231,8 +208,6 @@ function computeConditionSets(cond: ConditionAccess): AccessSets {
 		canDespawn: false,
 		resourceReads,
 		resourceWrites: new Set<symbol>(),
-		sparseReads: new Set<number>(),
-		sparseWrites: new Set<number>(),
 		relationReads: new Set<number>(),
 		relationWrites: new Set<number>(),
 		domainReads,
@@ -346,25 +321,10 @@ class AccessCheck {
 		this._failResource("write", key, "resourceWrites");
 	}
 
-	// --- Sparse component and relation checks ---
-	// Keyed against the dedicated sparse and relation sets, not the dense
-	// `reads` and `writes` sets, the id spaces are disjoint by construction (see
-	// file header). `def as unknown as number` recovers the SparseComponentID or
-	// the RelationID the branded handle erases to at runtime.
-
-	assertSparseRead(def: SparseComponentDef): void {
-		if (this._activeSets === null) return;
-		const sid = def as unknown as number;
-		if (this._activeSets.sparseReads.has(sid)) return;
-		this._failSparse("read", sid, "sparseReads");
-	}
-
-	assertSparseWrite(def: SparseComponentDef): void {
-		if (this._activeSets === null) return;
-		const sid = def as unknown as number;
-		if (this._activeSets.sparseWrites.has(sid)) return;
-		this._failSparse("write", sid, "sparseWrites");
-	}
+	// --- Relation checks ---
+	// Keyed against the dedicated relation sets, see file header.
+	// `def as unknown as number` recovers the RelationID the branded handle
+	// erases to at runtime.
 
 	assertRelationRead(def: RelationDef): void {
 		if (this._activeSets === null) return;
@@ -463,16 +423,6 @@ class AccessCheck {
 			ECS_ERROR.ACCESS_UNDECLARED,
 			`system '${name}' performed ${op} on ${label} but did not declare it. Add it to '${missingField}'`,
 			{ system: name, op, component: def.id }
-		);
-	}
-
-	private _failSparse(op: string, sid: number, missingField: string): never {
-		// ! safe: same as failComponent.
-		const name = this._activeName!;
-		throw new ECSError(
-			ECS_ERROR.ACCESS_UNDECLARED,
-			`system '${name}' performed ${op} on sparse component ${sid} but did not declare it. Add it to '${missingField}'`,
-			{ system: name, op, sparse: sid }
 		);
 	}
 

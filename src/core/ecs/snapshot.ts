@@ -10,6 +10,7 @@
  * Cold path. Every member here belongs to a capture or a mount.
  ***/
 
+import type { EntityID } from "./entity";
 import type { Archetype } from "./archetype";
 import type { RelationStoreView } from "./relation";
 import type { SparseComponentStore } from "./sparse_store";
@@ -65,6 +66,7 @@ export interface SnapshotHost {
 	/** The relation stores, narrowed to what the codec folds and rebuilds. A
 	 * world without the relations plugin answers with an empty list. */
 	readonly relationStores: () => readonly RelationStoreView[];
+	readonly isAlive: (id: EntityID) => boolean;
 	/** The plugin stores, in registration order. */
 	readonly storages: () => readonly StorageProvider[];
 	/** Live SAB generations view (replanted on restore), for rebuilding

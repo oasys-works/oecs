@@ -123,12 +123,12 @@ async function run(name) {
 		// The library's own sparse storage, the feature the README lists for
 		// exactly this access shape. Registered on a second world so the dense
 		// columns above do not sit in cache beside it.
-		const Sparse = ecs.registerSparseComponent({ sx: "f64" });
-		for (let i = 0; i < N; i++) ecs.setSparseField(ids[i], Sparse, "sx", i * 0.5);
+		const Sparse = ecs.registerComponent({ sx: "f64" }, { storage: "sparse" });
+		for (let i = 0; i < N; i++) ecs.setField(ids[i], Sparse, "sx", i * 0.5);
 		times = timeIt(() => {
 			let s = 0;
-			if (order) for (let i = 0; i < N; i++) s += ecs.getSparseField(ids[order[i]], Sparse, "sx");
-			else for (let i = 0; i < N; i++) s += ecs.getSparseField(ids[i], Sparse, "sx");
+			if (order) for (let i = 0; i < N; i++) s += ecs.getField(ids[order[i]], Sparse, "sx");
+			else for (let i = 0; i < N; i++) s += ecs.getField(ids[i], Sparse, "sx");
 			return s;
 		});
 	} else if (impl === "cursor") {

@@ -152,6 +152,14 @@ export type ColumnFactory = (
  */
 export type ArchetypeGrowHandler = (arch: Archetype, additional: number) => void;
 
+function missingColumnError(component: number, field: string): ECSError {
+	return new ECSError(
+		ECS_ERROR.COMPONENT_NOT_REGISTERED,
+		`readField: component ${component} has no column in this archetype, the entity doesn't hold it`,
+		{ component, field }
+	);
+}
+
 /** What `Archetype.saveRows` copies: the live rows of every column. */
 export interface SavedRows {
 	length: number;
@@ -1409,15 +1417,7 @@ export class Archetype implements ArchetypeView {
 	public readField(row: number, componentId: ComponentID, field: string): number {
 		const cid = componentId as number;
 		const offset = this.colOffset[cid];
-		if (offset === undefined) {
-			if (DEV)
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`readField: component ${cid} has no column in this archetype, the entity doesn't hold it`,
-					{ component: cid, field }
-				);
-			return NaN;
-		}
+		if (offset === undefined) throw missingColumnError(cid, field);
 		const fi = this._fieldIndex[cid][field];
 		if (fi === undefined) {
 			if (DEV)

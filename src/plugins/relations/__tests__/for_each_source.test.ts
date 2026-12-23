@@ -123,7 +123,7 @@ describe("ctx.forEachSource", () => {
 		};
 		world.addSystems(
 			SCHEDULE.UPDATE,
-			world.registerSystem({ ...openAccess([], [], [], [R]), fn: fn as never })
+			world.registerSystem({ ...openAccess([], [], [R]), fn: fn as never })
 		);
 		world.startup();
 		world.update(0);

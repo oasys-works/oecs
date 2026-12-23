@@ -23,7 +23,7 @@
 
 import { Brand, unsafeCast } from "../../type_primitives";
 import type { BitSet, TypedArrayTag } from "../../type_primitives";
-import type { EntityID } from "./entity";
+import type { EntityID, StoredEntity } from "./entity";
 import type { Archetype } from "./archetype";
 import type { QueryTerms } from "./query_terms";
 import type { SparseComponentDef, SparseComponentID, SparseComponentStore } from "./sparse_store";
@@ -50,10 +50,23 @@ export type RelationCardinality = "exclusive" | "multi";
 // check instead.
 declare const __relationCardinality: unique symbol;
 
-export type RelationDef<C extends RelationCardinality = RelationCardinality> = RelationID & {
+declare const __relationTarget: unique symbol;
+
+/** `T` is what a target read gives. It is `EntityID` when the policy keeps no
+ * dead target, and `StoredEntity` for `keep` or for a handle that lost its
+ * policy. */
+export type RelationDef<
+	C extends RelationCardinality = RelationCardinality,
+	T extends StoredEntity = StoredEntity
+> = RelationID & {
 	readonly [__relationBrand]: "relation";
 	readonly [__relationCardinality]?: [C];
+	readonly [__relationTarget]?: [T];
 };
+
+/** The target type of a relation handle. */
+export type TargetOf<D extends RelationDef> =
+	D extends RelationDef<RelationCardinality, infer T> ? T : StoredEntity;
 
 /** Access sentinel for the `(*, T)` wildcard query iteration
  * (`Query.forEachRelatedTo`). A `(*, T)` term reads **every** registered
@@ -75,20 +88,27 @@ export const ANY_RELATION: RelationDef = unsafeCast<RelationDef>(0x7fff_ffff);
  *   - **`keep`**, leave the link intact but dangling. Reads stay safe (the
  *     reverse index is `EntityID`-keyed, so the dead handle never aliases a
  *     recycled slot). `targetOf` returns a dead handle until the source
- *     re-targets or is removed. This is the original behaviour and the default.
+ *     re-targets or is removed.
+ *
+ * The default is `clear`.
  */
 export type OnDeleteTarget = "delete" | "clear" | "keep";
 
-/** Default on-target-delete policy: leave the link dangling (the original
- * behaviour, zero change for callers that don't opt in). */
-export const DEFAULT_ON_DELETE_TARGET: OnDeleteTarget = "keep";
+/** The target type that a policy gives, see `RelationDef`. */
+export type TargetUnder<P extends OnDeleteTarget> = [P] extends ["clear" | "delete"]
+	? EntityID
+	: StoredEntity;
+
+/** Default on-target-delete policy: drop the link, so a read never gives a
+ * dead target. */
+export const DEFAULT_ON_DELETE_TARGET = "clear" satisfies OnDeleteTarget;
 
 /** Registration options. `exclusive` (one target per source) is the default.
  * Pass `{ multi: true }` for a multi-target relation. The two are mutually
  * exclusive, the union makes `{ exclusive: true, multi: true }` a compile
  * error (it also throws at runtime, for JS callers). `onDeleteTarget` selects
  * the cleanup policy applied to sources when a target is destroyed (default
- * `keep`). */
+ * `clear`). */
 export type RelationOptions =
 	| {
 			readonly exclusive?: true;
@@ -144,6 +164,10 @@ export interface RelationStoreView {
 	restoreAddTarget(index: number, tgt: EntityID, src: EntityID): void;
 	/** Rebuild the reverse index from the forward links after a restore. */
 	rebuildReverse(createId: MakeSourceID): void;
+	/** Drop the links to dead targets, and do nothing for a `keep` relation. A
+	 * save can hold them when it was made under `keep`. Runs after
+	 * `rebuildReverse`. */
+	dropDeadTargets(isAlive: (id: EntityID) => boolean): void;
 }
 
 /** What the relation service needs from `Store`, nothing more. The accessor
@@ -189,9 +213,11 @@ export interface RelationHooks {
 	readonly stores: readonly RelationStoreView[];
 	/** Registered relation kinds. The destroy paths gate on this. */
 	readonly count: number;
-	/** Whether any relation registered a non-`keep` `onDeleteTarget`. The
-	 * destroy paths gate the reverse-index walk on it. */
+	/** Whether any relation registered a non-`keep` `onDeleteTarget`. */
 	readonly hasTargetCleanup: boolean;
+	/** Whether `id` may have a source under a non-`keep` relation, the destroy
+	 * paths' gate for `cleanupTarget`. */
+	isTarget(id: EntityID): boolean;
 	/** Drop a destroyed entity's forward links and its reverse edges, and leave
 	 * the sparse membership row to `Store`. Runs before the sparse purge. */
 	purgeSource(entityId: EntityID): void;
@@ -201,16 +227,16 @@ export interface RelationHooks {
 	/** Register a relation kind. The facade's typed overloads sit on top. */
 	registerRelation(opts?: RelationOptions): RelationDef;
 	addRelation(src: EntityID, def: RelationDef, tgt: EntityID): void;
-	removeRelation(src: EntityID, def: RelationDef, tgt?: EntityID): void;
+	removeRelation(src: EntityID, def: RelationDef, tgt?: StoredEntity): void;
 	targetOf(src: EntityID, def: RelationDef): EntityID | undefined;
 	targetsOf(src: EntityID, def: RelationDef): EntityID[];
-	sourcesOf(tgt: EntityID, def: RelationDef): EntityID[];
-	forEachSource(tgt: EntityID, def: RelationDef, cb: (src: EntityID) => void): void;
+	sourcesOf(tgt: StoredEntity, def: RelationDef): EntityID[];
+	forEachSource(tgt: StoredEntity, def: RelationDef, cb: (src: EntityID) => void): void;
 	hasRelation(src: EntityID, def: RelationDef): boolean;
 	/** Every `(source, target)` pair of one relation, the `(R, *)` wildcard. */
 	pairsOf(def: RelationDef): readonly (readonly [EntityID, EntityID])[];
 	/** Every `(relation, source)` pointing at `tgt`, the `(*, T)` wildcard. */
-	sourcesOfAny(tgt: EntityID): readonly (readonly [RelationDef, EntityID])[];
+	sourcesOfAny(tgt: StoredEntity): readonly (readonly [RelationDef, EntityID])[];
 	/** The chain from `src` up to its root, nearest ancestor first. */
 	ancestorsOf(src: EntityID, def: RelationDef): EntityID[];
 	/** The root of the chain `src` sits on. */

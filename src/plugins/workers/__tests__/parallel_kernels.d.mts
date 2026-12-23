@@ -1,12 +1,14 @@
 /** Declarations for the kernel bodies the parallel tests run. The bodies live
  * in a plain module, because a worker imports them by URL. */
+import type { ReadonlyColumn } from "../../../core/ecs/component";
+
 export declare const KERNEL_MARK: number;
 export declare const SEQUENTIAL_MARK: number;
 export declare function integrateI32(
 	px: Int32Array,
 	py: Int32Array,
-	vx: Int32Array,
-	vy: Int32Array,
+	vx: ReadonlyColumn,
+	vy: ReadonlyColumn,
 	begin: number,
 	end: number,
 	dt: number
@@ -14,8 +16,8 @@ export declare function integrateI32(
 export declare function integrateF32(
 	px: Float32Array,
 	py: Float32Array,
-	vx: Float32Array,
-	vy: Float32Array,
+	vx: ReadonlyColumn,
+	vy: ReadonlyColumn,
 	begin: number,
 	end: number,
 	dt: number
@@ -23,8 +25,8 @@ export declare function integrateF32(
 export declare function markKernel(
 	px: Int32Array,
 	py: Int32Array,
-	vx: Int32Array,
-	vy: Int32Array,
+	vx: ReadonlyColumn,
+	vy: ReadonlyColumn,
 	begin: number,
 	end: number
 ): void;
@@ -37,8 +39,8 @@ export declare const TABLE: Int32Array;
 export type KernelBody = (
 	px: Int32Array,
 	py: Int32Array,
-	vx: Int32Array,
-	vy: Int32Array,
+	vx: ReadonlyColumn,
+	vy: ReadonlyColumn,
 	begin: number,
 	end: number,
 	dt: number

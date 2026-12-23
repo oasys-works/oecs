@@ -55,7 +55,7 @@ function simulate(seed: number, observed: boolean) {
 	const A = world.registerComponent({ x: "i32", y: "i32" });
 	const B = world.registerComponent({ z: "i32" });
 	const T = world.registerTag();
-	const S = world.registerSparseComponent({ s: "i32" });
+	const S = world.registerComponent({ s: "i32" }, { storage: "sparse" });
 	const Parent = world.relations.register({ onDeleteTarget: "clear" });
 	const qA = world.query(A);
 	const qAB = world.query(A, B);
@@ -95,7 +95,7 @@ function simulate(seed: number, observed: boolean) {
 				b ? { z: world.getField(e, B, "z") } : null,
 				alive && world.hasComponent(e, T),
 				alive && world.isDisabled(e),
-				alive && world.hasSparse(e, S) ? world.getSparseField(e, S, "s") : null,
+				alive && world.hasSparse(e, S) ? world.getField(e, S, "s") : null,
 				alive ? (world.relations.targetOf(e, Parent) ?? null) : null
 			]);
 		}

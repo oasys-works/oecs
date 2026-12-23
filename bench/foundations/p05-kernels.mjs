@@ -114,7 +114,7 @@ async function run(name) {
 	const Vel = ecs.registerComponent({ vx: "f32", vy: "f32", vz: "f32" });
 	const Mass = ecs.registerComponent({ m: "f32" });
 	const Tag = ecs.registerTag();
-	const Cool = ecs.registerSparseComponent({ ready: "u32" });
+	const Cool = ecs.registerComponent({ ready: "u32" }, { storage: "sparse" });
 
 	const T = ecs.template(Pos({ x: 0, y: 0, z: 0 }), Vel({ vx: 1, vy: 0, vz: -1 }), Mass({ m: 1 }));
 
@@ -200,18 +200,18 @@ async function run(name) {
 		const ids = new Uint32Array(N);
 		for (let i = 0; i < N; i++) {
 			ids[i] = ecs.spawn(T);
-			ecs.addSparse(ids[i], Cool, { ready: i & 0xff });
+			ecs.addComponent(ids[i], Cool, { ready: i & 0xff });
 		}
 		times = timeIt(() => {
 			let s = 0;
 			for (let i = 0; i < N; i++) {
-				const v = ecs.getSparseField(ids[i], Cool, "ready");
-				ecs.setSparseField(ids[i], Cool, "ready", v + 1);
+				const v = ecs.getField(ids[i], Cool, "ready");
+				ecs.setField(ids[i], Cool, "ready", v + 1);
 				s += v;
 			}
 			return s;
 		});
-		checksum = ecs.getSparseField(ids[0], Cool, "ready");
+		checksum = ecs.getField(ids[0], Cool, "ready");
 	} else {
 		throw new Error(`unknown kernel ${kernel}`);
 	}

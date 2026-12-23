@@ -23,7 +23,6 @@
  */
 
 import type { ComponentDef } from "../component";
-import type { SparseComponentDef } from "../sparse_store";
 import type { RelationDef } from "../relation";
 import type { ResourceKey } from "../resource";
 import type { SystemAccessDeclaration } from "../system";
@@ -31,15 +30,12 @@ import type { SystemAccessDeclaration } from "../system";
 /** A permissive access declaration over the supplied components and
  * resources. See the file header for why `spawns` and `transitions` are empty.
  *
- * `sparseDefs` and `relationDefs` are placed in both the read and
- * write terms of their respective (separate) id spaces, so the returned
- * declaration also authorises every sparse and relation op on the supplied
- * handles. Omit them for a dense-only system (the optional terms stay absent,
- * matching the production default). */
+ * `relationDefs` are placed in both the read and write terms of their separate
+ * id space, so the returned declaration also authorises every relation op on
+ * the supplied handles. */
 export function openAccess(
 	defs: readonly ComponentDef[],
 	resourceKeys: readonly ResourceKey<any>[] = [],
-	sparseDefs: readonly SparseComponentDef[] = [],
 	relationDefs: readonly RelationDef[] = []
 ): SystemAccessDeclaration {
 	return {
@@ -51,8 +47,6 @@ export function openAccess(
 		transitions: [],
 		resourceReads: resourceKeys,
 		resourceWrites: resourceKeys,
-		sparseReads: sparseDefs,
-		sparseWrites: sparseDefs,
 		relationReads: relationDefs,
 		relationWrites: relationDefs
 	};

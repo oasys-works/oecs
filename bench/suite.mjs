@@ -674,9 +674,11 @@ export function makeSuite(lib, filter = "") {
 	{
 		const ecs = new ECS();
 		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
-		const Spark = ecs.registerSparseComponent({ v: "f64" });
+		// 0.7 merged the sparse methods into the component ones. Each case picks its
+		// body before it runs, so both builds keep a direct call in the timed loop.
+		const Spark = sparseComponent(ecs, { v: "f64" });
 		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
-		for (let i = 0; i < N; i += 2) ecs.addSparse(ids[i], Spark, { v: 1 });
+		for (let i = 0; i < N; i += 2) addSparse(ecs, ids[i], Spark, { v: 1 });
 		add(
 			"sparse/hasSparse",
 			() => {
@@ -689,12 +691,19 @@ export function makeSuite(lib, filter = "") {
 		);
 		add(
 			"sparse/getSparseField",
-			() => {
-				let s = 0;
-				for (let r = 0; r < 20; r++)
-					for (let i = 0; i < N; i += 2) s += ecs.getSparseField(ids[i], Spark, "v");
-				sink = s;
-			},
+			MERGED(ecs)
+				? () => {
+						let s = 0;
+						for (let r = 0; r < 20; r++)
+							for (let i = 0; i < N; i += 2) s += ecs.getField(ids[i], Spark, "v");
+						sink = s;
+					}
+				: () => {
+						let s = 0;
+						for (let r = 0; r < 20; r++)
+							for (let i = 0; i < N; i += 2) s += ecs.getSparseField(ids[i], Spark, "v");
+						sink = s;
+					},
 			{ iters: 20 * (N / 2) }
 		);
 		// The sparse cursor is the read by id that the docs recommend: the columns
@@ -702,8 +711,8 @@ export function makeSuite(lib, filter = "") {
 		// It sits beside `getSparseField` so the two paths are visible as a pair.
 		// A build from before sparse cursors has no `sparseCursorRead`, so a
 		// comparison with such a ref runs without this row.
-		if (typeof ecs.sparseCursorRead === "function") {
-			const spark = ecs.sparseCursorRead(Spark);
+		if (MERGED(ecs) || typeof ecs.sparseCursorRead === "function") {
+			const spark = sparseCursorRead(ecs, Spark);
 			add(
 				"sparse/cursor_read",
 				() => {
@@ -720,8 +729,8 @@ export function makeSuite(lib, filter = "") {
 		}
 		// The sparse query driver. `_2` is the `oecs-sparse` shape of `vs/`.
 		{
-			const q = ecs.query(Pos).andSparse(Spark);
-			const spark = ecs.sparseCursorRead(Spark);
+			const q = andSparse(ecs, ecs.query(Pos), Spark);
+			const spark = sparseCursorRead(ecs, Spark);
 			add(
 				"iter/sparse_forEachEntity_1",
 				() => {
@@ -756,11 +765,11 @@ export function makeSuite(lib, filter = "") {
 				);
 		}
 		{
-			const Vel = ecs.registerSparseComponent({ vx: "f64", vy: "f64" });
-			for (let i = 0; i < N; i += 2) ecs.addSparse(ids[i], Vel, { vx: 1, vy: 1 });
-			const q = ecs.query(Pos).andSparse(Spark, Vel);
-			const spark = ecs.sparseCursor(Spark);
-			const vel = ecs.sparseCursorRead(Vel);
+			const Vel = sparseComponent(ecs, { vx: "f64", vy: "f64" });
+			for (let i = 0; i < N; i += 2) addSparse(ecs, ids[i], Vel, { vx: 1, vy: 1 });
+			const q = andSparse(ecs, ecs.query(Pos), Spark, Vel);
+			const spark = MERGED(ecs) ? ecs.cursor(Spark) : ecs.sparseCursor(Spark);
+			const vel = sparseCursorRead(ecs, Vel);
 			add(
 				"iter/sparse_forEachEntity_2",
 				() => {
@@ -791,16 +800,58 @@ export function makeSuite(lib, filter = "") {
 				);
 		}
 		// Membership churn on a sparse tag: a bit flip and no archetype move.
-		const SparkTag = ecs.registerSparseTag();
+		const SparkTag = sparseComponent(ecs, {});
 		add(
 			"sparse/add_remove_tag",
-			() => {
-				for (let r = 0; r < 5; r++) {
-					for (let i = 0; i < N; i++) ecs.addSparse(ids[i], SparkTag);
-					for (let i = 0; i < N; i++) ecs.removeSparse(ids[i], SparkTag);
-				}
-			},
+			MERGED(ecs)
+				? () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) ecs.addComponent(ids[i], SparkTag);
+							for (let i = 0; i < N; i++) ecs.removeComponent(ids[i], SparkTag);
+						}
+					}
+				: () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) ecs.addSparse(ids[i], SparkTag);
+							for (let i = 0; i < N; i++) ecs.removeSparse(ids[i], SparkTag);
+						}
+					},
 			{ iters: 10 * N }
+		);
+	}
+	// A spawn with two sparse components. A build from before the merge has no
+	// sparse template, so it spawns and then adds each one.
+	{
+		const ecs = new ECS(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const A = sparseComponent(ecs, { x: "f64", y: "f64" });
+		const B = sparseComponent(ecs, { x: "f64", y: "f64" });
+		const a = { x: 1, y: 2 };
+		const b = { x: 3, y: 4 };
+		const made = new Array(N).fill(0);
+		const body = MERGED(ecs)
+			? ecs.template(Pos({ x: 1, y: 1 }), A(a), B(b))
+			: ecs.template(Pos({ x: 1, y: 1 }));
+		add(
+			"sparse/spawn_2_despawn",
+			MERGED(ecs)
+				? () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) made[i] = ecs.spawn(body);
+							for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+						}
+					}
+				: () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) {
+								const e = (made[i] = ecs.spawn(body));
+								ecs.addSparse(e, A, a);
+								ecs.addSparse(e, B, b);
+							}
+							for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+						}
+					},
+			{ iters: 5 * N }
 		);
 	}
 
@@ -846,9 +897,9 @@ export function makeSuite(lib, filter = "") {
 	if ("digest/".includes(filter) || filter.startsWith("digest/")) {
 		const ecs = makeWorld({ ...PRESIZED, deterministic: true });
 		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
-		const Mark = ecs.registerSparseComponent({ v: "i32" });
+		const Mark = sparseComponent(ecs, { v: "i32" });
 		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 2 })), N);
-		for (let i = 0; i < N; i += 4) ecs.addSparse(ids[i], Mark, { v: i });
+		for (let i = 0; i < N; i += 4) addSparse(ecs, ids[i], Mark, { v: i });
 		add(
 			"digest/stateHash",
 			() => {
@@ -857,12 +908,12 @@ export function makeSuite(lib, filter = "") {
 			{ iters: 10 * N }
 		);
 		const mixed = makeWorld({ ...PRESIZED, deterministic: true });
-		const Late = mixed.registerSparseComponent({ v: "i32" });
+		const Late = sparseComponent(mixed, { v: "i32" });
 		const members = mixed.spawnMany(
 			mixed.template(mixed.registerComponent({ x: "i32" })({ x: 1 })),
 			N
 		);
-		for (let i = 0; i < N; i++) mixed.addSparse(members[(i * 7919) % N], Late, { v: i });
+		for (let i = 0; i < N; i++) addSparse(mixed, members[(i * 7919) % N], Late, { v: i });
 		add(
 			"digest/stateHash_mixedOrder",
 			() => {
@@ -874,6 +925,17 @@ export function makeSuite(lib, filter = "") {
 
 	return cases;
 }
+
+const MERGED = (ecs) => typeof ecs.registerSparseComponent !== "function";
+const sparseComponent = (ecs, schema) =>
+	MERGED(ecs)
+		? ecs.registerComponent(schema, { storage: "sparse" })
+		: ecs.registerSparseComponent(schema);
+const addSparse = (ecs, e, def, values) =>
+	MERGED(ecs) ? ecs.addComponent(e, def, values) : ecs.addSparse(e, def, values);
+const sparseCursorRead = (ecs, def) =>
+	MERGED(ecs) ? ecs.cursorRead(def) : ecs.sparseCursorRead(def);
+const andSparse = (ecs, q, ...defs) => (MERGED(ecs) ? q.and(...defs) : q.andSparse(...defs));
 
 export let sink;
 

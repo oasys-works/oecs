@@ -58,7 +58,7 @@ describe("a parallel registration", () => {
 		});
 		const Pos = ecs.registerComponent({ x: "i32" }, { name: "Pos" });
 		const Vel = ecs.registerComponent({ vx: "i32" }, { name: "Vel" });
-		const Sparse = ecs.registerSparseComponent({ s: "i32" });
+		const Sparse = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });
 		const parallel = {
 			kernel: { js: KERNELS_URL, export: "integrateI32" },
 			columns: [
@@ -79,9 +79,10 @@ describe("a parallel registration", () => {
 
 	it("refuses a sparse term", () => {
 		const { ecs, Sparse, base } = fixture();
-		expect(category(() => ecs.registerSystem({ ...base, sparseReads: [Sparse] } as never))).toBe(
-			ECS_ERROR.PARALLEL_ACCESS
-		);
+		const reads = { ...base, reads: [...base.reads, Sparse] };
+		const writes = { ...base, writes: [...base.writes, Sparse] };
+		for (const config of [reads, writes])
+			expect(() => ecs.registerSystem(config as never)).toThrow(/sparse component 0.*main-thread/);
 	});
 
 	it("refuses a resource", () => {
@@ -137,7 +138,7 @@ describe("a parallel registration", () => {
 
 	it("refuses a query that carries a sparse term", () => {
 		const { ecs, Pos, Vel, Sparse, base } = fixture();
-		const query = ecs.query(Pos, Vel).andSparse(Sparse);
+		const query = ecs.query(Pos, Vel).and(Sparse);
 		expect(
 			category(() =>
 				ecs.registerSystem({ ...base, parallel: { ...base.parallel, query } } as never)

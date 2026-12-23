@@ -37,8 +37,8 @@
  *   q.and(Energy)             require Energy
  *   q.not(Frozen)             exclude archetypes with Frozen
  *   q.or(Sprite, Mesh)        require one of these, or both
- *   q.andSparse(Selected)     require sparse membership
- *   q.notSparse(Selected)     exclude sparse membership
+ *   q.and(Selected)           require sparse membership
+ *   q.not(Selected)           exclude sparse membership
  *   q.andRelation(ChildOf)    require any (R, *) pair
  *   q.notRelation(ChildOf)    exclude a source of any (R, *) pair
  *   q.optional(Vel)           fetch Vel if present. Match either way
@@ -51,7 +51,7 @@
  * the same three words: `q.where(or(and(Pos, Vel), Frozen))`. An expression
  * judges the dense component mask alone. Sparse membership and relation
  * membership are per entity, outside the archetype, so they stay on
- * `andSparse`, `notSparse`, `andRelation` and `notRelation`.
+ * `and`, `not`, `andRelation` and `notRelation`.
  *
  * An optional term (Bevy `Option<&T>`, flecs `?`) does not narrow the
  * matched set. It stays at the required terms, spanning archetypes that hold
@@ -65,8 +65,16 @@
 import type { Archetype, ArchetypeView } from "./archetype";
 import { _setIterAllRows } from "./archetype";
 import type { EntityID, ReadonlyEntityIDArray } from "./entity";
-import type { ComponentDef, ComponentID } from "./component";
-import type { SparseComponentDef, SparseComponentID } from "./sparse_store";
+import {
+	isSparseDef,
+	sparseIdOf,
+	type ComponentDef,
+	type ComponentHandle,
+	type ComponentID,
+	type DenseOnly
+} from "./component";
+import { componentLabel } from "./debug_names";
+import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import { BitSet } from "../../type_primitives";
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -161,7 +169,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		) {
 			throw new ECSError(
 				ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
-				`Query.${method} walks the dense archetype list alone, and this query carries a term it cannot see: andSparse, notSparse, andRelation, notRelation or hierarchy. Iterate it with forEachEntity instead.`
+				`Query.${method} walks the dense archetype list alone, and this query carries a term it cannot see: a sparse component, andRelation, notRelation or hierarchy. Iterate it with forEachEntity instead.`
 			);
 		}
 	}
@@ -214,31 +222,29 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return found;
 	}
 
-	/** The query's one matching entity. Dev-throws `QUERY_NOT_SINGLETON` when
-	 * the match count is 0 or >1, the singleton assertion for entities that
-	 * must be unique (player, camera). Prod skips the count and returns the
-	 * first match (`undefined` if none). */
+	/** The query's one matching entity. Throws `QUERY_NOT_SINGLETON` when the
+	 * match count is 0 or >1, in production too, the singleton assertion for
+	 * entities that must be unique (player, camera). Use `firstEntity` when the
+	 * query can match none. */
 	public singleEntity(): EntityID {
-		if (DEV) {
-			const n = this._isDenseOnly() ? this.entityCount : this._countViaWalk();
-			if (n !== 1) {
-				throw new ECSError(
-					ECS_ERROR.QUERY_NOT_SINGLETON,
-					`Query.singleEntity requires exactly 1 matching entity, found ${n}`,
-					{ count: n }
-				);
-			}
-		}
-		return this.firstEntity() as EntityID;
-	}
-
-	/** Count for non-dense queries, full `forEachEntity` walk. */
-	private _countViaWalk(): number {
+		let found: EntityID | undefined;
 		let n = 0;
-		this.forEachEntity(() => {
-			n++;
-		});
-		return n;
+		if (this._isDenseOnly()) {
+			n = this.entityCount;
+			found = this.firstEntity();
+		} else {
+			this.forEachEntity((e) => {
+				if (n++ === 0) found = e;
+			});
+		}
+		if (n !== 1) {
+			throw new ECSError(
+				ECS_ERROR.QUERY_NOT_SINGLETON,
+				`Query.singleEntity requires exactly 1 matching entity, found ${n}`,
+				{ count: n }
+			);
+		}
+		return found as EntityID;
 	}
 
 	/** Number of matching archetypes (including empty ones). */
@@ -318,7 +324,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		// `and(A).and(B)`. Without the fold a receiver carrying non-dense terms
 		// (optional and sparse) mints a fresh Query + query-id on every call via
 		// `_carryNondense`, the GC churn and query-id climb toward
-		// `CACHE_KEY_HALF_LIMIT` already fixed for `andSparse`.
+		// `CACHE_KEY_HALF_LIMIT` already fixed for a sparse term.
 		let q: Query<any> = this;
 		for (let i = 0; i < comps.length; i++) q = q.and(comps[i]);
 		return q as Query<[...Defs, ...D]>;
@@ -331,6 +337,11 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * function (the `query_compose` shape). Same rationale for `_notMiss`,
 	 * `_orMiss` and `_changedMiss`. */
 	private _andMiss(def: ComponentDef, cid: number, key: number): Query<any> {
+		if (isSparseDef(def)) {
+			const sparse = this._andSparseOne(sparseIdOf(def));
+			this._resolver.caches.andSingle.set(key, sparse);
+			return sparse;
+		}
 		const newInclude = this.include.copy();
 		const newDefs = this.defs.slice() as ComponentDef[];
 		if (!newInclude.has(cid)) {
@@ -351,7 +362,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			const key = ((this.id << 16) | cid) >>> 0;
 			const cached = this._resolver.caches.notSingle.get(key);
 			if (cached !== undefined) return cached as Query<Defs>;
-			return this._notMiss(cid, key);
+			return this._notMiss(comps[0], cid, key);
 		}
 		// Fold through the single-arg cached path, mirroring `and`, keeps the
 		// result stable and avoids minting query-ids on a non-dense receiver.
@@ -361,7 +372,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	}
 
 	/** @internal, cold cache-miss path for single-arg `not`. See `_andMiss`. */
-	private _notMiss(cid: number, key: number): Query<Defs> {
+	private _notMiss(def: ComponentDef, cid: number, key: number): Query<Defs> {
+		if (isSparseDef(def)) {
+			const sparse = this._notSparseOne(sparseIdOf(def));
+			this._resolver.caches.notSingle.set(key, sparse);
+			return sparse;
+		}
 		const newExclude = this._exclude ? this._exclude.copy() : new BitSet();
 		newExclude.set(cid);
 		const result = this._carryNondense(
@@ -371,28 +387,11 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return result;
 	}
 
-	/** Require a sparse component: match only entities that hold it,
-	 * across every archetype. A sparse term doesn't touch the dense mask, so
-	 * the returned (cached) query reuses this one's live archetype list. It is
-	 * iterated via `forEachEntity`, never `forEachArchetype` (sparse members are
-	 * scattered within archetypes, so there is no SoA column span to yield). */
-	public andSparse(...defs: SparseComponentDef[]): Query<Defs> {
-		if (defs.length === 1) return this._andSparseOne(defs[0] as unknown as number);
-		// Multi-arg: fold through the single-term cache one id at a time, so every
-		// prefix is cached. A repeated `andSparse(A, B)` then returns the
-		// identical Query, the multi-arg form used to bypass the cache and
-		// mint a fresh Query + id + term arrays on every call (GC churn on the hot
-		// path, and an unbounded climb toward the SPARSE_CACHE_KEY_OVERFLOW bound).
-		// The fold also makes `andSparse(A, B)` the same instance as the chained
-		// `andSparse(A).andSparse(B)`.
-		let q: Query<Defs> = this;
-		for (let i = 0; i < defs.length; i++) q = q._andSparseOne(defs[i] as unknown as number);
-		return q;
-	}
-
-	/** One-id `andSparse` composition, cached on `(parent_id, sparseId)` in
-	 * the resolver's shared single-term map. Both the single- and multi-arg public
-	 * forms fold over this, so all sparse-require composition is deduplicated. */
+	/** The sparse half of `and`, cached on `(parent_id, sparseId)`. A sparse term
+	 * doesn't touch the dense mask, so the derived query reuses this one's live
+	 * archetype list. It is iterated via `forEachEntity`, never
+	 * `forEachArchetype` (sparse members are scattered within archetypes, so
+	 * there is no SoA column span to yield). */
 	private _andSparseOne(sid: number): Query<Defs> {
 		const key = termCacheKey(this.id, sid);
 		const cache = this._resolver.caches.andSparseSingle;
@@ -406,20 +405,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return result;
 	}
 
-	/** Exclude a sparse component: drop entities that hold it. Same
-	 * dense-list reuse and `forEachEntity` iteration as `andSparse`. */
-	public notSparse(...defs: SparseComponentDef[]): Query<Defs> {
-		if (defs.length === 1) return this._notSparseOne(defs[0] as unknown as number);
-		// Multi-arg: fold through the single-term cache, same as `andSparse`.
-		// Each prefix is cached, so a repeated `notSparse(A, B)`
-		// returns the identical Query instead of allocating one per call.
-		let q: Query<Defs> = this;
-		for (let i = 0; i < defs.length; i++) q = q._notSparseOne(defs[i] as unknown as number);
-		return q;
-	}
-
-	/** One-id `notSparse` composition, cached on `(parent_id, sparseId)`. The
-	 * multi-arg form folds over this, mirrors `_andSparseOne`. */
+	/** The sparse half of `not`, mirrors `_andSparseOne`. */
 	private _notSparseOne(sid: number): Query<Defs> {
 		const key = termCacheKey(this.id, sid);
 		const cache = this._resolver.caches.notSparseSingle;
@@ -505,7 +491,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** Require the `(R, *)` wildcard: match only sources that hold **any**
 	 * target under relation `R`. "Has any `(R, *)` pair" is exactly membership in
 	 * R's backing sparse store (exclusive `{target}` row and multi tag), so this is a
-	 * relation-typed front door over `andSparse`. It pushes R's backing sparse
+	 * relation-typed front door over a sparse `and`. It pushes R's backing sparse
 	 * id onto `sparseIncludes` and reuses the `forEachEntity` sparse-match path
 	 * (insertion order, canonical sorting is reserved for `stateHash` and the
 	 * snapshot, and costs much more here for no determinism benefit).
@@ -683,7 +669,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * here rather than as a chained term because it is a runtime `EntityID`: baking
 	 * it into a cached `Query` would key the cache on a recycled value and churn
 	 * query-ids, and `(*, T)` is the rare or cold shape. Composes with
-	 * `andRelation`, `andSparse` and dense terms on the receiver. Reads
+	 * `andRelation`, sparse and dense terms on the receiver. Reads
 	 * every relation's reverse index, so the system must declare
 	 * `relationReads: [ANY_RELATION]` (plus `[R]` for any composed `andRelation`).
 	 * Cold and structural, not a per-tick hot loop over many targets. */
@@ -717,10 +703,11 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * `Defs` is unchanged (the optional `T` is not a required component, like
 	 * `not` and `or`). Column types come from the accessor's own generics. */
 	public optional(...defs: ComponentDef[]): Query<Defs> {
+		if (DEV) assertDenseDefs(defs, "optional");
 		if (defs.length === 1) return this._optionalOne(defs[0].id);
 		// Multi-arg folds through the single-term cache one id at a time, so every
 		// prefix is cached and `optional(A, B)` is the same instance as the chained
-		// `optional(A).optional(B)` (mirrors `and` and `andSparse`).
+		// `optional(A).optional(B)` (mirrors `and`).
 		let q: Query<Defs> = this;
 		for (let i = 0; i < defs.length; i++) q = q._optionalOne(defs[i].id);
 		return q;
@@ -781,6 +768,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return result;
 	}
 
+	public forEachArchetype(
+		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
+	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
 		// Include-disabled iteration: publish the all-rows flag so the SoA
 		// loop's `arch.entityCount` spans disabled rows, restoring the previous
@@ -862,6 +852,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * disabled tail). Dense-only like `forEachArchetype`, so a sparse, relation or
 	 * hierarchy term throws in `DEV`. Iterate those with `forEachEntity`.
 	 */
+	public forEachColumns(
+		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
+	): void;
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
 		// Include-disabled iteration: publish the all-rows flag so each
 		// archetype's `entityCount` spans its disabled tail, then restore it
@@ -928,6 +921,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * would silently change behaviour for arrow-expression bodies that happen
 	 * to return a truthy value.
 	 */
+	public some(cb: ((arch: ArchetypeView<Defs>) => boolean) & DenseOnly<Defs[number]>): boolean;
 	public some(cb: (arch: ArchetypeView<Defs>) => boolean): boolean {
 		if (this.includesDisabled) {
 			const prev = _setIterAllRows(true);
@@ -1006,9 +1000,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** Iterate the entities this query matches, yielding each `EntityID`
 	 * (the sparse-membership match path). Use this whenever the query
-	 * carries a `andSparse` or a `notSparse` term. Members are scattered
+	 * carries a sparse term. Members are scattered
 	 * across archetypes, so there is no SoA column span to hand back, read
-	 * fields via `ctx.getField` (dense) or `ctx.getSparseField` (sparse) on
+	 * fields via `ctx.getField` or a cursor on
 	 * the yielded entity. A dense-only query also works here (it walks its
 	 * archetypes' entity ids), but prefer `forEachArchetype` for the SoA hot loop.
 	 *
@@ -1165,6 +1159,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** Require at least one of these components. */
 	public or(...comps: ComponentDef[]): Query<Defs> {
+		if (DEV) assertDenseDefs(comps, "or");
 		if (comps.length === 1) {
 			const cid = comps[0].id;
 			const key = ((this.id << 16) | cid) >>> 0;
@@ -1209,6 +1204,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 *  `optional` refine it further, so `q.changed(Pos).not(Dead)` works, and
 	 *  is the same set as `q.not(Dead).changed(Pos)`. */
 	public changed(...defs: ComponentDef[]): ChangedQuery<Defs> {
+		if (DEV) assertDenseDefs(defs, "changed");
 		if (defs.length === 1) {
 			const cid = defs[0].id;
 			const key = ((this.id << 16) | cid) >>> 0;
@@ -1249,6 +1245,36 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	}
 }
 
+export function assertDenseDef(def: ComponentHandle, api: string): void {
+	if (isSparseDef(def)) {
+		throw new ECSError(
+			ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+			`${api}: ${componentLabel(def)} has no archetype columns. Pass a component registered without { storage: "sparse" }`,
+			{ component: def.id }
+		);
+	}
+}
+
+function assertDenseDefs(defs: readonly ComponentDef[], api: string): void {
+	for (let i = 0; i < defs.length; i++) assertDenseDef(defs[i], api);
+}
+
+export function composeQuery<T extends ComponentDef[]>(
+	resolver: QueryResolver,
+	mask: BitSet,
+	defs: T
+): Query<T> {
+	let sparse = 0;
+	for (let i = 0; i < defs.length; i++) {
+		if (isSparseDef(defs[i])) sparse++;
+		else mask.set(defs[i].id);
+	}
+	if (sparse === 0) return resolver.resolveQuery(mask, null, null, defs);
+	const dense = defs.filter((def) => !isSparseDef(def));
+	const query: Query<any> = resolver.resolveQuery(mask, null, null, dense);
+	return query.and(...defs.filter(isSparseDef)) as Query<any>;
+}
+
 export class QueryBuilder {
 	constructor(private readonly _resolver: QueryResolver) {}
 
@@ -1256,8 +1282,6 @@ export class QueryBuilder {
 	 * word as every later link, so `qb.and(Pos).and(Vel)` and `qb.and(Pos, Vel)`
 	 * read alike and mean one thing. */
 	public and<T extends ComponentDef[]>(...defs: T): Query<T> {
-		const mask = new BitSet();
-		for (let i = 0; i < defs.length; i++) mask.set(defs[i].id);
-		return this._resolver.resolveQuery(mask, null, null, defs);
+		return composeQuery(this._resolver, new BitSet(), defs);
 	}
 }

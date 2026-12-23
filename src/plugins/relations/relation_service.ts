@@ -20,6 +20,7 @@ import type { Archetype } from "../../core/ecs/archetype";
 import type { QueryTerms } from "../../core/ecs/query_terms";
 import {
 	type EntityID,
+	type StoredEntity,
 	createEntityId,
 	entityNotAliveError,
 	getEntityIndex
@@ -36,12 +37,13 @@ import {
 	type RelationOptions,
 	type RelationServiceHost
 } from "../../core/ecs/relation";
-import { createRelationStore, type RelationStore } from "./relation_store";
+import { createRelationStore, TargetMarks, type RelationStore } from "./relation_store";
 import {
 	type SparseComponentDef,
 	type SparseComponentID,
 	type SparseComponentStore
 } from "../../core/ecs/sparse_store";
+import { sparseIdOf } from "../../core/ecs/component";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
 import { DEV } from "../../dev_flag";
@@ -57,6 +59,7 @@ export class RelationService implements RelationHooks {
 	// destroy paths so the common case (no cleanup policies) leaves the destroy
 	// hot path untouched, mirrors the Store's `count > 0` and sparse-store gates.
 	private _hasTargetCleanup = false;
+	private readonly _targetMarks = new TargetMarks();
 
 	// Reused radix scratch for the hierarchy depth-ordering driver.
 	// The motivating use case, transform propagation, is a per-tick depth-ordered
@@ -93,6 +96,11 @@ export class RelationService implements RelationHooks {
 		return this._hasTargetCleanup;
 	}
 
+	/** Whether `id` may have a source under a non-`keep` relation. */
+	public isTarget(id: EntityID): boolean {
+		return this._targetMarks.has(getEntityIndex(id));
+	}
+
 	/** Register a relation kind. `exclusive` (the default) → one target per
 	 * source, stored in a backing `{ target: f64 }` sparse component, so the
 	 * forward index rides the sparse store and inherits query membership,
@@ -100,8 +108,8 @@ export class RelationService implements RelationHooks {
 	 * targets per source, backed by a sparse tag for membership plus a side
 	 * forward index the relation owns. The two cardinalities are mutually
 	 * exclusive. `onDeleteTarget` selects the cleanup policy run when a target
-	 * is destroyed, `delete` (cascade-destroy sources), `clear` (drop the link,
-	 * sources survive), or `keep` (default: leave it dangling). See
+	 * is destroyed, `delete` (cascade-destroy sources), `clear` (default: drop the
+	 * link, sources survive), or `keep` (leave it dangling). See
 	 * `relation_store.ts`.
 	 *
 	 * The backing sparse store is resolved and handed to the relation so it can
@@ -128,7 +136,13 @@ export class RelationService implements RelationHooks {
 			: this._host.pushSparseStore([], []);
 		const id = this._relations.length as RelationID;
 		this._relations.push(
-			createRelationStore(exclusive, sparse, this._host.sparseStoreOf(sparse), onDeleteTarget)
+			createRelationStore(
+				exclusive,
+				sparse,
+				this._host.sparseStoreOf(sparse),
+				onDeleteTarget,
+				this._targetMarks
+			)
 		);
 		if (onDeleteTarget !== "keep") this._hasTargetCleanup = true;
 		return unsafeCast<RelationDef>(id);
@@ -173,7 +187,7 @@ export class RelationService implements RelationHooks {
 	 * than the current one. Multi: omitting `tgt` removes *all* of `src`'s
 	 * targets. Passing one removes only that pair (dropping membership when the
 	 * set empties). */
-	public removeRelation(src: EntityID, def: RelationDef, tgt?: EntityID): void {
+	public removeRelation(src: EntityID, def: RelationDef, tgt?: StoredEntity): void {
 		const rs = this._relationOf(def);
 		if (!this._host.isAlive(src)) {
 			if (DEV) {
@@ -212,11 +226,11 @@ export class RelationService implements RelationHooks {
 
 	/** Sources that point at `tgt` under `R` (the reverse index), ascending by
 	 * id. Empty when none. */
-	public sourcesOf(tgt: EntityID, def: RelationDef): EntityID[] {
+	public sourcesOf(tgt: StoredEntity, def: RelationDef): EntityID[] {
 		return this._relationOf(def).sourcesOf(tgt);
 	}
 
-	public forEachSource(tgt: EntityID, def: RelationDef, cb: (src: EntityID) => void): void {
+	public forEachSource(tgt: StoredEntity, def: RelationDef, cb: (src: EntityID) => void): void {
 		this._relationOf(def).forEachSource(tgt, cb);
 	}
 
@@ -251,7 +265,7 @@ export class RelationService implements RelationHooks {
 	 * ascending by id), so the result is ordered by relation id then source id.
 	 * Empty when nothing targets `tgt`. The single-relation form is
 	 * `sourcesOf(tgt, def)`. */
-	public sourcesOfAny(tgt: EntityID): readonly (readonly [RelationDef, EntityID])[] {
+	public sourcesOfAny(tgt: StoredEntity): readonly (readonly [RelationDef, EntityID])[] {
 		const out: [RelationDef, EntityID][] = [];
 		const rels = this._relations;
 		for (let id = 0; id < rels.length; id++) {
@@ -266,7 +280,7 @@ export class RelationService implements RelationHooks {
 	// `(R, *)` and `(*, T)` as composable query terms (vs the cold materializing
 	// helpers `pairsOf` and `sourcesOfAny` above). Membership semantics: each
 	// matching source is yielded once. Fetch its targets on demand with
-	// `targetsOf`. Insertion order, consistent with the `andSparse` path
+	// `targetsOf`. Insertion order, consistent with the sparse-term path
 	// (deterministic by construction across lockstep peers, canonical sorting is
 	// reserved for `stateHash` and for snapshot). Canonical ordering costs far
 	// more for each iteration and buys no determinism here.
@@ -280,7 +294,7 @@ export class RelationService implements RelationHooks {
 	 * `pairsOf`). The def is engine-owned and never handed to callers. This hands
 	 * the query builder only its erased id for the `sparseIncludes` list. */
 	public relationBackingSparseId(def: RelationDef): SparseComponentID {
-		return this._relationOf(def).sparse;
+		return sparseIdOf(this._relationOf(def).sparse) as SparseComponentID;
 	}
 
 	/** Drive a `(*, T)` wildcard query (`Query.forEachRelatedTo`): every source
@@ -353,7 +367,7 @@ export class RelationService implements RelationHooks {
 
 	/** Reclaim reverse-index memory: drop every relation's reverse entries whose
 	 * **target** has been destroyed, returning the total dropped across all
-	 * relations. Under the default `keep` policy a destroyed target
+	 * relations. Under the `keep` policy a destroyed target
 	 * leaves its reverse entry intact until each source re-targets or dies, so a
 	 * long-lived source that points at a churn of short-lived targets and
 	 * never re-targets accumulates dead-target keys without bound. This cold-path
@@ -523,29 +537,28 @@ export class RelationService implements RelationHooks {
 	 *    own source-role purge (`purgeSource`) drops their forward link and
 	 *    unlinks them from `targetId`'s reverse set, so no reverse entry leaks.
 	 *  - **`clear`**, drop each source's link to the dead target in place via
-	 *    `rs.unlink(src, targetId)` (exclusive drops the row, multi removes the
+	 *    `rs.clearTarget(targetId)` (exclusive drops the row, multi removes the
 	 *    target from the set, dropping membership when it empties). Sources
 	 *    survive, the cardinality bookkeeping is the relation's, not branched here.
 	 *  - **`keep`**, skipped (the link is left dangling, safe because the
 	 *    reverse key carries the generation).
 	 *
 	 * `sourcesOf` returns a fresh snapshot, so mutating the reverse index while
-	 * iterating is safe. Gated by the caller on `hasTargetCleanup`, so the
-	 * whole walk is skipped when no relation opts into a non-`keep` policy. */
+	 * iterating is safe. Gated by the caller on `isTarget`, so the
+	 * whole walk is skipped for an entity that nothing links to. */
 	public cleanupTarget(targetId: EntityID, cascade: EntityID[]): void {
 		const rels = this._relations;
 		for (let r = 0; r < rels.length; r++) {
 			const rs = rels[r];
 			if (rs.onDeleteTarget === "keep") continue;
-			const sources = rs.sourcesOf(targetId);
-			if (sources.length === 0) continue;
-			if (rs.onDeleteTarget === "delete") {
-				for (let i = 0; i < sources.length; i++) cascade.push(sources[i]);
+			if (rs.onDeleteTarget === "clear") {
+				rs.clearTarget(targetId);
 				continue;
 			}
-			// clear: sources survive, but their link to the dead target is removed.
-			for (let i = 0; i < sources.length; i++) rs.unlink(sources[i], targetId);
+			const sources = rs.sourcesOf(targetId);
+			for (let i = 0; i < sources.length; i++) cascade.push(sources[i]);
 		}
+		this._targetMarks.clear(getEntityIndex(targetId));
 	}
 
 	/** A query-match path: yield the matched entities, the exact

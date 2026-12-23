@@ -454,7 +454,7 @@ describe("the singleton view", () => {
 describe("a sparse definition", () => {
 	it("is refused by name, because a cursor and the dense feed need a dense shape", () => {
 		const { world } = makeWorld();
-		const Cool = world.registerSparseComponent({ v: "f64" });
+		const Cool = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		expect(() =>
 			(world.solid as unknown as { component(def: unknown, p: unknown): void }).component(
 				Cool,

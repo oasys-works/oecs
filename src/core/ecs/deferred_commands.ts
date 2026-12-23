@@ -114,6 +114,13 @@ export class DeferredCommandBuffer {
 		this.addValues[i] = values;
 	}
 
+	public hasAdd(id: EntityID, def: ComponentDef): boolean {
+		for (let i = 0; i < this.addLen; i++) {
+			if (this.addIds[i] === id && this.addDefs[i].id === def.id) return true;
+		}
+		return false;
+	}
+
 	public queueRemove(id: EntityID, def: ComponentDef): void {
 		const i = this.removeLen++;
 		this.removeIds[i] = id;

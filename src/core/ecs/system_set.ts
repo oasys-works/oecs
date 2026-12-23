@@ -68,7 +68,7 @@ export interface SystemEntry {
 }
 
 /** A `SystemOrderingTarget` is a set iff it is not a system descriptor. A
- * descriptor always carries `fn` (its update function), a set never does. */
+ * descriptor always carries `id`, a set never does. A backend system has no `fn`. */
 export function isSystemSet(target: SystemOrderingTarget): target is SystemSet {
-	return !("fn" in target);
+	return !("id" in target);
 }

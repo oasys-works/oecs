@@ -510,7 +510,7 @@ describe("the row grain as a pull: trackRows, ticksRead and changed().forEachCol
 			deterministic: true,
 			plugins: [snapshots(), observers()]
 		});
-		const S = ecs.registerSparseComponent({ v: "i32" });
+		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		expect(() => ecs.trackRows(S)).not.toThrow();
 		expect(() => ecs.trackRows({} as never)).toThrow(
 			expect.objectContaining({ category: ECS_ERROR.COMPONENT_NOT_REGISTERED })

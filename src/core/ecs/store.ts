@@ -44,10 +44,16 @@ import {
 	MAX_ENTITY_ID as MAX_ENTITY_ID_IMPORT,
 	RETIRED_GENERATION as RETIRED_GENERATION_IMPORT,
 	type EntityID,
+	StoredEntity,
 	type ReadonlyEntityIDArray,
 	entityNotAliveError
 } from "./entity";
-import { type AccessorColumns, type CursorBinder, type SparseCursorCheck } from "./ref";
+import {
+	type AccessorColumns,
+	type CursorBinder,
+	type SparseCursorCheck,
+	rememberRow
+} from "./ref";
 import type { FrameTraceSink } from "./frame_trace";
 import {
 	appendComponentMeta,
@@ -57,6 +63,11 @@ import {
 	fieldIdOfMeta
 } from "./component_registry";
 import {
+	asComponentId,
+	createComponentDef,
+	isSparseDef,
+	SPARSE_ID_BASE,
+	sparseIdOf,
 	type ComponentDef,
 	type ComponentHandle,
 	type ComponentID,
@@ -91,7 +102,8 @@ import type {
 	DrainResult,
 	ObservationFlags,
 	StructuralObserverEvents,
-	Template
+	Template,
+	TemplateSparseRow
 } from "./store_types";
 export type {
 	ComponentMeta,
@@ -282,6 +294,13 @@ export interface StoreOptions {
 }
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+function missingSparseError(): ECSError {
+	return new ECSError(
+		ECS_ERROR.COMPONENT_NOT_REGISTERED,
+		`entity does not hold this sparse component`
+	);
+}
 
 function foldWords(digest: number, words: Uint32Array): number {
 	let h = digest | 0;
@@ -518,6 +537,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// an empty section is what the snapshot format already writes for a
 			// world that registered no relation.
 			relationStores: () => (this._relations === null ? [] : this._relations.stores),
+			isAlive: (id) => this.isAlive(id),
 			storages: () => this._storages,
 			generations: () => this._entityAllocator.generations,
 			archetypes: () => this._archGraph.archetypes,
@@ -1675,17 +1695,34 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * one component, which a flat override cannot target). */
 	public createTemplate(entries: readonly TemplateEntryData[]): Template {
 		const mask = new BitSet();
-		for (let i = 0; i < entries.length; i++) mask.set(entries[i].def.id);
+		for (const { def } of entries) if (!isSparseDef(def)) mask.set(def.id);
 		const archetypeId = this._archGetOrCreateFromMask(mask);
 		const arch = this._archGet(archetypeId);
 
-		const flatValues = new Array<number>(arch.flatColumns.length).fill(0);
+		const flatCount = arch.flatColumns.length;
+		const flatValues = new Array<number>(flatCount).fill(0);
+		const sparse: TemplateSparseRow[] = [];
+		let sparseBase = flatCount;
 		const overrideIndex = new Map<string, number>();
 		const defs: ComponentDef[] = new Array(entries.length);
 
 		for (let i = 0; i < entries.length; i++) {
-			defs[i] = entries[i].def;
-			const cid = entries[i].def.id;
+			const def = entries[i].def;
+			defs[i] = def;
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				const given: Record<string, number | undefined> = entries[i].values ?? EMPTY_VALUES;
+				const names = store.fieldNames;
+				for (let j = 0; j < names.length; j++)
+					overrideIndex.set(
+						names[j],
+						overrideIndex.has(names[j]) ? TEMPLATE_OVERRIDE_AMBIGUOUS : sparseBase + j
+					);
+				sparse.push({ store, base: sparseBase, row: names.map((name) => given[name] ?? 0) });
+				sparseBase += names.length;
+				continue;
+			}
+			const cid = def.id;
 			const meta = this._componentMetas[cid as number];
 			if (meta === undefined) {
 				throw new ECSError(
@@ -1705,7 +1742,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		return { archetypeId, flatValues, flatBits: arch.widthBits(flatValues), overrideIndex, defs };
+		return {
+			archetypeId,
+			flatValues,
+			flatBits: arch.widthBits(flatValues),
+			overrideIndex,
+			defs,
+			sparse: sparse.length > 0 ? sparse : null
+		};
 	}
 
 	/** Resolve an override key to its flat column index, with the DEV guards
@@ -1748,7 +1792,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const v = overrides[key];
 			if (v === undefined) continue;
 			const idx = this._resolveOverrideColumn(p, key);
-			if (idx >= 0) arch.writeFlatElem(idx, row, v);
+			if (idx >= 0 && idx < p.flatValues.length) arch.writeFlatElem(idx, row, v);
 		}
 	}
 
@@ -1765,8 +1809,35 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		for (const key in overrides) {
 			if (overrides[key] === undefined) continue;
 			const idx = this._resolveOverrideColumn(p, key);
-			if (idx >= 0) cols[idx].buf.fill(overrides[key], start, start + count);
+			if (idx >= 0 && idx < cols.length) cols[idx].buf.fill(overrides[key], start, start + count);
 		}
+	}
+
+	private _sparseRow(
+		p: Template,
+		part: TemplateSparseRow,
+		overrides: Record<string, number | undefined> | undefined
+	): readonly number[] {
+		if (overrides === undefined) return part.row;
+		let row = part.row;
+		for (const key in overrides) {
+			const v = overrides[key];
+			if (v === undefined) continue;
+			const f = this._resolveOverrideColumn(p, key) - part.base;
+			if (f < 0 || f >= part.row.length) continue;
+			if (row === part.row) row = part.row.slice();
+			(row as number[])[f] = v;
+		}
+		return row;
+	}
+
+	public spawnSparse(p: Template, overrides?: Record<string, number | undefined>): EntityID {
+		const sparse = p.sparse!;
+		const id = this.spawn(p, overrides);
+		const index = getEntityIndex(id);
+		for (let s = 0; s < sparse.length; s++)
+			sparse[s].store.setRawRow(index, this._sparseRow(p, sparse[s], overrides));
+		return id;
 	}
 
 	/** Spawn one entity directly into the template's archetype (zero archetype
@@ -1826,6 +1897,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		for (let i = 0; i < count; i++) {
 			out[i] = this._allocEntity();
 		}
+		if (p.sparse !== null) {
+			for (let s = 0; s < p.sparse.length; s++) {
+				const store = p.sparse[s].store;
+				const row = this._sparseRow(p, p.sparse[s], overrides);
+				for (let i = 0; i < count; i++) store.setRawRow(getEntityIndex(out[i]), row);
+			}
+		}
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
 		// Empty template: all spawned entities are component-less and stay unplaced
@@ -1868,9 +1946,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	/** Immediately destroy an entity, removing it from its archetype.
 	 *
-	 * With no `delete` or `clear` target-cleanup policy registered (the common
-	 * case) this tears the one entity down and returns, no allocation. When a
-	 * policy is in play, a `delete`-target's sources are appended to a local
+	 * When no `delete` or `clear` relation links to the entity (the common
+	 * case) this tears the one entity down and returns, no allocation.
+	 * Otherwise a `delete`-target's sources are appended to a local
 	 * work-list this method then drains in the same iterative pass:
 	 * the `work.length` re-read drives chains and trees out without recursion, so
 	 * depth is bounded by entity count, not tree depth. This mirrors the deferred
@@ -1885,9 +1963,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			return;
 		}
 
-		// No target-cleanup policy → no cascade can ever form, so skip the
+		// Nothing links to the entity → no cascade can form, so skip the
 		// work-list allocation and tear the single entity down directly.
-		if (this._relations === null || !this._relations.hasTargetCleanup) {
+		if (this._relations === null || !this._relations.isTarget(id)) {
 			this._destroyOne(id, null);
 			return;
 		}
@@ -1937,7 +2015,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const rel = this._relations;
 		if (rel !== null && rel.count > 0) {
 			rel.purgeSource(id);
-			if (cascade !== null) rel.cleanupTarget(id, cascade);
+			if (cascade !== null && rel.isTarget(id)) rel.cleanupTarget(id, cascade);
 		}
 		// Out-of-identity sparse data is keyed by entity index, so it's untouched
 		// by the archetype swap-remove above, purge it explicitly so a recycled
@@ -1967,7 +2045,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * Both guards are comparisons predicted not-taken on the live path, so a
 	 * well-formed handle pays two branches and nothing else.
 	 */
-	public isAlive(id: EntityID): boolean {
+	public isAlive(id: StoredEntity): boolean {
 		return this._liveIndex(id) >= 0;
 	}
 
@@ -1997,7 +2075,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * not an argument about performance for a jit compiler. This note stops the
 	 * next reader from making the same estimate again.
 	 */
-	private _liveIndex(id: EntityID): number {
+	private _liveIndex(id: StoredEntity): number {
 		const raw = id as number;
 		if (raw < 0 || raw > MAX_ENTITY_ID) return -1;
 		const generation = raw >> INDEX_BITS;
@@ -2381,7 +2459,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 
 			if (hasRelations) relations!.purgeSource(eid);
-			if (cascade !== null) {
+			if (cascade !== null && relations!.isTarget(eid)) {
 				relations!.cleanupTarget(eid, cascade);
 				for (let c = 0; c < cascade.length; c++) deferred.queueDestroy(cascade[c]);
 				cascade.length = 0;
@@ -2419,6 +2497,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 	// Deferred structural changes
 	// =======================================================
+
+	public hasPendingAdd(entityId: EntityID, def: ComponentDef): boolean {
+		return this._deferred.hasAdd(entityId, def);
+	}
 
 	public addComponentDeferred(entityId: EntityID, def: ComponentDef<Record<string, never>>): void;
 	public addComponentDeferred<S extends ComponentSchema>(
@@ -2461,7 +2543,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const addLen = this._deferred.addLen;
 		const removeLen = this._deferred.removeLen;
 		const metas = this._componentMetas;
-		const compCount = metas.length;
+		const compCount = SPARSE_ID_BASE + this._sparseStores.length;
 		if (this._settleRemoved.length < compCount) this._settleRemoved = new Uint8Array(compCount);
 		const removed = this._settleRemoved.fill(0);
 		for (let i = 0; i < removeLen; i++) removed[removeDefs[i].id as number] = 1;
@@ -2511,7 +2593,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				}
 				if (wins[slot] === 0) {
 					wins[slot] = add - 1 >= removeAt[i] ? 1 : 2;
-					if (wins[slot] === 1 && collecting && this.isAlive(id) && this.hasComponent(id, def)) {
+					if (
+						wins[slot] === 1 &&
+						collecting &&
+						!isSparseDef(def) &&
+						this.isAlive(id) &&
+						this.hasComponent(id, def)
+					) {
 						if (metas[cid].obsRem) {
 							ev.remComp[ev.remLen] = cid;
 							ev.remEid[ev.remLen] = id as number;
@@ -2593,8 +2681,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const gen = (eid as number) >> INDEX_BITS;
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				this._sparseStoreOf(def).setRow(idx, vals[i]);
+				continue;
+			}
 			const srcArchId = entArch[idx] as ArchetypeID;
-			const compId = defs[i].id;
+			const compId = def.id;
 			const src = archs[srcArchId];
 			const meta = metas[compId as number];
 
@@ -2689,8 +2782,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const gen = (eid as number) >> INDEX_BITS;
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				this._sparseStoreOf(def).remove(idx);
+				continue;
+			}
 			const srcArchId = entArch[idx] as ArchetypeID;
-			const compId = defs[i].id;
+			const compId = def.id;
 			const src = archs[srcArchId];
 
 			if (!src.mask.has(compId as number)) continue;
@@ -2848,11 +2946,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * archetype that holds it, stamped by every write path. The row grain of
 	 * change detection. An entity-level onSet observer calls this. Idempotent,
 	 * and never undone. Cold. */
-	public trackRows(def: ComponentHandle | SparseComponentDef): void {
-		// A sparse component is a number at runtime: its store keeps one tick for
-		// each entity index. A relation is a number in its own id space, which the
-		// types keep apart and the runtime cannot, so no check names one here.
-		if (typeof def === "number") {
+	public trackRows(def: ComponentHandle): void {
+		if (isSparseDef(def)) {
 			this._sparseStoreOf(def).trackTicks();
 			return;
 		}
@@ -2937,8 +3032,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (t === null) {
 			throw new ECSError(
 				ECS_ERROR.ROW_TICKS_NOT_TRACKED,
-				`sparseChanged: ${this.sparseLabel(def as unknown as number)} has no row ticks. Call ecs.trackRows(def), or register an onSet observer with granularity "entity", first`,
-				{ sparse: def as unknown as number }
+				`sparseChanged: ${this.sparseLabel(sparseIdOf(def))} has no row ticks. Call ecs.trackRows(def), or register an onSet observer with granularity "entity", first`,
+				{ sparse: sparseIdOf(def) }
 			);
 		}
 		const index = (entityId as number) & INDEX_MASK;
@@ -3155,6 +3250,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	/** `'Pos' (component 5)` when the component was registered with a debug
 	 * name, else `component 5`, the label diagnostics interpolate. */
 	public componentLabel(cid: number): string {
+		if (cid >= SPARSE_ID_BASE) return this.sparseLabel(cid - SPARSE_ID_BASE);
 		return componentMetaLabel(this._componentMetas, cid);
 	}
 
@@ -3170,7 +3266,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 
 	/** Register a sparse component or tag. Unlike `registerComponent`, this
-	 * allocates from a separate id space and never touches the archetype mask,
+	 * allocates ids past the mask width and never touches the archetype mask,
 	 * so it does **not** count against `STORE_DESCRIPTOR_COMPONENT_LIMIT`. See
 	 * `sparse_store.ts`. */
 	public registerSparseComponent<S extends Record<string, TypedArrayTag>>(
@@ -3204,14 +3300,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		fieldTypes: TypedArrayTag[],
 		name?: string
 	): SparseComponentDef<S> {
-		const id = this._sparseStores.length as SparseComponentID;
+		const id = asComponentId(SPARSE_ID_BASE + this._sparseStores.length);
 		this._sparseStores.push(new SparseComponentStore(fieldNames, fieldTypes));
 		this._sparseNames.push(name);
-		return unsafeCast<SparseComponentDef<S>>(id);
+		return createComponentDef<S, "sparse">(id);
 	}
 
 	private _sparseStoreOf(def: SparseComponentDef): SparseComponentStore {
-		const id = def as number;
+		const id = sparseIdOf(def);
 		const store = this._sparseStores[id];
 		if (store === undefined) {
 			throw new ECSError(
@@ -3229,46 +3325,41 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		def: SparseComponentDef,
 		values?: Record<string, number>
 	): void {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV)
-				throw entityNotAliveError(
-					"addSparse",
-					entityId,
-					this.sparseLabel(def as unknown as number)
-				);
+				throw entityNotAliveError("addComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).setRow(getEntityIndex(entityId), values ?? EMPTY_VALUES);
+		this._sparseStoreOf(def).setRow(entityIndex, values ?? EMPTY_VALUES);
 	}
 
 	/** Remove a sparse component from an entity. No-op if absent. */
 	public removeSparse(entityId: EntityID, def: SparseComponentDef): void {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV)
-				throw entityNotAliveError(
-					"removeSparse",
-					entityId,
-					this.sparseLabel(def as unknown as number)
-				);
+				throw entityNotAliveError("removeComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).remove(getEntityIndex(entityId));
+		this._sparseStoreOf(def).remove(entityIndex);
 	}
 
 	/** Total, like `hasComponent`, `false` for a dead entity, never a throw. */
 	public hasSparse(entityId: EntityID, def: SparseComponentDef): boolean {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			return false;
 		}
-		return this._sparseStoreOf(def).has(getEntityIndex(entityId));
+		return this._sparseStoreOf(def).has(entityIndex);
 	}
 
 	public getSparseField(entityId: EntityID, def: SparseComponentDef, field: string): number {
 		if (DEV && !this.isAlive(entityId))
 			throw entityNotAliveError(
-				"getSparseField",
+				"getField",
 				entityId,
-				`${this.sparseLabel(def as unknown as number)}.${field}`
+				`${this.sparseLabel(sparseIdOf(def))}.${field}`
 			);
 		const store = this._sparseStoreOf(def);
 		const fieldIdx = store.fieldIndex[field];
@@ -3282,15 +3373,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			return 0;
 		}
 		const value = store.getField(getEntityIndex(entityId), fieldIdx);
-		if (value === undefined) {
-			if (DEV) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`entity does not hold this sparse component`
-				);
-			}
-			return 0;
-		}
+		if (value === undefined) throw missingSparseError();
 		return value;
 	}
 
@@ -3302,9 +3385,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		if (DEV && !this.isAlive(entityId))
 			throw entityNotAliveError(
-				"setSparseField",
+				"setField",
 				entityId,
-				`${this.sparseLabel(def as unknown as number)}.${field}`
+				`${this.sparseLabel(sparseIdOf(def))}.${field}`
 			);
 		const store = this._sparseStoreOf(def);
 		const fieldIdx = store.fieldIndex[field];
@@ -3318,12 +3401,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			return;
 		}
 		const ok = store.setField(getEntityIndex(entityId), fieldIdx, value, this.changeTick);
-		if (DEV && !ok) {
-			throw new ECSError(
-				ECS_ERROR.COMPONENT_NOT_REGISTERED,
-				`entity does not hold this sparse component`
-			);
-		}
+		if (!ok) throw missingSparseError();
 	}
 
 	/** Drop all sparse data for a destroyed entity index so a recycled slot
@@ -3352,21 +3430,21 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * `cursorBinder` checks on `at()`), the liveness of the entity, and its
 	 * membership. Production code never calls it, so a read of a non-member
 	 * there gives whatever the column holds at that index, test with
-	 * `hasSparse` first when the component can be absent, as `getSparseField`
-	 * asks too.
+	 * `hasComponent` first when the component can be absent. `getField` throws
+	 * instead.
 	 */
 	public sparseCursorCheck(def: SparseComponentDef, write: boolean): SparseCursorCheck {
 		const store = this._sparseStoreOf(def);
-		const sid = def as unknown as number;
+		const sid = sparseIdOf(def);
 		return (entity) => {
-			if (write) accessCheck.assertSparseWrite(def);
-			else accessCheck.assertSparseRead(def);
+			if (write) accessCheck.assertWrite(def);
+			else accessCheck.assertRead(def);
 			if (!this.isAlive(entity as EntityID))
-				throw entityNotAliveError("sparseCursor.at", entity as EntityID, this.sparseLabel(sid));
+				throw entityNotAliveError("cursor.at", entity as EntityID, this.sparseLabel(sid));
 			if (!store.has((entity as number) & INDEX_MASK))
 				throw new ECSError(
 					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`sparseCursor.at: entity ${String(entity)} does not hold ${this.sparseLabel(sid)}`,
+					`cursor.at: entity ${String(entity)} does not hold ${this.sparseLabel(sid)}`,
 					{ sparse: sid, entity: entity as number }
 				);
 		};
@@ -4050,12 +4128,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		def: ComponentDef,
 		values?: Record<string, number>
 	): void {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV) throw entityNotAliveError("addComponent", entityId, this.componentLabel(def.id));
 			return;
 		}
 
-		const entityIndex = getEntityIndex(entityId);
+		const cid = def.id;
 		const currentArchetypeId = this._entityArchetypes[entityIndex] as ArchetypeID;
 		const currentArch = this._archGet(currentArchetypeId);
 
@@ -4073,7 +4152,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// that holds cid can never be the `from` of an add edge for cid. The
 		// cold path (first time this pair is seen, or the entity already holds
 		// the component) falls through to the original resolve below.
-		const edge = currentArch.getEdge(def.id);
+		const edge = currentArch.getEdge(cid);
 		if (edge === undefined || edge.add === null) {
 			this._addComponentCold(entityId, entityIndex, currentArch, currentArchetypeId, def, values);
 			return;
@@ -4114,7 +4193,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this._onArchGrow(targetArch, tgtPre, tgtPreE);
 		}
 
-		targetArch.writeFields(dstRow, def.id, values as Record<string, number>, this.changeTick);
+		targetArch.writeFields(dstRow, cid, values as Record<string, number>, this.changeTick);
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = dstRow;
@@ -4215,6 +4294,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				);
 				return;
 			}
+		}
+
+		if (key === COMPOSITE_ADD_UNKEYABLE && entries.some((entry) => isSparseDef(entry.def))) {
+			const dense = entries.filter((entry) => !isSparseDef(entry.def));
+			if (dense.length > 0) this.addComponents(entityId, dense);
+			for (const { def, values } of entries)
+				if (isSparseDef(def)) this.addSparse(entityId, def, values);
+			return;
 		}
 
 		// Cold path. Compute the final target mask = current ∪ {entries[*].def}.
@@ -4325,12 +4412,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	public removeComponent(entityId: EntityID, def: ComponentDef): void {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV) throw entityNotAliveError("removeComponent", entityId, this.componentLabel(def.id));
 			return;
 		}
 
-		const entityIndex = getEntityIndex(entityId);
 		const currentArchetypeId = this._entityArchetypes[entityIndex] as ArchetypeID;
 		const currentArch = this._archGet(currentArchetypeId);
 
@@ -4410,7 +4497,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// calls, see the matching comment in `addComponents`.
 		let targetMask: BitSet | null = null;
 		for (let i = 0; i < defs.length; i++) {
-			const cid = defs[i].id;
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				this.removeSparse(entityId, def);
+				continue;
+			}
+			const cid = def.id;
 			if (targetMask !== null) {
 				targetMask.clear(cid);
 			} else if (currentArch.mask.has(cid)) {
@@ -4449,6 +4541,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * than throwing, a "has" probe is exactly what callers reach for to avoid
 	 * touching dead entities, so it must be safe to ask. */
 	public hasComponent(entityId: EntityID, def: ComponentHandle): boolean {
+		if (DEV && isSparseDef(def))
+			throw new ECSError(
+				ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+				`hasComponent: ${this.componentLabel(def.id)} is not in an archetype. Use hasSparse`,
+				{ component: def.id }
+			);
 		const entityIndex = this._liveIndex(entityId);
 		if (entityIndex < 0) return false;
 		return this._archGet(this._entityArchetypes[entityIndex] as ArchetypeID).hasComponent(def.id);
@@ -4670,7 +4768,18 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// ! safe in prod (dev guard above): every column-bearing component of the archetype has an array
 			cursor.__cols = arch.accessorColumns[cid]!;
 			cursor.__row = this._entityRows[index];
+			if (DEV) rememberRow(cursor, this, entity as EntityID, arch.id);
 		};
+	}
+
+	/** DEV-only, see `RowHome`. */
+	public isAt(entity: EntityID, archetype: number, row: number): boolean {
+		const index = (entity as number) & INDEX_MASK;
+		return (
+			this.isAlive(entity) &&
+			this._entityRows[index] === row &&
+			this._entityArchetypes[index] === archetype
+		);
 	}
 
 	/** A component's field names in schema order, the cursor prototype key and

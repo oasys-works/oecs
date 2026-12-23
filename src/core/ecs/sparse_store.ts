@@ -48,7 +48,6 @@
 import { Brand, type AnyTypedArray, type TypedArrayTag } from "../../type_primitives";
 import { FNV1A_OFFSET_BASIS, fnv1aStep } from "../store/state_hash";
 import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
-import type { ComponentSchema } from "./component";
 import { MAX_INDEX } from "./entity";
 import { fieldGids, NO_COLUMN, type AccessorColumns } from "./ref";
 import { readElemOf, writeElem } from "./row_kinds";
@@ -60,26 +59,12 @@ import { INSERTION_SORT_LIMIT, sortPrefix, withCapacity } from "./utils/arrays";
 
 export { SparseRestoreError };
 
-/** Sparse-component handle id. A separate id space from `ComponentID`. It
- * indexes `Store`'s `sparseStores`, never the archetype mask, which is the
+/** Position of a store in `Store`'s `sparseStores`. The `id` of the handle is
+ * this plus `SPARSE_ID_BASE`, so it is past the archetype mask, which is the
  * mechanism by which sparse components escape the 128-bit identity cap. */
 export type SparseComponentID = Brand<number, "sparse_component_id">;
 
-// Phantom slot carrying the field schema S at compile time (erased at runtime,
-// where a SparseComponentDef is only its SparseComponentID number). Distinct
-// from ComponentDef's `__schema` so a sparse def cannot be passed to the dense
-// `addComponent` and `getField` surface (and the reverse), the two storage
-// classes are not interchangeable.
-declare const __sparseSchema: unique symbol;
-
-export type SparseComponentDef<S extends ComponentSchema = ComponentSchema> = SparseComponentID & {
-	readonly [__sparseSchema]: S;
-};
-
-/** Recover a sparse def's schema type, the sparse sibling of `SchemaOf`
- * (component.ts), used by the typed `SystemContext` sparse surface. */
-export type SparseSchemaOf<D> =
-	D extends SparseComponentDef<infer S extends ComponentSchema> ? S : never;
+export type { SparseComponentDef } from "./component";
 
 /** The typed-array class of each column type. */
 const COLUMN_CLASS: Record<TypedArrayTag, new (n: number) => AnyTypedArray> = {
@@ -541,67 +526,22 @@ export function snapshotSparseStores(stores: readonly SparseComponentStore[]): U
  * in the same order (the registration is code, not snapshot state). Each store
  * is cleared first, so restoring is idempotent and drops any pre-existing rows.
  *
- * Throws `SparseRestoreError` on any shape or identity mismatch (store count,
- * field count, schema-hash field identity, an entity index past `MAX_INDEX`,
- * or a truncated or over-long buffer) rather than silently corrupting state.
- * The index bound matters because the columns of a store grow to fit the
- * highest member index, an unvalidated crafted u32 (up to ~4.29e9) would ask
- * for a multi-GB column for each field. */
+ * Trusts `bytes`. Run `assertSparseStores` first on bytes from outside. */
 export function restoreSparseStores(
 	stores: readonly SparseComponentStore[],
 	bytes: Uint8Array
 ): void {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const end = bytes.byteLength;
-	let off = 0;
-
-	const need = (n: number): void => {
-		if (off + n > end) {
-			throw new SparseRestoreError(
-				`sparse snapshot truncated: need ${n} more bytes at offset ${off}, have ${end - off}`
-			);
-		}
-	};
-
-	need(4);
-	const storeCount = view.getUint32(off, true);
-	off += 4;
-	if (storeCount !== stores.length) {
-		throw new SparseRestoreError(
-			`sparse store count mismatch: snapshot=${storeCount}, registered=${stores.length}`
-		);
-	}
-
+	let off = 4;
 	for (let s = 0; s < stores.length; s++) {
 		const store = stores[s];
-		need(SPARSE_STORE_HEADER_BYTES);
-		const fieldCount = view.getUint32(off, true);
-		off += 4;
-		const schemaHash = view.getUint32(off, true);
-		off += 4;
-		const memberCount = view.getUint32(off, true);
-		off += 4;
-		if (fieldCount !== store.fieldNames.length) {
-			throw new SparseRestoreError(
-				`sparse store ${s} field-count mismatch: snapshot=${fieldCount}, registered=${store.fieldNames.length}`
-			);
-		}
-		const expectedHash = schemaFingerprint(store.fieldNames, store.fieldTypes);
-		if (schemaHash !== expectedHash) {
-			throw new SparseRestoreError(
-				`sparse store ${s} schema identity mismatch: snapshot hash=${schemaHash}, registered=${expectedHash} (same field count, different field names or types, likely a registration-order divergence between the snapshot and restore worlds)`
-			);
-		}
+		const fieldCount = store.fieldNames.length;
+		const memberCount = view.getUint32(off + SPARSE_STORE_HEADER_BYTES - 4, true);
+		off += SPARSE_STORE_HEADER_BYTES;
 		store.clear();
 		for (let m = 0; m < memberCount; m++) {
-			need(SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES);
 			const index = view.getUint32(off, true);
-			off += 4;
-			if (index > MAX_INDEX) {
-				throw new SparseRestoreError(
-					`sparse store ${s} member ${m} entity index ${index} exceeds MAX_INDEX (${MAX_INDEX})`
-				);
-			}
+			off += SPARSE_MEMBER_INDEX_BYTES;
 			const row = new Array<number>(fieldCount);
 			for (let f = 0; f < fieldCount; f++) {
 				row[f] = view.getFloat64(off, true);
@@ -610,19 +550,15 @@ export function restoreSparseStores(
 			store.setRawRow(index, row);
 		}
 	}
-
-	if (off !== end) {
-		throw new SparseRestoreError(
-			`sparse snapshot has ${end - off} trailing bytes after the last store (not a canonical encoding)`
-		);
-	}
 }
 
 /** Read-only validation of a `snapshotSparseStores` buffer against the live
- * registry, without mutating any store. Mirrors `restoreSparseStores`'s
- * shape, field-identity, index-bounds and frame checks so `Store.restore` can fail
- * closed on a sparse-registration mismatch before the dense mount overwrites live
- * column data. Throws `SparseRestoreError` on any mismatch or malformed buffer. */
+ * registry, without mutating any store. Throws `SparseRestoreError` on any
+ * shape or identity mismatch (store count, field count, schema-hash field
+ * identity, a member index past `MAX_INDEX`, or a truncated or
+ * over-long buffer). The index bound matters because the columns of a store grow
+ * to fit the highest member index, an unvalidated crafted u32 (up to ~4.29e9)
+ * would ask for a multi-GB column for each field. */
 export function assertSparseStores(
 	stores: readonly SparseComponentStore[],
 	bytes: Uint8Array
@@ -668,16 +604,16 @@ export function assertSparseStores(
 				`sparse store ${s} schema identity mismatch: snapshot hash=${schemaHash}, registered=${expectedHash} (same field count, different field names or types, likely a registration-order divergence between the snapshot and restore worlds)`
 			);
 		}
+		const rowBytes = SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES;
+		need(memberCount * rowBytes);
 		for (let m = 0; m < memberCount; m++) {
-			need(SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES);
 			const index = view.getUint32(off, true);
-			off += 4;
 			if (index > MAX_INDEX) {
 				throw new SparseRestoreError(
 					`sparse store ${s} member ${m} entity index ${index} exceeds MAX_INDEX (${MAX_INDEX})`
 				);
 			}
-			off += fieldCount * F64_BYTES;
+			off += rowBytes;
 		}
 	}
 

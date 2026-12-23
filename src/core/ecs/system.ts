@@ -18,9 +18,9 @@
  * `reads` and `writes` (mandatory, empty arrays are explicit "this system
  * touches nothing", the deliberate thinking prompt) plus the optional
  * `spawns`, `removes`, `despawns`, `transitions`, `resourceReads` and
- * `resourceWrites`, and the sparse and relation terms (a separate
+ * `resourceWrites`, and the relation terms (a separate
  * id space from the dense archetype mask). An absent optional field reads
- * as empty, the same precedent as the sparse terms, so the
+ * as empty, the same precedent as the relation terms, so the
  * majority of systems needn't spell out five empty arrays. Safety is
  * unchanged. The schedule wraps each `fn` call, and `ecs.startup()` wraps each
  * `onAdded` call, in `accessCheck.enter` and `accessCheck.leave`. SystemContext
@@ -45,9 +45,8 @@
 import { Brand, unsafeCast } from "../../type_primitives";
 import { DEV } from "../../dev_flag";
 import { ECSError, ECS_ERROR } from "./utils/error";
-import type { ComponentDef } from "./component";
+import type { ComponentDef, SparseComponentDef } from "./component";
 import type { EntityID } from "./entity";
-import type { SparseComponentDef } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import type { ResourceKey } from "./resource";
 import type { AccessDomain } from "./access_domain_types";
@@ -86,7 +85,7 @@ export interface SystemTransition {
 /** The access declaration as authored on a `SystemConfig`. `reads` and
  * `writes` are mandatory, and an empty array is explicit, not a missing
  * annotation. The rarer structural and resource fields are optional, and
- * absent reads as empty, mirroring the sparse and relation precedent. `spawns`
+ * absent reads as empty, mirroring the relation precedent. `spawns`
  * and `removes` entries accept a `Template` wherever a component list is
  * expected, registration expands it via `_normalizeAccess`. */
 export interface SystemAccessConfig {
@@ -110,23 +109,14 @@ export interface SystemAccessConfig {
 	/** Resources the system writes. */
 	readonly resourceWrites?: readonly ResourceKey<any>[];
 
-	// --- Sparse-component and relation access ---
-	// the dense fields above key the 128-bit archetype-mask id space
-	// (`ComponentID`). Sparse components (`SparseComponentID`) and relations
-	// (`RelationID`) are each a separate id space, so they get their own terms
-	// rather than mis-keying through the dense sets. Safety for every optional
-	// term is unchanged, a system that does mutate or read undeclared state still
-	// throws in `DEV` (the accessCheck set is empty, so the check fails).
-	// `addSparse`, `removeSparse`, `setSparseField`, `addRelation` and
-	// `removeRelation` are writes. A write implies a read (mirroring the dense
-	// rule), so a `*_writes` term also authorises reads of that handle.
+	// --- Relation access ---
+	// The fields above key the component id space, dense and sparse. Relations
+	// (`RelationID`) are a separate id space, so they get their own terms. Safety
+	// for every optional term is unchanged, a system that does mutate or read
+	// undeclared state still throws in `DEV` (the accessCheck set is empty, so the
+	// check fails). A write implies a read (mirroring the component rule), so a
+	// `*Writes` term also authorises reads of that handle.
 
-	/** Sparse components the system reads via `getSparseField`
-	 * (membership probes `hasSparse` are unchecked, mirroring `hasComponent`). */
-	readonly sparseReads?: readonly SparseComponentDef[];
-	/** Sparse components the system mutates with `addSparse`, `removeSparse` or
-	 * `setSparseField`. A write implies a read. */
-	readonly sparseWrites?: readonly SparseComponentDef[];
 	/** Relations the system reads with `targetOf`, `targetsOf` or `sourcesOf`
 	 * (`hasRelation` is unchecked, mirroring `hasComponent`). */
 	readonly relationReads?: readonly RelationDef[];
@@ -177,7 +167,11 @@ export type ParallelKernel =
 /** One `(component, field)` pair a kernel takes, with the field name held to
  * the component's own schema. */
 export type ParallelColumn<D> =
-	D extends ComponentDef<infer S> ? readonly [D, Extract<keyof S, string>] : never;
+	D extends SparseComponentDef<any>
+		? never
+		: D extends ComponentDef<infer S>
+			? readonly [D, Extract<keyof S, string>]
+			: never;
 
 /**
  * How a system runs across a pool of workers.
@@ -267,7 +261,7 @@ export interface SystemConfig extends SystemAccessConfig {
 // tuples. It computes a `DeclaredAccess` record from them with exactly the
 // runtime rules: write ⊆ read, add = writes ∪ spawns ∪ transitions.add,
 // remove = removes ∪ transitions.remove, destroy ⇔ despawns, and
-// write-implies-read for sparse, relation and resource. It then types the
+// write-implies-read for relation and resource. It then types the
 // system's `ctx` as `SystemContext<DeclaredAccess<…>>`. Undeclared access fails at compile
 // time with the same taxonomy the runtime check throws with in `DEV`.
 //
@@ -310,8 +304,6 @@ export interface SystemAccess {
 	add: ComponentDef<any>;
 	remove: ComponentDef<any>;
 	destroy: boolean;
-	sparseRead: SparseComponentDef<any>;
-	sparseWrite: SparseComponentDef<any>;
 	relationRead: RelationDef;
 	relationWrite: RelationDef;
 	resourceRead: ResourceKey<any>;
@@ -337,14 +329,6 @@ export type DeclaredAdd<A extends SystemAccess, D> = [D] extends [A["add"]]
 export type DeclaredRemove<A extends SystemAccess, D> = [D] extends [A["remove"]]
 	? unknown
 	: ["component is not declared in this system's removes or transitions.remove", D];
-
-export type DeclaredSparseRead<A extends SystemAccess, D> = [D] extends [A["sparseRead"]]
-	? unknown
-	: ["sparse component is not declared in this system's sparseReads or sparseWrites", D];
-
-export type DeclaredSparseWrite<A extends SystemAccess, D> = [D] extends [A["sparseWrite"]]
-	? unknown
-	: ["sparse component is not declared in this system's sparseWrites", D];
 
 /** Relations are one nominal type, so this only distinguishes "declared some
  * relation access" from "declared none", the runtime check owns the rest.
@@ -381,7 +365,6 @@ export type DenseAccessDecl = readonly ComponentDef<any>[];
 export type SpawnsAccessDecl = readonly (readonly ComponentDef<any>[] | Template<any>)[];
 export type RemovesAccessDecl = readonly (ComponentDef<any> | Template<any>)[];
 export type TransitionsAccessDecl = readonly SystemTransition[];
-export type SparseAccessDecl = readonly SparseComponentDef<any>[];
 export type RelationsAccessDecl = readonly RelationDef[];
 export type ResourcesAccessDecl = readonly ResourceKey<any>[];
 
@@ -414,8 +397,6 @@ export type DeclaredAccess<
 	Rm extends RemovesAccessDecl = readonly never[],
 	De extends boolean = false,
 	Tr extends TransitionsAccessDecl = readonly never[],
-	SR extends SparseAccessDecl = readonly never[],
-	SW extends SparseAccessDecl = readonly never[],
 	RR extends RelationsAccessDecl = readonly never[],
 	RW extends RelationsAccessDecl = readonly never[],
 	QR extends ResourcesAccessDecl = readonly never[],
@@ -426,8 +407,6 @@ export type DeclaredAccess<
 	add: W[number] | SpawnEntryDefs<Sp[number]> | TransitionAddDefs<Tr[number]>;
 	remove: RemoveEntryDefs<Rm[number]> | TransitionRemoveDefs<Tr[number]>;
 	destroy: [De] extends [false] ? false : true;
-	sparseRead: SR[number] | SW[number];
-	sparseWrite: SW[number];
 	relationRead: RR[number] | RW[number];
 	relationWrite: RW[number];
 	resourceRead: QR[number] | QW[number];
@@ -452,13 +431,11 @@ export interface TypedSystemConfig<
 	Rm extends RemovesAccessDecl = readonly never[],
 	De extends boolean = false,
 	Tr extends TransitionsAccessDecl = readonly never[],
-	SR extends SparseAccessDecl = readonly never[],
-	SW extends SparseAccessDecl = readonly never[],
 	RR extends RelationsAccessDecl = readonly never[],
 	RW extends RelationsAccessDecl = readonly never[],
 	QR extends ResourcesAccessDecl = readonly never[],
 	QW extends ResourcesAccessDecl = readonly never[],
-	A extends SystemAccess = DeclaredAccess<R, W, Sp, Rm, De, Tr, SR, SW, RR, RW, QR, QW>
+	A extends SystemAccess = DeclaredAccess<R, W, Sp, Rm, De, Tr, RR, RW, QR, QW>
 > {
 	readonly reads: R;
 	readonly writes: W;
@@ -468,8 +445,6 @@ export interface TypedSystemConfig<
 	readonly transitions?: Tr;
 	readonly resourceReads?: QR;
 	readonly resourceWrites?: QW;
-	readonly sparseReads?: SR;
-	readonly sparseWrites?: SW;
 	readonly relationReads?: RR;
 	readonly relationWrites?: RW;
 	/** Not generic, because `SystemContext` has no domain method to narrow. */
@@ -550,8 +525,6 @@ export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclar
 		transitions: config.transitions ?? FROZEN_EMPTY,
 		resourceReads: config.resourceReads ?? FROZEN_EMPTY,
 		resourceWrites: config.resourceWrites ?? FROZEN_EMPTY,
-		sparseReads: config.sparseReads,
-		sparseWrites: config.sparseWrites,
 		relationReads: config.relationReads,
 		relationWrites: config.relationWrites,
 		domainReads: config.domainReads,
@@ -607,8 +580,6 @@ export const _INTERNAL_EMPTY_ACCESS: SystemAccessDeclaration = Object.freeze({
 	transitions: Object.freeze<SystemTransition[]>([]),
 	resourceReads: Object.freeze<ResourceKey<any>[]>([]),
 	resourceWrites: Object.freeze<ResourceKey<any>[]>([]),
-	sparseReads: Object.freeze<SparseComponentDef[]>([]),
-	sparseWrites: Object.freeze<SparseComponentDef[]>([]),
 	relationReads: Object.freeze<RelationDef[]>([]),
 	relationWrites: Object.freeze<RelationDef[]>([]),
 	domainReads: Object.freeze<AccessDomain[]>([]),

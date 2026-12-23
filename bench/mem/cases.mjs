@@ -221,9 +221,9 @@ export function hot(lib) {
 	};
 	add("sparse/cursor", () => {
 		const { ecs, ids } = base();
-		const Spark = ecs.registerSparseComponent({ v: "f64" });
-		for (const e of ids) ecs.addSparse(e, Spark, { v: 1 });
-		const spark = ecs.sparseCursor(Spark);
+		const Spark = ecs.registerComponent({ v: "f64" }, { storage: "sparse" });
+		for (const e of ids) ecs.addComponent(e, Spark, { v: 1 });
+		const spark = ecs.cursor(Spark);
 		return each(ids, (e, i) => {
 			spark.at(e);
 			spark.v = i;
@@ -231,11 +231,39 @@ export function hot(lib) {
 	});
 	add("sparse/add_remove", () => {
 		const { ecs, ids } = base();
-		const Mark = ecs.registerSparseTag();
+		const Mark = ecs.registerTag({ storage: "sparse" });
 		return each(ids, (e) => {
-			ecs.addSparse(e, Mark);
-			ecs.removeSparse(e, Mark);
+			ecs.addComponent(e, Mark);
+			ecs.removeComponent(e, Mark);
 		});
+	});
+	add("sparse/spawn_despawn", () => {
+		const { ecs, Pos } = base();
+		const Hp = ecs.registerComponent({ now: "f64", max: "f64" }, { storage: "sparse" });
+		const body = ecs.template(Pos({ x: 1 }), Hp({ now: 1, max: 2 }));
+		return loop(N, () => ecs.despawn(ecs.spawn(body)));
+	});
+	add("frame/deferred_sparse", () => {
+		const { ecs, ids } = base();
+		const Hp = ecs.registerComponent({ now: "i32" }, { storage: "sparse" });
+		const item = Hp({ now: 1 });
+		const fn = (ctx) => {
+			for (let i = 0; i < N; i++) {
+				ctx.commands.add(ids[i], item);
+				ctx.commands.remove(ids[i], Hp);
+			}
+		};
+		const sys = ecs.registerSystem({ reads: [], writes: [Hp], removes: [Hp], fn });
+		ecs.addSystems(SCHEDULE.UPDATE, sys);
+		ecs.startup();
+		return { ops: 5 * N, run: () => loop(5, () => ecs.update(0.016)).run() };
+	});
+	add("rel/despawn_not_a_target", () => {
+		const { ecs, Pos, ids } = plugged();
+		const Aims = ecs.relations.register({ onDeleteTarget: "clear" });
+		ecs.relations.add(ids[0], Aims, ids[1]);
+		const one = Pos({ x: 1, y: 1 });
+		return loop(N, () => ecs.despawn(ecs.spawnBundle(one)));
 	});
 	add("rel/targetOf", () => {
 		const { ecs, ids } = plugged();
@@ -318,20 +346,23 @@ export function hot(lib) {
 			{ bytes, accepted: "a few views for each store, and none for each member" }
 		);
 	digest("snap/stateHash_1000_sparse", 450, (ecs, ids) => {
-		const Mark = ecs.registerSparseComponent({ v: "i32", w: "u32" });
-		for (const e of ids) ecs.addSparse(e, Mark, { v: 1, w: 4e9 });
+		const Mark = ecs.registerComponent({ v: "i32", w: "u32" }, { storage: "sparse" });
+		for (const e of ids) ecs.addComponent(e, Mark, { v: 1, w: 4e9 });
 	});
 	digest("snap/stateHash_1000_six_types", 520, (ecs, ids) => {
-		const All = ecs.registerSparseComponent({
-			c: "i32",
-			d: "u32",
-			e: "i16",
-			f: "u16",
-			g: "i8",
-			h: "u8"
-		});
+		const All = ecs.registerComponent(
+			{
+				c: "i32",
+				d: "u32",
+				e: "i16",
+				f: "u16",
+				g: "i8",
+				h: "u8"
+			},
+			{ storage: "sparse" }
+		);
 		const row = { c: -2e9, d: 4e9, e: -3e4, f: 6e4, g: -100, h: 200 };
-		for (const e of ids) ecs.addSparse(e, All, row);
+		for (const e of ids) ecs.addComponent(e, All, row);
 	});
 	digest("snap/stateHash_1000_exclusive", 450, (ecs, ids) => {
 		const Parent = ecs.relations.register();
@@ -373,13 +404,19 @@ export function leaks(lib) {
 	});
 	add("leak/sparse_despawn", () => {
 		const { ecs, body, arena } = world();
-		const Spark = ecs.registerSparseComponent({ v: "i32" });
+		const Spark = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		const cycle = () => {
 			const ids = batch(ecs, body);
-			for (const e of ids) ecs.addSparse(e, Spark, { v: 1 });
+			for (const e of ids) ecs.addComponent(e, Spark, { v: 1 });
 			drop(ecs, ids);
 		};
 		return { arena, cycle };
+	});
+	add("leak/sparse_template", () => {
+		const { ecs, arena } = world();
+		const Spark = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
+		const body = ecs.template(Spark({ v: 1 }));
+		return { arena, cycle: () => drop(ecs, batch(ecs, body)) };
 	});
 	add("leak/deferred_frame", () => {
 		const { ecs, Pos, arena } = world();

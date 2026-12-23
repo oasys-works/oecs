@@ -276,12 +276,12 @@ export class EcsNet {
 		// member at each comparison. The write goes through a sparse cursor for a
 		// member that stays, and through the values of `addSparse` for a member that
 		// joins, so both value paths of the sparse store run under the churn.
-		this.Watch = ecs.registerSparseComponent({ hits: "u8" }, { name: "Watch" });
+		this.Watch = ecs.registerComponent({ hits: "u8" }, { storage: "sparse", name: "Watch" });
 		// The cursors over `Watch`. A cursor made at host level is checked on each
 		// `at()` against the system that runs, so `redexMaintain` must declare the
-		// component in `sparseWrites`, which it does.
-		this.watchWrite = ecs.sparseCursor(this.Watch);
-		this.watchRead = ecs.sparseCursorRead(this.Watch);
+		// component in `writes`, which it does.
+		this.watchWrite = ecs.cursor(this.Watch);
+		this.watchRead = ecs.cursorRead(this.Watch);
 		// Two stores a plugin owns, array-of-structs, beside the core's own. `Kin`
 		// holds one record for each agent: its type and `Touch.seq`. `Pair` holds a
 		// record for each agent in an active pair, the rule that `Watch` follows,
@@ -367,9 +367,9 @@ export class EcsNet {
 		// query gives the upper bound for that observer.
 		this.qAgeAll = ecs.query(this.Age).includeDisabled();
 		this.qTainted = ecs.query(this.Tainted).includeDisabled();
-		this.qWatch = ecs.query(this.Slot).andSparse(this.Watch);
-		this.qWatchAll = ecs.query(this.Slot).includeDisabled().andSparse(this.Watch);
-		this.qNoWatch = ecs.query(this.Slot).notSparse(this.Watch);
+		this.qWatch = ecs.query(this.Slot).and(this.Watch);
+		this.qWatchAll = ecs.query(this.Slot).includeDisabled().and(this.Watch);
+		this.qNoWatch = ecs.query(this.Slot).not(this.Watch);
 		// The change-detection queries. `changed()` needs its component in the include
 		// mask of the query, and it gives back a `ChangedQuery`, which has `forEachArchetype`
 		// alone. A `ChangedQuery` also composes, and the two spellings below must give
@@ -859,10 +859,9 @@ export class EcsNet {
 		const redexMaintain = ecs.registerSystem({
 			name: "net-redex-maintain",
 			reads: [this.Slot, this.Touch, this.Seen, ...allTags],
-			writes: [this.Seen],
+			writes: [this.Seen, this.Watch],
 			transitions: [{ whenHas: [this.Slot], add: [this.Redex], remove: [this.Redex] }],
 			relationReads: this.P,
-			sparseWrites: [this.Watch],
 			fn: (ctx) => {
 				const watch = this.watchWrite;
 				// The row grain. One chunk loop over every agent copies `seq` into `Seen`
@@ -1198,10 +1197,9 @@ export class EcsNet {
 		this._deep = false;
 		const verifyRead = ecs.registerSystem({
 			name: "net-verify-read",
-			reads: [this.Slot, this.Age, this.Redex, ...allTags],
+			reads: [this.Slot, this.Age, this.Redex, this.Watch, ...allTags],
 			writes: [],
 			relationReads: [this.P[1]],
-			sparseReads: [this.Watch],
 			resourceReads: [this.PhaseRes],
 			fn: (ctx) => {
 				// `hasResource` and `getResource` from inside a system. The facade
@@ -1210,8 +1208,8 @@ export class EcsNet {
 				this.resourceHas = ctx.hasResource(this.PhaseRes);
 				this.resourcePhase = ctx.getResource(this.PhaseRes);
 
-				// Exactly one ROOT. A production build skips the count in `singleEntity` and
-				// gives the first match, so the value is the assertion in both builds.
+				// Exactly one ROOT. `singleEntity` checks the count, and the driver checks
+				// the value.
 				this.rootSingle = this.qRoot.singleEntity();
 
 				// The first member of an active pair, or `undefined` when none is left.
@@ -1460,9 +1458,8 @@ export class EcsNet {
 		const faultJunk = ecs.registerSystem({
 			name: "net-fault-junk",
 			reads: [],
-			writes: [this.Touch],
+			writes: [this.Touch, this.Watch],
 			resourceWrites: [this.PhaseRes],
-			sparseWrites: [this.Watch],
 			spawns: [[this.TAG[ROOT], this.Slot, this.Touch, this.Seen, this.Quar, this.Mix, this.Fresh]],
 			fn: (ctx) => {
 				if (this.fault === null) return;
@@ -1471,7 +1468,7 @@ export class EcsNet {
 				this.qAgentsAll.forEachEntity((e) => agents.push(e));
 				for (const e of agents) {
 					ctx.updateField(e, this.Touch, "seq", inc);
-					if (ctx.hasSparse(e, this.Watch)) ctx.setSparseField(e, this.Watch, "hits", 77);
+					if (ctx.hasSparse(e, this.Watch)) ctx.setField(e, this.Watch, "hits", 77);
 				}
 				ctx.setResource(this.PhaseRes, 99);
 				ctx.emit(this.EpochSignal);
@@ -1901,7 +1898,7 @@ export class EcsNet {
 			"Redex rows": ids(this.qRedexAll),
 			"Tainted rows": ids(this.qTainted),
 			"Watch members": ids(this.qWatchAll),
-			"Watch.hits": ids(this.qWatchAll).map((e) => ecs.getSparseField(e, this.Watch, "hits")),
+			"Watch.hits": ids(this.qWatchAll).map((e) => ecs.getField(e, this.Watch, "hits")),
 			"Fresh flags": agents.map((e) => ecs.hasComponent(e, this.Fresh)),
 			"Age.ticks": agents.map((e) =>
 				ecs.hasComponent(e, this.Age) ? ecs.getField(e, this.Age, "ticks") : -1

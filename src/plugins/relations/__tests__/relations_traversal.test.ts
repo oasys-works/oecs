@@ -14,10 +14,10 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import type { RelationDef } from "../../../core/ecs/relation";
-import { getEntityIndex, type EntityID } from "../../../core/ecs/entity";
+import { getEntityIndex, type EntityID, type StoredEntity } from "../../../core/ecs/entity";
 import { relations } from "../../relations";
 
-const ids = (es: EntityID[]): number[] => es.map((e) => e as number);
+const ids = (es: StoredEntity[]): number[] => es.map((e) => e as number);
 const getIndex = (e: EntityID): number => getEntityIndex(e);
 
 describe("ECS relation traversal, up chain", () => {
@@ -69,7 +69,7 @@ describe("ECS relation traversal, up chain", () => {
 		// policy) whose slot was recycled would splice the chain onto the
 		// unrelated new occupant. It must terminate at the dead handle instead.
 		const world = ECS.create({ plugins: [relations()] });
-		const ChildOf = world.relations.register(); // exclusive, keep default
+		const ChildOf = world.relations.register({ onDeleteTarget: "keep" }); // exclusive
 		const root = world.spawn(); // index 0
 		const mid = world.spawn(); // index 1
 		const leaf = world.spawn(); // index 2

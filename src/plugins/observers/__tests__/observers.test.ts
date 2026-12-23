@@ -844,7 +844,9 @@ describe("Observers, cascades", () => {
 		const Toggle = world.registerTag();
 		world.observe(Toggle, {
 			onAdd: (eid, ctx) => ctx.commands.remove(eid, Toggle),
-			onRemove: (eid, ctx) => ctx.commands.add(eid, Toggle),
+			onRemove: (eid, ctx) => {
+				if (ctx.isAlive(eid)) ctx.commands.add(eid, Toggle);
+			},
 			access: openAccess([Toggle])
 		});
 		const e = world.spawn();
@@ -1423,7 +1425,7 @@ describe("observe() and a definition that is not a dense component", () => {
 			deterministic: true,
 			plugins: [events(), observers()]
 		});
-		const S = ecs.registerSparseComponent({ v: "i32" });
+		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		expect(() =>
 			ecs.observe(S, {
 				granularity: "entity",

@@ -207,7 +207,7 @@ export const NO_TERMS: QueryTerms = Object.freeze({
  *
  * The result never equals `NO_TERMS`, and `_carryNondense` depends on that.
  * Every caller adds a term and none removes one, so a derive always widens the
- * record. The zero-argument forms (`optional()`, `andSparse()`) return the
+ * record. The zero-argument forms (`optional()`, `and()`) return the
  * receiver before they reach here, which is what keeps the rule true. A future
  * term that can be removed breaks it, and must collapse an emptied record back
  * to `NO_TERMS` here.
@@ -265,7 +265,7 @@ export function termCacheKey(queryId: number, sparseId: number): number {
 }
 
 // Append a sparse id to a term list, de-duplicating. Returns the same list
-// (no allocation) when the id is already present, so `q.andSparse(R)`
+// (no allocation) when the id is already present, so `q.and(R)`
 // twice resolves to the identical term set. Term lists are tiny (a query has
 // a handful of sparse terms at most), so the linear scan is free.
 export function appendSparse(

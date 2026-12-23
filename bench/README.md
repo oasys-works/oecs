@@ -27,7 +27,7 @@ larger, and the size of a function controls the decisions of the compiler about 
 | `net-oracle/run.mjs` | a bundle of `src/`: development, or production with `--prod` | More guards give more mechanisms a chance to find a fault. |
 | `net-oracle/mutants.mjs` | a bundle of `src/`: development, or production with `--prod` | The same reason. This tool also replaces a text in the bundle, which the form of `src/` makes possible. |
 | `fuzz.mjs` | a bundle of `src/`: development, or production with `--prod` | The same reason. |
-| `net-oracle/oracle.test.mjs` | `src/` (vitest sets `__DEV__ = true`) | The same reason. This file tests the code in the tree, and `net-oracle/run.mjs` tests a bundle. It is not a part of `pnpm test`: the root `vitest.config.ts` collects `src/**` alone, so a person runs it through `bench/net-oracle/vitest.config.ts`. |
+| `net-oracle/oracle.test.mjs` | `src/` (vitest sets `__DEV__ = true`) | The same reason. This file tests the code in the tree, and `net-oracle/run.mjs` tests a bundle. It is not a part of `pnpm test`: the root `vitest.config.ts` collects `src/**` alone. `pnpm verify` runs it through `pnpm test:oracle`. |
 
 Therefore **`ab/` and `vs/` measure the artifacts, and the correctness tools use the
 development path by default.** A development guard that finds a fault is not
@@ -49,7 +49,7 @@ then use `ab/` for the result.
 | --- | --- |
 | `ab/` | Compares two builds of oecs. Use it to find if a change made the code faster. |
 | `vs/` | Compares oecs with seven other ECS libraries for JavaScript. |
-| `net-oracle/` | Reduces an interaction net, and compares each step with a reference model. It also covers the change detection at the archetype, row and sparse row grains, the row partition, the host write seam, the events, the resources, the sparse components, each column kind, the archetype terms, two added phases, and the `f64` and `SharedArrayBuffer` profiles. Memory arms run the same net at a non-zero store base, on a fixed shared buffer, and past a cap that must refuse. A workers arm runs one system across a Node pool. A fingerprint of every agent runs at each tick, and at each phase of a tick in a development build. |
+| `net-oracle/` | Reduces an interaction net, and compares each step with a reference model. It also covers the change detection at the archetype, row and sparse row grains, the row partition, the host write seam, the events, the resources, the sparse components, each column kind, the archetype terms, two added phases, and the `f64` and `SharedArrayBuffer` profiles. Memory arms run the same net at a non-zero store base, on a fixed shared buffer, and past a cap that must refuse. A workers arm runs one system across a Node pool. A transact arm makes each tick fail, go back and run again. A fingerprint of every agent runs at each tick, and at each phase of a tick in a development build. |
 
 Each directory has a `README.md` file with more data about the tool.
 
@@ -90,7 +90,7 @@ node bench/net-oracle/mutants.mjs --prod      # the mutant battery, against the 
 
 # the same oracle layers against the live TypeScript sources, through vitest.
 # `pnpm test` does not run this. The root vitest configuration keeps `bench/` out.
-pnpm exec vitest run --config bench/net-oracle/vitest.config.ts
+pnpm test:oracle
 ```
 
 Use the same filter for a calibration and for the comparison that follows it. Use a

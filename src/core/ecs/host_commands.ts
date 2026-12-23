@@ -28,9 +28,15 @@
  * typed queue is the default for in-process hosts. The ring is the cross-thread
  * and wire path (the sim worker, later the server).
  */
-import type { ComponentDef, ComponentSchema, CompleteFieldValues, FieldValues } from "./component";
+import {
+	isSparseDef,
+	type ComponentDef,
+	type ComponentSchema,
+	type CompleteFieldValues,
+	type FieldValues
+} from "./component";
 import type { ECS } from "./ecs";
-import type { EntityID } from "./entity";
+import type { EntityID, StoredEntity } from "./entity";
 import type { SystemContext } from "./system_context";
 import type { SystemDescriptor } from "./system";
 import { SCHEDULE, phaseLoopOf, phaseNameOf } from "./phase";
@@ -107,23 +113,23 @@ export type HostCommand =
 			 * after the deferred create), lets a producer or editor learn it. */
 			readonly onSpawned?: (entityId: EntityID) => void;
 	  }
-	| { readonly kind: "despawn"; readonly eid: EntityID }
+	| { readonly kind: "despawn"; readonly eid: StoredEntity }
 	| {
 			readonly kind: "add_component";
-			readonly eid: EntityID;
+			readonly eid: StoredEntity;
 			readonly def: ComponentDef;
 			readonly values: FieldValues<ComponentSchema>;
 	  }
-	| { readonly kind: "remove_component"; readonly eid: EntityID; readonly def: ComponentDef }
+	| { readonly kind: "remove_component"; readonly eid: StoredEntity; readonly def: ComponentDef }
 	| {
 			readonly kind: "set_field";
-			readonly eid: EntityID;
+			readonly eid: StoredEntity;
 			readonly def: ComponentDef;
 			readonly field: string;
 			readonly value: number;
 	  }
-	| { readonly kind: "disable"; readonly eid: EntityID }
-	| { readonly kind: "enable"; readonly eid: EntityID };
+	| { readonly kind: "disable"; readonly eid: StoredEntity }
+	| { readonly kind: "enable"; readonly eid: StoredEntity };
 
 /**
  * The one apply dispatch. Maps a `HostCommand` onto `SystemContext` ops. Only
@@ -133,24 +139,28 @@ export type HostCommand =
  * system's. `setField` is immediate and stamps the change tick. Returns the new
  * entity for `spawn`, otherwise `undefined`.
  *
- * That immediate and deferred split is a sharp edge: a `setField` targeting a
+ * A command for an entity that died, or a `setField` for a component that is
+ * gone, does nothing.
+ *
+ * The immediate and deferred split is a sharp edge: a `setField` targeting a
  * component the entity does not yet have, because an `add` or `spawn`
- * enqueued in the same drain is still pending its flush, would otherwise fail
- * deep in `getColumnMut` with an opaque "component not registered". The `DEV`
- * guard below turns that into an actionable message. The fix is structural, not a
+ * enqueued in the same drain is still pending its flush, would be dropped too.
+ * The `DEV` guard below reports that. The fix is structural, not a
  * retry: pass the value in `add` and `spawnEntry` (which carries complete
  * field values), or issue the `setField` on a later frame.
  */
 export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID | undefined {
-	switch (cmd.kind) {
-		case "spawn": {
-			const eid = ctx.commands.spawn();
-			for (const entry of cmd.components) {
-				ctx.commands.add(eid, entry.def, entry.values);
-			}
-			cmd.onSpawned?.(eid);
-			return eid;
+	if (cmd.kind === "spawn") {
+		const eid = ctx.commands.spawn();
+		for (const entry of cmd.components) {
+			ctx.commands.add(eid, entry.def, entry.values);
 		}
+		cmd.onSpawned?.(eid);
+		return eid;
+	}
+	// The sender cannot know what dies before the drain, so this is no mistake.
+	if (!ctx.isAlive(cmd.eid)) return undefined;
+	switch (cmd.kind) {
 		case "despawn":
 			ctx.commands.despawn(cmd.eid);
 			return undefined;
@@ -161,19 +171,21 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 			ctx.commands.remove(cmd.eid, cmd.def);
 			return undefined;
 		case "set_field":
-			// `hasComponent` itself throws ENTITY_NOT_ALIVE in DEV for a dead
-			// eid, which is a clear error already. A `false` return is the alive-but-missing
-			// case the immediate and deferred split makes easy to hit (see the dispatch
-			// doc above).
-			if (DEV && !ctx.hasComponent(cmd.eid, cmd.def)) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`host set_field on entity ${cmd.eid} targets a component it does not have. ` +
-						`If you added that component via a host command this same frame, the add is ` +
-						`deferred to the phase flush while set_field is immediate. Carry the value in ` +
-						`add_component or in spawnEntry instead of a separate set_field, or set it next frame. ` +
-						`(host write seam)`
-				);
+			if (
+				!(isSparseDef(cmd.def)
+					? ctx.hasSparse(cmd.eid, cmd.def)
+					: ctx.hasComponent(cmd.eid, cmd.def))
+			) {
+				if (DEV && ctx.commands.hasPendingAdd(cmd.eid, cmd.def)) {
+					throw new ECSError(
+						ECS_ERROR.COMPONENT_NOT_REGISTERED,
+						`host set_field on entity ${cmd.eid} targets a component whose add is in this same frame. ` +
+							`The add is deferred to the phase flush while set_field is immediate. Carry the value in ` +
+							`add_component or in spawnEntry instead of a separate set_field, or set it next frame. ` +
+							`(host write seam)`
+					);
+				}
+				return undefined;
 			}
 			ctx.setField(cmd.eid, cmd.def, cmd.field, cmd.value);
 			return undefined;
@@ -213,7 +225,7 @@ export class HostCommandQueue {
 		return this;
 	}
 
-	despawn(entityId: EntityID): this {
+	despawn(entityId: StoredEntity): this {
 		this._pending.push({ kind: "despawn", eid: entityId });
 		return this;
 	}
@@ -225,7 +237,7 @@ export class HostCommandQueue {
 	 * complete (transport carries explicit intent per field, see `spawnEntry`),
 	 * unlike the authoring-side bundle sugar. */
 	add<S extends ComponentSchema>(
-		entityId: EntityID,
+		entityId: StoredEntity,
 		def: ComponentDef<S>,
 		values: CompleteFieldValues<S>
 	): this {
@@ -235,7 +247,7 @@ export class HostCommandQueue {
 
 	/** Detach `def` from `entityId` (deferred to the drain). Bare `remove`
 	 * matching `ctx.commands.remove`, see `add`. */
-	remove(entityId: EntityID, def: ComponentDef): this {
+	remove(entityId: StoredEntity, def: ComponentDef): this {
 		this._pending.push({ kind: "remove_component", eid: entityId, def });
 		return this;
 	}
@@ -247,7 +259,7 @@ export class HostCommandQueue {
 	 * `add` or `spawnEntry` instead). `applyHostCommand` throws an
 	 * actionable error in `DEV` if you do. */
 	setField<S extends ComponentSchema>(
-		entityId: EntityID,
+		entityId: StoredEntity,
 		def: ComponentDef<S>,
 		field: string & keyof S,
 		value: number
@@ -262,12 +274,12 @@ export class HostCommandQueue {
 		return this;
 	}
 
-	disable(entityId: EntityID): this {
+	disable(entityId: StoredEntity): this {
 		this._pending.push({ kind: "disable", eid: entityId });
 		return this;
 	}
 
-	enable(entityId: EntityID): this {
+	enable(entityId: StoredEntity): this {
 		this._pending.push({ kind: "enable", eid: entityId });
 		return this;
 	}
@@ -365,7 +377,7 @@ function assertRingOpCode(opCode: number): void {
  * | 11-bit generation). It always fits, and packing it this way is what frees
  * room for an `f64` value within the 15-byte slot (the prototype's finding: a
  * naïve `(eid: f64, value: f64)` is 16 B and would not fit). */
-function encodeEid(eid: EntityID): Uint8Array {
+function encodeEid(eid: StoredEntity): Uint8Array {
 	const out = new Uint8Array(HOST_COMMAND_PAYLOAD_BYTES);
 	new DataView(out.buffer).setUint32(0, eid, true);
 	return out;

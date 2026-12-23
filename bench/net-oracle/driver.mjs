@@ -1121,7 +1121,7 @@ export function sparseCheck(where, ref, world, fail) {
 		else wantNone.add(e);
 	}
 	const got = world.watchSets();
-	sameSet(where, fail, "includeDisabled().andSparse(Watch)", got.all, wantAll);
+	sameSet(where, fail, "includeDisabled().and(Watch)", got.all, wantAll);
 	sameSet(where, fail, "andSparse(Watch)", got.enabled, wantEnabled);
 	sameSet(where, fail, "notSparse(Watch)", got.none, wantNone);
 	// The direct probe, for each agent of an active pair, and the value: `hits`
@@ -1137,7 +1137,7 @@ export function sparseCheck(where, ref, world, fail) {
 				continue;
 			}
 			const want = ref._touch.get(agent) & 0xff;
-			const byName = world.ecs.getSparseField(e, world.Watch, "hits");
+			const byName = world.ecs.getField(e, world.Watch, "hits");
 			if (byName !== want) {
 				fail(
 					where,
@@ -1248,9 +1248,8 @@ export function storageCheck(where, ref, world, fail) {
  *     The present span must carry the numbers that the reference holds, which
  *     `compare` reads by a different route. Both spans must occur, or the check is
  *     half a check, and the floors count them.
- *  3. `singleEntity`, exactly one ROOT exists for the whole run. A production build
- *     skips the count and gives the first match, so the identity of the agent is the
- *     assertion in both builds.
+ *  3. `singleEntity`, exactly one ROOT exists for the whole run. The call checks the
+ *     count, and this checks the identity of the agent.
  *  4. `firstEntity`, a member of an active pair while the net reduces, and
  *     `undefined` in the idle tail. The idle tail is what makes the second half
  *     reachable: a query that always gave its first row would pass the first half.
@@ -2019,8 +2018,8 @@ export function snapshotRoundTrip(where, world) {
 		scribbledSparse = true;
 		const hDense = ecs.snapshots.stateHash();
 		const victim = watched[0];
-		const before = ecs.getSparseField(victim, world.Watch, "hits");
-		ecs.setSparseField(victim, world.Watch, "hits", (before + 11) % 251);
+		const before = ecs.getField(victim, world.Watch, "hits");
+		ecs.setField(victim, world.Watch, "hits", (before + 11) % 251);
 		if (ecs.snapshots.stateHash() === hDense) {
 			fail(where, `stateHash is blind to a sparse write, the sparse round trip would be vacuous`);
 		}

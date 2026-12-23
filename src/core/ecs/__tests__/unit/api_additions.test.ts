@@ -30,11 +30,11 @@ describe("total has* + tryGetField", () => {
 	it("hasComponent, hasSparse and hasRelation return false for a dead entity", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Tag = world.registerSparseComponent({ v: "f64" });
+		const Tag = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		const R = world.relations.register();
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: 1 });
-		world.addSparse(e, Tag, { v: 2 });
+		world.addComponent(e, Tag, { v: 2 });
 		const stale = staleOf(e as number);
 		expect(world.hasComponent(stale, Pos)).toBe(false);
 		expect(world.hasSparse(stale, Tag)).toBe(false);
@@ -88,7 +88,7 @@ describe("Query.firstEntity and singleEntity", () => {
 		expect(q.firstEntity()).toBe(e);
 	});
 
-	it("singleEntity: returns the singleton, dev-throws on 0 and on >1", () => {
+	it("singleEntity: returns the singleton, throws on 0 and on >1", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
 		const q = world.query(Pos);
@@ -114,13 +114,13 @@ describe("Query.firstEntity and singleEntity", () => {
 	it("firstEntity honors sparse terms via the walk fallback", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Mark = world.registerSparseComponent({ v: "f64" });
+		const Mark = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 1 });
 		const b = world.spawn();
 		world.addComponent(b, Pos, { x: 2 });
-		world.addSparse(b, Mark, { v: 1 });
-		expect(world.query(Pos).andSparse(Mark).firstEntity()).toBe(b);
+		world.addComponent(b, Mark, { v: 1 });
+		expect(world.query(Pos).and(Mark).firstEntity()).toBe(b);
 	});
 });
 

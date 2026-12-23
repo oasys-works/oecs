@@ -13,7 +13,7 @@
  ***/
 
 import { BitSet } from "../../type_primitives";
-import type { ComponentDef } from "./component";
+import { isSparseDef, type ComponentDef } from "./component";
 import type { SystemDescriptor } from "./system";
 
 /** Archetype closure from a descriptor set.
@@ -53,7 +53,7 @@ export function computeArchetypeClosure(descriptors: Iterable<SystemDescriptor>)
 
 	const maskFromDefs = (defs: readonly ComponentDef[]): BitSet => {
 		const m = new BitSet();
-		for (let i = 0; i < defs.length; i++) m.set(defs[i].id);
+		for (let i = 0; i < defs.length; i++) if (!isSparseDef(defs[i])) m.set(defs[i].id);
 		return m;
 	};
 
@@ -76,8 +76,8 @@ export function computeArchetypeClosure(descriptors: Iterable<SystemDescriptor>)
 			const t = transitions[i];
 			cachedTransitions.push({
 				whenHas: maskFromDefs(t.whenHas),
-				add: t.add,
-				remove: t.remove
+				add: t.add?.filter((def) => !isSparseDef(def)),
+				remove: t.remove?.filter((def) => !isSparseDef(def))
 			});
 		}
 	}

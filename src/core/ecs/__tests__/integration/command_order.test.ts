@@ -31,7 +31,8 @@ function makeWorld(observed: boolean) {
 		] as const) {
 			world.observe(def, {
 				onAdd: (e, ctx) => push(e, `+${name}:${ctx.hasComponent(e, def)}`),
-				onRemove: (e, ctx) => push(e, `-${name}:${ctx.hasComponent(e, def)}`),
+				onRemove: (e, ctx) =>
+					push(e as EntityID, `-${name}:${ctx.isAlive(e) && ctx.hasComponent(e, def)}`),
 				access: { reads: [P, Q] }
 			});
 		}

@@ -18,9 +18,8 @@
  * whatever the number of views. An entity spawned and despawned in one tick
  * never appears, and a published value is the final value of the tick.
  *
- * What this module refuses. Dense components only: a sparse definition is a
- * number at run time, the wrong shape for a cursor and for the dense change
- * feed, so every entry point throws a `TypeError` on one. Joins are out of
+ * What this module refuses. Dense components only: a sparse
+ * component is outside the dense change feed, so every entry point throws a `TypeError` on one. Joins are out of
  * scope: a view subscribes to one component, so a projection that reads a
  * second component goes stale, because no change of that second component
  * republishes the row. A projection that returns a function: a Solid setter
@@ -37,6 +36,7 @@
 
 import { batch, createSignal, type Accessor } from "solid-js";
 import { createStore, type Store } from "solid-js/store";
+import type { DenseOnly, SPARSE_ID_BASE, StorageKind } from "../../core/ecs/component";
 import type {
 	ArchetypeView,
 	Plugin,
@@ -122,8 +122,8 @@ export interface ECSSolid {
 	 * per published entity, and the reader it receives is a reused singleton:
 	 * read what you need and return, never capture it. The projected value must
 	 * not be a function, which a Solid setter reads as an updater. */
-	component<S extends ComponentSchema, V>(
-		def: ComponentDef<S>,
+	component<S extends ComponentSchema, V, K extends StorageKind = StorageKind>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		project: (row: RowReader<S>) => V,
 		opts?: SolidViewOptions<V>
 	): SolidComponentView<V>;
@@ -131,8 +131,12 @@ export interface ECSSolid {
 	 * `{ field: value }` record, with an `eq` that compares those fields. A
 	 * fresh record per published entity, so prefer a scalar projection for a
 	 * high-churn component. */
-	fields<S extends ComponentSchema, const F extends readonly (string & keyof S)[]>(
-		def: ComponentDef<S>,
+	fields<
+		S extends ComponentSchema,
+		const F extends readonly (string & keyof S)[],
+		K extends StorageKind = StorageKind
+	>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		fields: F,
 		opts?: SolidViewOptions<{ [K in F[number]]: number }>
 	): SolidComponentView<{ [K in F[number]]: number }>;
@@ -143,8 +147,12 @@ export interface ECSSolid {
 	 * A store, and not a signal per field: one entity carries a fixed key set,
 	 * a publish writes only the fields that moved, and a reader tracks the
 	 * field it reads. None of that sits on the per-entity path. */
-	singleton<S extends ComponentSchema, const F extends readonly (string & keyof S)[]>(
-		def: ComponentDef<S>,
+	singleton<
+		S extends ComponentSchema,
+		const F extends readonly (string & keyof S)[],
+		K extends StorageKind = StorageKind
+	>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		eid: EntityID,
 		fields: F,
 		opts?: { seedExisting?: boolean }
@@ -210,14 +218,16 @@ class ColumnRowReader<S extends ComponentSchema> implements RowReader<S> {
 	}
 }
 
+// Typed by the core constant, because a value import adds a chunk to the bundle.
+const FIRST_SPARSE_ID: typeof SPARSE_ID_BASE = 128;
+
 /** The component id of a dense definition, or a fault naming the call.
  *
- * A sparse definition is a number at run time and a dense one is a callable
- * carrying `id`. The types keep them apart and the runtime cannot, so an
- * untyped call site reaches this. */
+ * The types refuse a sparse definition, so only an untyped call site reaches
+ * this with one. */
 function denseCid(def: unknown, api: string): number {
 	const id = (def as { id?: unknown } | null | undefined)?.id;
-	if (typeof id !== "number") {
+	if (typeof id !== "number" || id >= FIRST_SPARSE_ID) {
 		throw new TypeError(
 			`${api}: the definition is not a dense component, got ${String(def)}. Pass a dense component definition`
 		);

@@ -95,7 +95,7 @@ import type { ComponentSchema } from "./component";
 import type { AnyTypedArray, TypedArrayTag } from "../../type_primitives";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import { DEV } from "../../dev_flag";
-import { INDEX_MASK } from "./entity";
+import { INDEX_MASK, type EntityID } from "./entity";
 import { readElemOf, writeElemOf } from "./row_kinds";
 
 // A local copy: an imported binding is not a constant to the optimizer (see
@@ -146,7 +146,7 @@ export interface CursorSeek {
 	 * reading fields off the cursor, that is the form the allocation-free path
 	 * exists for.
 	 */
-	at(entity: import("./entity").EntityID): this;
+	at(entity: EntityID): this;
 }
 
 /**
@@ -165,13 +165,41 @@ export type AccessorColumns = AnyTypedArray[];
 export interface Accessor {
 	__cols: AccessorColumns;
 	__row: number;
+	/** DEV-only, as the two below: who can tell whether the row is still right. */
+	__home?: RowHome;
+	__entity?: EntityID;
+	__arch?: number;
+}
+
+/** DEV-only: tells whether `entity` still sits in `row` of `archetype`. */
+export interface RowHome {
+	isAt(entity: EntityID, archetype: number, row: number): boolean;
+}
+
+/** DEV-only: record what `accessor` points at, for `checkedCol`. */
+export function rememberRow(
+	accessor: object,
+	home: RowHome,
+	entity: EntityID,
+	archetype: number
+): void {
+	const a = accessor as Accessor;
+	a.__home = home;
+	a.__entity = entity;
+	a.__arch = archetype;
 }
 
 /** Field names a component cannot have, because an accessor owns them. `at`
  * is not here: it is the cursor's own method, and only a cursor over the
  * component rejects it, so a component with such a field keeps every other
  * path. */
-export const RESERVED_FIELD_NAMES: readonly string[] = ["__cols", "__row"];
+export const RESERVED_FIELD_NAMES: readonly string[] = [
+	"__cols",
+	"__row",
+	"__home",
+	"__entity",
+	"__arch"
+];
 
 /**
  * `at()` needs the archetype and row for an entity, and only the Store can
@@ -243,9 +271,11 @@ export function fieldGids(
 export const NO_COLUMN: AnyTypedArray = new Float64Array(0);
 
 /** DEV-only: the column at `gid`, or a named error when the component has no
- * such field, or when the accessor is a cursor that no `at()` has pointed yet.
+ * such field, when the accessor is a cursor that no `at()` has pointed yet, or
+ * when the entity left the row.
  * In production the raw array read stands in for it. */
-function checkedCol(cols: AccessorColumns, gid: number, name: string): AnyTypedArray {
+function checkedCol(accessor: Accessor, gid: number, name: string): AnyTypedArray {
+	const cols = accessor.__cols;
 	if (cols === EMPTY_COLS) {
 		throw new ECSError(
 			ECS_ERROR.FIELD_NOT_REGISTERED,
@@ -261,6 +291,14 @@ function checkedCol(cols: AccessorColumns, gid: number, name: string): AnyTypedA
 			{ field: name }
 		);
 	}
+	const home = accessor.__home;
+	if (home && !home.isAt(accessor.__entity!, accessor.__arch!, accessor.__row)) {
+		throw new ECSError(
+			ECS_ERROR.REF_STALE,
+			`Field "${name}" was used through a ref or a cursor of entity ${accessor.__entity}, which left the row since. A flush, a despawn or a component add or remove moves rows. Make a new ref, or call at(entity) again`,
+			{ field: name, entity: accessor.__entity }
+		);
+	}
 	return c;
 }
 
@@ -270,11 +308,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	f64: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Float64Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Float64Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Float64Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Float64Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -282,11 +320,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	f32: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Float32Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Float32Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Float32Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Float32Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -294,11 +332,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	i32: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int32Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int32Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int32Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int32Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -306,11 +344,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	u32: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint32Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint32Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint32Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint32Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -318,11 +356,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	i16: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int16Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int16Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int16Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int16Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -330,11 +368,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	u16: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint16Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint16Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint16Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint16Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -342,11 +380,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	i8: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int8Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int8Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Int8Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int8Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -354,11 +392,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 	u8: (gid, name) => ({
 		get(this: Accessor) {
 			const cols = this.__cols;
-			return ((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint8Array)[this.__row];
+			return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint8Array)[this.__row];
 		},
 		set(this: Accessor, v: number) {
 			const cols = this.__cols;
-			((DEV ? checkedCol(cols, gid, name) : cols[gid]) as Uint8Array)[this.__row] = v;
+			((DEV ? checkedCol(this, gid, name) : cols[gid]) as Uint8Array)[this.__row] = v;
 		},
 		enumerable: true,
 		configurable: true
@@ -371,11 +409,11 @@ const ACCESSORS: Record<TypedArrayTag, AccessorFactory> = {
 const mixedAccessor: AccessorFactory = (gid, name) => ({
 	get(this: Accessor) {
 		const cols = this.__cols;
-		return readElemOf(DEV ? checkedCol(cols, gid, name) : cols[gid], this.__row);
+		return readElemOf(DEV ? checkedCol(this, gid, name) : cols[gid], this.__row);
 	},
 	set(this: Accessor, v: number) {
 		const cols = this.__cols;
-		writeElemOf(DEV ? checkedCol(cols, gid, name) : cols[gid], this.__row, v);
+		writeElemOf(DEV ? checkedCol(this, gid, name) : cols[gid], this.__row, v);
 	},
 	enumerable: true,
 	configurable: true
@@ -545,7 +583,7 @@ export function createSparseCursor<S extends ComponentSchema>(
 				ECS_ERROR.FIELD_NOT_REGISTERED,
 				`A component with a field named "${CURSOR_RESERVED}" cannot be read through a cursor, ` +
 					`the name collides with the cursor's own \`${CURSOR_RESERVED}(entity)\` method. Rename the ` +
-					`field, or read this component with getSparseField instead.`,
+					`field, or read this component with getField instead.`,
 				{ field: fieldNames[i] }
 			);
 		}

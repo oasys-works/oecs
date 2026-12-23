@@ -68,6 +68,7 @@ const SINGLE: Readonly<Record<string, CoreEntry>> = {
  * observe. Each reason states what would have to be true for the copy to
  * matter, and why it is not. */
 const DUPLICABLE: Readonly<Record<string, string>> = {
+	"core/ecs/component.ts": "handle constructors and id-range tests, pure functions over numbers",
 	"core/ecs/entity.ts": "packed-id codec, pure functions over numbers",
 	"core/ecs/event.ts":
 		"event keys and schema types, and two symbol factories a caller calls for itself",

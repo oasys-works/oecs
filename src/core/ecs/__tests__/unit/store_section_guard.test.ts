@@ -622,6 +622,14 @@ const ALLOWED: Allowed[] = [
 			"The only edge into the toggle section. The add and remove flushes mark which entities one flush round touched, and the toggle section settles the marks. The two are one mechanism under two banners."
 	},
 
+	{
+		from: S_STRUCTURAL,
+		to: O_SPARSE,
+		fields: ["_sparseStores"],
+		reason:
+			"A sparse command settles against a dense one in one table, sized to cover both id ranges."
+	},
+
 	// ---- Component observers.
 	{
 		from: S_OBSERVERS,

@@ -6,8 +6,8 @@
  * path), driven off the reverse index:
  *
  *   - `delete`, cascade-destroy every source (iteratively for chains and trees)
- *   - `clear`, drop the relation from every source. Sources survive
- *   - `keep`, leave it dangling (the default, reads stay safe).
+ *   - `clear`, drop the relation from every source. Sources survive (the default)
+ *   - `keep`, leave it dangling (reads stay safe).
  *
  * Covered across both cardinalities, both
  * destroy paths (immediate and deferred flush), a multi-level `delete` cascade,
@@ -255,10 +255,10 @@ describe("OnDeleteTarget = clear, sources survive, link dropped", () => {
 	});
 });
 
-describe("OnDeleteTarget = keep, default dangling behaviour", () => {
+describe("OnDeleteTarget = keep, dangling behaviour", () => {
 	it("leaves the source alive with a dangling, safe-to-read link", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation(); // default: keep
+		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
@@ -274,7 +274,7 @@ describe("OnDeleteTarget = keep, default dangling behaviour", () => {
 		expect(store.isAlive(dangling!)).toBe(false);
 	});
 
-	it("is the explicit-keep equivalent of the default", () => {
+	it("leaves it dangling on the immediate path too", () => {
 		const store = capStore();
 		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
@@ -349,7 +349,7 @@ describe("OnDeleteTarget. ECS surface", () => {
 describe("compactRelations, reverse-index reclaim under keep churn", () => {
 	it("drops an exclusive keep relation's dead-target reverse entry", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation(); // default: keep
+		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
@@ -371,7 +371,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 
 	it("drops a multi keep relation's dead-target reverse entry, leaving the forward set", () => {
 		const store = capStore();
-		const Likes = store.relations.registerRelation({ multi: true }); // keep default
+		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" }); // keep default
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		const live = store.createEntity();
@@ -403,7 +403,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 
 	it("is generation-precise, reclaims the dead key, keeps a recycled slot's live key", () => {
 		const store = capStore();
-		const Targets = store.relations.registerRelation();
+		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
 		const tgt = store.createEntity();
 		const src = store.createEntity();
 		store.relations.addRelation(src, Targets, tgt);
@@ -424,8 +424,8 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 
 	it("aggregates across relations and is idempotent", () => {
 		const store = capStore();
-		const A = store.relations.registerRelation();
-		const B = store.relations.registerRelation({ multi: true });
+		const A = store.relations.registerRelation({ onDeleteTarget: "keep" });
+		const B = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" });
 		const ta = store.createEntity();
 		const tb = store.createEntity();
 		const sa = store.createEntity();
@@ -447,7 +447,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 
 	it("is reachable through the ECS surface", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register();
+		const Targets = world.relations.register({ onDeleteTarget: "keep" });
 		const tgt = world.spawn();
 		const src = world.spawn();
 		world.relations.add(src, Targets, tgt);

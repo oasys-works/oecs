@@ -17,18 +17,21 @@ const scrambled = (n: number): number[] => Array.from({ length: n }, (_, i) => (
 
 function sparseWorld() {
 	const world = make();
-	const Wide = world.registerSparseComponent({
-		a: "i8",
-		b: "u8",
-		c: "i16",
-		d: "u16",
-		e: "i32",
-		f: "u32"
-	});
-	const Tag = world.registerSparseTag();
+	const Wide = world.registerComponent(
+		{
+			a: "i8",
+			b: "u8",
+			c: "i16",
+			d: "u16",
+			e: "i32",
+			f: "u32"
+		},
+		{ storage: "sparse" }
+	);
+	const Tag = world.registerTag({ storage: "sparse" });
 	const ids = Array.from({ length: 200 }, () => world.spawn());
 	for (const i of scrambled(200)) {
-		world.addSparse(ids[i], Wide, {
+		world.addComponent(ids[i], Wide, {
 			a: -i,
 			b: i,
 			c: -i * 100,
@@ -36,9 +39,9 @@ function sparseWorld() {
 			e: -i * 1_000_003,
 			f: i * 20_000_003
 		});
-		if (i % 3 === 0) world.addSparse(ids[i], Tag);
+		if (i % 3 === 0) world.addComponent(ids[i], Tag);
 	}
-	for (let i = 0; i < 200; i += 7) world.removeSparse(ids[i], Wide);
+	for (let i = 0; i < 200; i += 7) world.removeComponent(ids[i], Wide);
 	return { world, ids };
 }
 
@@ -89,13 +92,13 @@ describe("stateHash of sparse and relation data", () => {
 	it("follows a store that shrinks and grows between two digests", () => {
 		const build = (extra: boolean) => {
 			const world = make();
-			const S = world.registerSparseComponent({ v: "i32" });
+			const S = world.registerComponent({ v: "i32" }, { storage: "sparse" });
 			const ids = Array.from({ length: 300 }, () => world.spawn());
-			for (let i = 260; i < 300; i++) world.addSparse(ids[i], S, { v: i });
+			for (let i = 260; i < 300; i++) world.addComponent(ids[i], S, { v: i });
 			if (extra) {
-				for (let i = 0; i < 260; i++) world.addSparse(ids[i], S, { v: i });
+				for (let i = 0; i < 260; i++) world.addComponent(ids[i], S, { v: i });
 				world.snapshots.stateHash();
-				for (let i = 0; i < 260; i++) world.removeSparse(ids[i], S);
+				for (let i = 0; i < 260; i++) world.removeComponent(ids[i], S);
 			}
 			return world.snapshots.stateHash();
 		};
@@ -105,9 +108,9 @@ describe("stateHash of sparse and relation data", () => {
 	it("does not depend on the order in which members joined", () => {
 		const build = (order: number[]) => {
 			const world = make();
-			const S = world.registerSparseComponent({ v: "i32" });
+			const S = world.registerComponent({ v: "i32" }, { storage: "sparse" });
 			const ids = Array.from({ length: 2000 }, () => world.spawn());
-			for (const i of order) world.addSparse(ids[i], S, { v: i });
+			for (const i of order) world.addComponent(ids[i], S, { v: i });
 			return world.snapshots.stateHash();
 		};
 		for (const step of [1, 4, 40, 150]) {
@@ -161,23 +164,26 @@ describe("stateHash of sparse and relation data", () => {
 
 	it("does not allocate for each sparse member", async () => {
 		const world = make();
-		const S = world.registerSparseComponent({ v: "i32", w: "u32" });
-		for (let i = 0; i < 1000; i++) world.addSparse(world.spawn(), S, { v: i, w: 4e9 });
+		const S = world.registerComponent({ v: "i32", w: "u32" }, { storage: "sparse" });
+		for (let i = 0; i < 1000; i++) world.addComponent(world.spawn(), S, { v: i, w: 4e9 });
 		expect(await digestBytes(world)).toBeLessThan(2000);
 	});
 
 	it("does not allocate for each member when the fields have six types", async () => {
 		const world = make();
-		const S = world.registerSparseComponent({
-			c: "i32",
-			d: "u32",
-			e: "i16",
-			f: "u16",
-			g: "i8",
-			h: "u8"
-		});
+		const S = world.registerComponent(
+			{
+				c: "i32",
+				d: "u32",
+				e: "i16",
+				f: "u16",
+				g: "i8",
+				h: "u8"
+			},
+			{ storage: "sparse" }
+		);
 		const row = { c: -2e9, d: 4e9, e: -3e4, f: 6e4, g: -100, h: 200 };
-		for (let i = 0; i < 1000; i++) world.addSparse(world.spawn(), S, row);
+		for (let i = 0; i < 1000; i++) world.addComponent(world.spawn(), S, row);
 		expect(await digestBytes(world)).toBeLessThan(2000);
 	});
 

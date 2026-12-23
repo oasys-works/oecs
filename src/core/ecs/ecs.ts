@@ -73,23 +73,26 @@ import type { Plugin, PluginHost, PluginMemory, PluginsOf, SystemRoutePlanner } 
 import { Schedule } from "./schedule";
 import type { Phase, PhaseConfig, SchedulePhase } from "./phase";
 import type { Archetype, ArchetypeID } from "./archetype";
-import { Query, QueryBuilder } from "./query";
+import { assertDenseDef, composeQuery, Query, QueryBuilder } from "./query";
 import { QueryCache, type QueryResolver } from "./query_cache";
 import type { QueryTerms } from "./query_terms";
 import { SystemContext } from "./system_context";
-import type { EntityID, ReadonlyEntityIDArray } from "./entity";
+import type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./entity";
 import { entityNotAliveError } from "./entity";
 import { componentLabel } from "./debug_names";
 import {
 	createCursor,
 	createRef,
-	createSparseCursor,
+	rememberRow,
 	type ComponentCursor,
 	type ReadonlyComponentCursor,
 	type ReadonlyComponentRef
 } from "./ref";
+import { sparseCursor } from "./system_context";
 import type {
 	ComponentDef,
+	DenseComponentDef,
+	SparseComponentDef,
 	ComponentHandle,
 	ComponentRegisterOptions,
 	ComponentSchema,
@@ -99,8 +102,16 @@ import type {
 	StrictBundles,
 	DefsOf
 } from "./component";
-import { bundleDef, bundleValues } from "./component";
-import type { SparseComponentDef, SparseComponentID } from "./sparse_store";
+import {
+	bundleDef,
+	bundleValues,
+	isSparseDef,
+	SPARSE_ID_BASE,
+	type DenseOnly,
+	type HasDense,
+	type StorageKind
+} from "./component";
+import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import {
 	_INTERNAL_EMPTY_ACCESS,
@@ -116,7 +127,6 @@ import {
 	type SpawnsAccessDecl,
 	type RemovesAccessDecl,
 	type TransitionsAccessDecl,
-	type SparseAccessDecl,
 	type RelationsAccessDecl,
 	type ResourcesAccessDecl
 } from "./system";
@@ -304,6 +314,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	// second world from inside a system is a supported pattern, and its
 	// host-facade mutations must not trip this world's in-system guards.
 	private _updating = false;
+	private _started = false;
+	private _disposed = false;
 
 	// Fixed timestep accumulator
 	private _fixedTimestep: number;
@@ -550,7 +562,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	/**
-	 * Register a dense component and get back its typed handle. Record syntax
+	 * Register a component and get back its typed handle. Record syntax
 	 * gives per-field type control. The array shorthand types every field the
 	 * same (default `"f64"`, rejected on a `{ deterministic: true }` world,
 	 * pass an explicit integer type there). An empty schema `{}` is a
@@ -564,74 +576,60 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
 	 * const Hp = ecs.registerComponent(["current", "max"], "i32");
 	 * const Frozen = ecs.registerComponent({}, { name: "Frozen" }); // tag
+	 * const Cooldown = ecs.registerComponent({ until: "f64" }, { storage: "sparse" });
 	 * ecs.getField(e, Pos, "x"); // field names and types flow from the schema
 	 */
 	public registerComponent<S extends Record<string, TypedArrayTag>>(
 		schema: S,
-		opts?: ComponentRegisterOptions
-	): ComponentDef<S>;
+		opts: ComponentRegisterOptions<"sparse"> & { readonly storage: "sparse" }
+	): SparseComponentDef<S>;
+	public registerComponent<S extends Record<string, TypedArrayTag>>(
+		schema: S,
+		opts?: ComponentRegisterOptions<"dense">
+	): DenseComponentDef<S>;
 	// Overload 2: array shorthand (uniform type, defaults to "f64"). On a
 	// `{ deterministic: true }` world the "f64" default is rejected, pass
 	// an explicit integer type, e.g. `registerComponent(["x","y"], "i32")`.
+	public registerComponent<const F extends readonly string[]>(
+		fields: F,
+		opts: ComponentRegisterOptions<"sparse"> & { readonly storage: "sparse" }
+	): SparseComponentDef<{ readonly [K in F[number]]: "f64" }>;
+	public registerComponent<const F extends readonly string[], T extends TypedArrayTag>(
+		fields: F,
+		type: T,
+		opts: ComponentRegisterOptions<"sparse"> & { readonly storage: "sparse" }
+	): SparseComponentDef<{ readonly [K in F[number]]: T }>;
 	public registerComponent<const F extends readonly string[], T extends TypedArrayTag = "f64">(
 		fields: F,
 		type?: T,
-		opts?: ComponentRegisterOptions
-	): ComponentDef<{ readonly [K in F[number]]: T }>;
+		opts?: ComponentRegisterOptions<"dense">
+	): DenseComponentDef<{ readonly [K in F[number]]: T }>;
 	// Implementation
 	public registerComponent(
 		schemaOrFields: Record<string, TypedArrayTag> | readonly string[],
 		typeOrOpts?: TypedArrayTag | ComponentRegisterOptions,
 		opts?: ComponentRegisterOptions
 	): ComponentDef<any> {
+		const o = typeof typeOrOpts === "object" ? typeOrOpts : opts;
+		let schema = schemaOrFields as Record<string, TypedArrayTag>;
 		if (Array.isArray(schemaOrFields)) {
 			const t = typeof typeOrOpts === "string" ? typeOrOpts : "f64";
-			const schema: Record<string, TypedArrayTag> = Object.create(null);
-			for (const f of schemaOrFields) schema[f] = t;
-			return this._store.registerComponent(schema, opts?.name);
+			schema = Object.create(null) as Record<string, TypedArrayTag>;
+			for (const field of schemaOrFields) schema[field] = t;
 		}
-		const o = typeof typeOrOpts === "object" ? typeOrOpts : opts;
-		return this._store.registerComponent(schemaOrFields as Record<string, TypedArrayTag>, o?.name);
+		return o?.storage === "sparse"
+			? this._store.registerSparseComponent(schema, o.name)
+			: this._store.registerComponent(schema, o?.name);
 	}
 
-	// Overload 1: record syntax (per-field types)
-	public registerSparseComponent<S extends Record<string, TypedArrayTag>>(
-		schema: S,
-		opts?: ComponentRegisterOptions
-	): SparseComponentDef<S>;
-	// Overload 2: array shorthand (uniform type, defaults to "f64"). Same
-	// float ban as `registerComponent` on a `{ deterministic: true }` world.
-	public registerSparseComponent<
-		const F extends readonly string[],
-		T extends TypedArrayTag = "f64"
-	>(
-		fields: F,
-		type?: T,
-		opts?: ComponentRegisterOptions
-	): SparseComponentDef<{ readonly [K in F[number]]: T }>;
-	// Implementation
-	/** Register an out-of-identity sparse component. Mirrors
-	 * `registerComponent`, but the result lives in an engine-managed sparse set
-	 * outside the archetype mask: add and remove cause **no** archetype transition
-	 * and consume **no** identity bit (it does not count against the 128-component
-	 * cap). Use for churny or rarely-queried data (relation targets, cooldowns,
-	 * transient markers). */
-	public registerSparseComponent(
-		schemaOrFields: Record<string, TypedArrayTag> | readonly string[],
-		typeOrOpts?: TypedArrayTag | ComponentRegisterOptions,
-		opts?: ComponentRegisterOptions
-	): SparseComponentDef<any> {
-		if (Array.isArray(schemaOrFields)) {
-			const t = typeof typeOrOpts === "string" ? typeOrOpts : "f64";
-			const schema: Record<string, TypedArrayTag> = Object.create(null);
-			for (const f of schemaOrFields) schema[f] = t;
-			return this._store.registerSparseComponent(schema, opts?.name);
-		}
-		const o = typeof typeOrOpts === "object" ? typeOrOpts : opts;
-		return this._store.registerSparseComponent(
-			schemaOrFields as Record<string, TypedArrayTag>,
-			o?.name
-		);
+	public registerTag(
+		opts: ComponentRegisterOptions<"sparse"> & { readonly storage: "sparse" }
+	): SparseComponentDef<Record<string, never>>;
+	public registerTag(
+		opts?: ComponentRegisterOptions<"dense">
+	): DenseComponentDef<Record<string, never>>;
+	public registerTag(opts?: ComponentRegisterOptions): ComponentDef<any> {
+		return this.registerComponent({}, opts as ComponentRegisterOptions<"dense">);
 	}
 
 	/**
@@ -669,6 +667,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			if (template !== undefined) assertTemplate(template, "spawn");
 		}
 		if (template === undefined) return this._store.createEntity();
+		// Branches here, because a branch in the store body costs a dense spawn a tenth.
+		if (template.sparse !== null) return this._store.spawnSparse(template, overrides);
 		return this._store.spawn(template, overrides);
 	}
 
@@ -698,7 +698,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			const item = items[i] as BundleOrDef;
 			const def = bundleDef(item);
 			if (DEV) accessCheck.assertAdd(def);
-			this._store.addComponent(e, def, bundleValues(item));
+			if (isSparseDef(def)) this._store.addSparse(e, def, bundleValues(item));
+			else this._store.addComponent(e, def, bundleValues(item));
 		}
 		return e;
 	}
@@ -740,12 +741,23 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * process-global, so without it a system of world A mutating world B (a
 	 * supported pattern. B is not mid-iteration) would false-throw. */
 	private _assertOutsideSystem(op: string, alternative: string): void {
+		this._assertNotDisposed(op);
 		if (this._updating && accessCheck.current() !== null) {
 			const desc = accessCheck.current()!;
 			const name = desc.name ?? `system_${desc.id}`;
 			throw new ECSError(
 				ECS_ERROR.ACCESS_UNDECLARED,
 				`ecs.${op} was called from inside system '${name}'. The host ${op} is immediate, unsafe mid-iteration, and invisible to observers. Use ${alternative} instead`,
+				{ op }
+			);
+		}
+	}
+
+	private _assertNotDisposed(op: string): void {
+		if (this._disposed) {
+			throw new ECSError(
+				ECS_ERROR.WORLD_DISPOSED,
+				`ecs.${op} was called after ecs.dispose(). Make a new world with ECS.create`,
 				{ op }
 			);
 		}
@@ -820,7 +832,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._assertOutsideSystem("addComponent", "ctx.commands.add (deferred to the phase flush)");
 			accessCheck.assertAdd(def);
 		}
-		this._store.addComponent(entityId, def, values ?? bundleValues(item));
+		// Branches here, so sparse calls do not train the dense body in the store.
+		if (isSparseDef(def)) this._store.addSparse(entityId, def, values ?? bundleValues(item));
+		else this._store.addComponent(entityId, def, values ?? bundleValues(item));
 		return this;
 	}
 
@@ -854,7 +868,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			);
 			accessCheck.assertRemove(def);
 		}
-		this._store.removeComponent(entityId, def);
+		if (isSparseDef(def)) this._store.removeSparse(entityId, def);
+		else this._store.removeComponent(entityId, def);
 		return this;
 	}
 
@@ -879,10 +894,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * Takes an `ArchetypeID` (from `ArchetypeView.id`) rather than a concrete
 	 * `Archetype`, the concrete type is internal.
 	 */
-	public batchAddComponent(src: ArchetypeID, def: ComponentDef<Record<string, never>>): this;
+	public batchAddComponent(src: ArchetypeID, def: DenseComponentDef<Record<string, never>>): this;
 	public batchAddComponent<S extends ComponentSchema>(
 		src: ArchetypeID,
-		def: ComponentDef<S>,
+		def: DenseComponentDef<S>,
 		values: CompleteFieldValues<S>
 	): this;
 	public batchAddComponent(
@@ -896,6 +911,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				"ctx.commands.add per entity, or the batch after update() returns"
 			);
 			accessCheck.assertAdd(def);
+			assertDenseDef(def, "batchAddComponent");
 		}
 		this._store.batchAddComponent(src, def, values);
 		return this;
@@ -907,13 +923,14 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 *
 	 * Takes an `ArchetypeID`, from `ArchetypeView.id`. See `batchAddComponent`.
 	 */
-	public batchRemoveComponent(src: ArchetypeID, def: ComponentDef): this {
+	public batchRemoveComponent(src: ArchetypeID, def: DenseComponentDef): this {
 		if (DEV) {
 			this._assertOutsideSystem(
 				"batchRemoveComponent",
 				"ctx.commands.remove per entity, or the batch after update() returns"
 			);
 			accessCheck.assertRemove(def);
+			assertDenseDef(def, "batchRemoveComponent");
 		}
 		this._store.batchRemoveComponent(src, def);
 		return this;
@@ -929,8 +946,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("getField", entityId, componentLabel(def));
 		}
+		const id = def.id;
+		if (id >= SPARSE_ID_BASE)
+			return this._store.getSparseField(entityId, def as SparseComponentDef, field);
 		const arch = this._store.resolveEntity(entityId);
-		return arch.readField(this._store.resolvedRow, def.id, field);
+		return arch.readField(this._store.resolvedRow, id, field);
 	}
 
 	/** Host-side parity with `SystemContext.refRead`: a
@@ -945,11 +965,12 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * row-swap so the old ref silently reads *another entity's* data. The ref is
 	 * only valid until the next structural mutation. Treat it as an immediate
 	 * single-expression read and re-create it after any structural change. */
-	public refRead<S extends ComponentSchema>(
-		def: ComponentDef<S>,
+	public refRead<S extends ComponentSchema, K extends StorageKind>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		entityId: EntityID
 	): ReadonlyComponentRef<S> {
 		if (DEV) {
+			assertDenseDef(def, "refRead");
 			accessCheck.assertRead(def);
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("refRead", entityId, componentLabel(def));
@@ -963,7 +984,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				{ component: def.id, entity: entityId }
 			);
 		// ! safe in prod (dev guard above): _accCols is populated for all components with fields in this archetype
-		return createRef<S>(arch.accessorColumns[def.id]!, row);
+		const ref = createRef<S>(arch.accessorColumns[def.id]!, row);
+		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
+		return ref;
 	}
 
 	/**
@@ -989,6 +1012,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * the set. A column walk resolves nothing for each row, so it stays quicker
 	 * than a cursor, a cursor removes the allocation, not the resolution.
 	 *
+	 * A sparse component has no row to resolve, so its cursor is the fastest read
+	 * by id. In production `at()` does not test membership: test `hasComponent`
+	 * first when the component can be absent.
+	 *
 	 * Mutable, every `at()` stamps the component's change tick, like `ctx.ref`.
 	 * See `cursorRead` for the read-only variant.
 	 *
@@ -999,6 +1026,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 */
 	public cursor<S extends ComponentSchema>(def: ComponentDef<S>): ComponentCursor<S> {
 		if (DEV) accessCheck.assertWrite(def);
+		if (isSparseDef(def)) return sparseCursor<S>(this._store, def, true);
 		return createCursor<S>(
 			this._store.componentFieldNames(def),
 			this._store.cursorBinder(def, true)
@@ -1009,64 +1037,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * same caveat as `refRead` (the setters exist on the shared prototype). */
 	public cursorRead<S extends ComponentSchema>(def: ComponentDef<S>): ReadonlyComponentCursor<S> {
 		if (DEV) accessCheck.assertRead(def);
+		if (isSparseDef(def)) return sparseCursor<S>(this._store, def, false);
 		return createCursor<S>(
 			this._store.componentFieldNames(def),
 			this._store.cursorBinder(def, false)
 		) as ReadonlyComponentCursor<S>;
 	}
 
-	/**
-	 * A re-pointable single-entity cursor over a sparse component, the sparse
-	 * sibling of {@link cursor}, and the fastest read by id the engine has.
-	 *
-	 * A sparse component's columns are indexed by entity index, so `at(entity)`
-	 * writes one field and a field access is one load: there is no archetype
-	 * and no row to resolve, which is what a dense cursor must do on every
-	 * `at()`. Make the cursor one time and move it in the loop:
-	 *
-	 *   const hp = ecs.sparseCursor(Health);
-	 *   for (let i = 0; i < ids.length; i++) {
-	 *     hp.at(ids[i]);
-	 *     hp.current -= damage[i];
-	 *   }
-	 *
-	 * Mutable, like `cursor`. Once the component keeps row ticks
-	 * (`trackRows`, or an entity-level `onSet`), `at()` records the entity for
-	 * them, as the dense cursor does. See `sparseCursorRead` for the read-only
-	 * variant.
-	 *
-	 * **Membership:** in development `at()` throws when the entity is dead or
-	 * does not hold the component. In production it does not test, and a read
-	 * then gives whatever the column holds at that index. Test with `hasSparse`
-	 * first when the component can be absent.
-	 */
-	public sparseCursor<S extends ComponentSchema>(def: SparseComponentDef<S>): ComponentCursor<S> {
-		if (DEV) accessCheck.assertSparseWrite(def);
-		return createSparseCursor<S>(
-			this._store.sparseFieldNames(def),
-			this._store.sparseAccessorColumns(def),
-			this._store.sparseCursorCheck(def, true),
-			this._store.sparseTickPlane(def),
-			this._store
-		);
-	}
-
-	/** Read-only {@link sparseCursor}. Advisory only, same caveat as
-	 * `cursorRead` (the setters exist on the shared prototype). */
-	public sparseCursorRead<S extends ComponentSchema>(
-		def: SparseComponentDef<S>
-	): ReadonlyComponentCursor<S> {
-		if (DEV) accessCheck.assertSparseRead(def);
-		return createSparseCursor<S>(
-			this._store.sparseFieldNames(def),
-			this._store.sparseAccessorColumns(def),
-			this._store.sparseCursorCheck(def, false)
-		) as ReadonlyComponentCursor<S>;
-	}
-
 	/** Total sibling of {@link getField}: `undefined` when the
-	 * entity is dead or doesn't hold the component, instead of a dev throw and a
-	 * prod garbage read. The safe way to probe-and-read in one call:
+	 * entity is dead or doesn't hold the component, instead of a throw. The safe way to probe-and-read in one call:
 	 * `ecs.tryGetField(e, Health, "current") ?? 0`. */
 	public tryGetField<S extends ComponentSchema>(
 		entityId: EntityID,
@@ -1074,6 +1053,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		field: string & keyof S
 	): number | undefined {
 		if (DEV) accessCheck.assertRead(def);
+		if (isSparseDef(def))
+			return this._store.hasSparse(entityId, def)
+				? this._store.getSparseField(entityId, def, field)
+				: undefined;
 		if (!this._store.hasComponent(entityId, def)) return undefined;
 		const arch = this._store.resolveEntity(entityId);
 		return arch.readField(this._store.resolvedRow, def.id, field);
@@ -1088,6 +1071,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		if (DEV) {
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("setField", entityId, componentLabel(def));
+		}
+		if (isSparseDef(def)) {
+			if (DEV) accessCheck.assertWrite(def);
+			this._store.setSparseField(entityId, def, field, value);
+			return;
 		}
 		const arch = this._store.resolveEntity(entityId);
 		const row = this._store.resolvedRow;
@@ -1139,10 +1127,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// a BitSet + backing `number[]` per `ecs.query(...)` call.
 		const mask = this._scratchMask;
 		mask.words.fill(0);
-		for (let i = 0; i < defs.length; i++) {
-			mask.set(defs[i].id);
-		}
-		return this.resolveQuery(mask, null, null, defs);
+		return composeQuery(this, mask, defs);
 	}
 
 	public nextQueryId(): number {
@@ -1259,13 +1244,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		Rm extends RemovesAccessDecl = readonly never[],
 		De extends boolean = false,
 		Tr extends TransitionsAccessDecl = readonly never[],
-		SR extends SparseAccessDecl = readonly never[],
-		SW extends SparseAccessDecl = readonly never[],
 		RR extends RelationsAccessDecl = readonly never[],
 		RW extends RelationsAccessDecl = readonly never[],
 		QR extends ResourcesAccessDecl = readonly never[],
 		QW extends ResourcesAccessDecl = readonly never[]
-	>(config: TypedSystemConfig<R, W, Sp, Rm, De, Tr, SR, SW, RR, RW, QR, QW>): SystemDescriptor;
+	>(config: TypedSystemConfig<R, W, Sp, Rm, De, Tr, RR, RW, QR, QW>): SystemDescriptor;
 	// any: overload implementation must unify bare fn, (fn, queryFn), SystemConfig,
 	// and the typed config (whose all-`any` instantiation stands in for every
 	// literal inference).
@@ -1274,7 +1257,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			| ((q: Query<any>, ctx: SystemContext, dt: number) => void)
 			| SystemFn
 			| SystemConfig
-			| TypedSystemConfig<any, any, any, any, any, any, any, any, any, any, any, any, any>,
+			| TypedSystemConfig<any, any, any, any, any, any, any, any, any, any, any>,
 		queryFn?: (qb: QueryBuilder) => Query<any>
 	): SystemDescriptor {
 		let config: SystemConfig;
@@ -1295,6 +1278,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 		// Declared-access lint: catch a `queries` declaration that outruns
 		// `reads ∪ writes` at registration, before the system's first iteration.
+		if (DEV) this._assertNotDisposed("registerSystem");
 		if (DEV) _assertQueriesDeclared(config);
 		if (DEV) _assertSystemRunnable(config);
 
@@ -1316,6 +1300,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	public removeSystem(system: SystemDescriptor): this {
+		if (!this._systems.has(system)) {
+			if (DEV && !this._disposed) {
+				throw new ECSError(
+					ECS_ERROR.SYSTEM_NOT_REGISTERED,
+					`removeSystem: this world does not hold system '${system.name ?? `system_${system.id}`}'. It belongs to another world, or it was already removed`
+				);
+			}
+			return this;
+		}
 		this._schedule.removeSystem(system);
 		system.onRemoved?.();
 		this._systems.delete(system);
@@ -1339,6 +1332,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * ecs.update(1 / 60); // now tick every frame
 	 */
 	public startup(): void {
+		if (DEV) {
+			this._assertNotDisposed("startup");
+			if (this._started) {
+				throw new ECSError(
+					ECS_ERROR.STARTUP_REPEATED,
+					"ecs.startup() already ran. Call it once, before the first update()"
+				);
+			}
+		}
 		// Archetype prewarm, walk every registered system's `spawns` +
 		// `transitions` to compute the archetype closure they can produce,
 		// and plant the whole set in a single `extendColumnStore` call. After
@@ -1360,6 +1362,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				}
 			}
 			this._schedule.runStartup(this._ctx);
+			if (DEV) this._started = true;
 		} finally {
 			if (DEV) this._updating = false;
 		}
@@ -1371,6 +1374,17 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// at its tail, and a first-frame `PRE_UPDATE` or `UPDATE` reader sees it as if
 		// emitted this frame. Mirrors `update()`'s tail.
 		if (this._store.hasEvents) this._store.events.clear();
+	}
+
+	private _assertNoStartupWork(): void {
+		let waiting = this._schedule.hasStartupSystems();
+		for (const system of this._systems) waiting ||= system.onAdded !== undefined;
+		if (waiting) {
+			throw new ECSError(
+				ECS_ERROR.STARTUP_SKIPPED,
+				"ecs.update() ran before ecs.startup(), and this world has a startup system or an onAdded hook. Call ecs.startup() first"
+			);
+		}
 	}
 
 	/** Compute the archetype closure from every registered system's and
@@ -1407,6 +1421,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * requestAnimationFrame(frame);
 	 */
 	public update(dt: number): void {
+		if (DEV) {
+			this._assertNotDisposed("update");
+			if (!this._started) this._assertNoStartupWork();
+		}
 		validateDeltaTime(dt);
 		const clock = this._store.frameClock;
 		let settled = false;
@@ -1509,6 +1527,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	public dispose(): void {
+		if (this._disposed) return;
+		this._disposed = true;
 		// The workers hold the store bytes and keep the process alive, so they
 		// stop with the world. `dispose` is synchronous and the stop is not, so
 		// the plugin starts it here and a caller that wants the end awaits
@@ -1638,16 +1658,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.archetypeCount;
 	}
 
-	public registerTag(): ComponentDef<Record<string, never>> {
-		return this._store.registerComponent({} as Record<string, never>);
-	}
-
-	/** Register a sparse tag (empty schema), membership only, no data. */
-	public registerSparseTag(): SparseComponentDef<Record<string, never>> {
-		return this._store.registerSparseComponent({} as Record<string, never>);
-	}
-
-	public isAlive(entityId: EntityID): boolean {
+	public isAlive(entityId: EntityID): boolean;
+	public isAlive(entityId: StoredEntity): entityId is EntityID;
+	public isAlive(entityId: StoredEntity): boolean {
 		return this._store.isAlive(entityId);
 	}
 
@@ -1655,60 +1668,23 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.entityCount;
 	}
 
-	public hasComponent(entityId: EntityID, def: ComponentDef): boolean {
+	// No sparse branch in here: V8 stops peeling a loop over this call with one,
+	// and each test then costs a third more.
+	public hasComponent<D extends ComponentDef<any>>(
+		entityId: EntityID,
+		def: D & HasDense<D>
+	): boolean {
 		return this._store.hasComponent(entityId, def);
+	}
+
+	public hasSparse(entityId: EntityID, def: SparseComponentDef<any>): boolean {
+		return this._store.hasSparse(entityId, def);
 	}
 
 	/** Whether `entityId` is currently disabled. Toggle with `disable` or `enable`
 	 * (immediate, above the band. They carry the in-system dev guard). */
 	public isDisabled(entityId: EntityID): boolean {
 		return this._store.isDisabled(entityId);
-	}
-
-	// --- Sparse (out-of-identity) component operations ---
-	// Mutating a sparse component causes no archetype transition, so these are
-	// immediate (no deferred buffer) and safe mid-tick. They never reallocate
-	// an archetype or move a dense row.
-
-	public addSparse(entityId: EntityID, def: SparseComponentDef<Record<string, never>>): this;
-	public addSparse<S extends ComponentSchema>(
-		entityId: EntityID,
-		def: SparseComponentDef<S>,
-		values: CompleteFieldValues<S>
-	): this;
-	public addSparse(
-		entityId: EntityID,
-		def: SparseComponentDef,
-		values?: Record<string, number>
-	): this {
-		this._store.addSparse(entityId, def, values);
-		return this;
-	}
-
-	public removeSparse(entityId: EntityID, def: SparseComponentDef): this {
-		this._store.removeSparse(entityId, def);
-		return this;
-	}
-
-	public hasSparse(entityId: EntityID, def: SparseComponentDef): boolean {
-		return this._store.hasSparse(entityId, def);
-	}
-
-	public getSparseField<S extends ComponentSchema>(
-		entityId: EntityID,
-		def: SparseComponentDef<S>,
-		field: string & keyof S
-	): number {
-		return this._store.getSparseField(entityId, def, field);
-	}
-
-	public setSparseField<S extends ComponentSchema>(
-		entityId: EntityID,
-		def: SparseComponentDef<S>,
-		field: string & keyof S,
-		value: number
-	): void {
-		this._store.setSparseField(entityId, def, field, value);
 	}
 
 	public getLastRunTick(): number {
@@ -1841,7 +1817,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * write. Never turned off. Idempotent. A sparse component keeps one tick
 	 * for each entity index instead, read through `ctx.sparseChanged`.
 	 */
-	public trackRows(def: ComponentHandle | SparseComponentDef): void {
+	public trackRows(def: ComponentHandle): void {
 		this._store.trackRows(def);
 	}
 

@@ -249,19 +249,20 @@ const MUTANTS = [
 	{
 		id: "cascade-not-transitive",
 		what: 'the "delete" policy destroys the target but not its sources',
-		find: `      if (rs.onDeleteTarget === "delete") {
-        for (let i = 0; i < sources.length; i++) cascade.push(sources[i]);
-        continue;
-      }`,
-		to: `      if (rs.onDeleteTarget === "delete") {
-        continue;
-      }`
+		find: `      for (let i = 0; i < sources.length; i++) cascade.push(sources[i]);`,
+		to: `      if (sources.length < 0) cascade.push(sources[0]);`
 	},
 	{
 		id: "clear-policy-noop",
 		what: 'the "clear" policy leaves the relation on every source when a target dies',
-		find: `      for (let i = 0; i < sources.length; i++) rs.unlink(sources[i], targetId);`,
-		to: `      if (sources.length < 0) rs.unlink(sources[0], targetId);`
+		find: `        rs.clearTarget(targetId);`,
+		to: `        if (rs.onDeleteTarget === "keep") rs.clearTarget(targetId);`
+	},
+	{
+		id: "target-mark-never-set",
+		what: "a link does not mark its target, so a despawn skips the cleanup",
+		find: `      if (this._marks !== null) this._marks.set(getEntityIndex(tgt));`,
+		to: `      if (this._marks !== null && false) this._marks.set(getEntityIndex(tgt));`
 	},
 	{
 		id: "multi-forward-set-keeps-dead",
@@ -461,11 +462,10 @@ const MUTANTS = [
 		// exclusive one, so the test below selects the exclusive ports of the net.
 		id: "clear-leaves-dead-reverse-key",
 		what: 'the "clear" policy clears the forward link and leaves the reverse key of the dead target',
-		find: `      for (let i = 0; i < sources.length; i++) rs.unlink(sources[i], targetId);`,
-		to: `      for (let i = 0; i < sources.length; i++) {
-        if (rs._forward === void 0) rs._store.remove(getEntityIndex(sources[i]));
-        else rs.unlink(sources[i], targetId);
-      }`
+		find: `    this._reverse.delete(tgt);
+    if (set.size === 1) {`,
+		to: `    if (this._forward !== void 0) this._reverse.delete(tgt);
+    if (set.size === 1) {`
 	},
 
 	// ── the walk over a deep chain ──────────────────────────────────────────
@@ -499,9 +499,9 @@ const MUTANTS = [
 		what: "ctx.ref does not stamp the change tick",
 		find: `    arch.changedTick[def.id] = this._store.changeTick;
     if (this._store.anyDirtyTracked) this._store.noteSet(def.id, arch, row, entityId);
-    return createRef(arch.accessorColumns[def.id], row);`,
+    const ref = createRef(arch.accessorColumns[def.id], row);`,
 		to: `    if (this._store.anyDirtyTracked) this._store.noteSet(def.id, arch, row, entityId);
-    return createRef(arch.accessorColumns[def.id], row);`
+    const ref = createRef(arch.accessorColumns[def.id], row);`
 	},
 	{
 		// `relations.remove(src, R)` with no target must remove each target of that
@@ -551,13 +551,11 @@ const MUTANTS = [
 		// by element, so the model sees it.
 		id: "ctx-remove-relation-drops-the-target",
 		what: "ctx.removeRelation removes every target instead of the named one",
-		find: `  removeRelation(src, def, tgt) {
-    if (DEV) accessCheck.assertRelationWrite(def);
+		find: `    if (DEV) accessCheck.assertRelationWrite(def);
     this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);
     return this;
   }`,
-		to: `  removeRelation(src, def, tgt) {
-    if (DEV) accessCheck.assertRelationWrite(def);
+		to: `    if (DEV) accessCheck.assertRelationWrite(def);
     this._store.requireRelations("ctx.removeRelation").removeRelation(src, def);
     return this;
   }`

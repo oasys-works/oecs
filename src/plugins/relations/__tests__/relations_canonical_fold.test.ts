@@ -125,8 +125,8 @@ describe("relations canonical fold, single source of truth", () => {
 
 	it("compactRelations reclaims dead-target reverse entries without changing stateHash or pairsOf", () => {
 		const store = capStore({ deterministic: true });
-		const Likes = store.relations.registerRelation({ multi: true }); // default keep policy
-		const Targets = store.relations.registerRelation({ exclusive: true }); // default keep policy
+		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" });
+		const Targets = store.relations.registerRelation({ exclusive: true, onDeleteTarget: "keep" });
 		const s0 = store.createEntity();
 		const s1 = store.createEntity();
 		const victim = store.createEntity();

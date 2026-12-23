@@ -21,35 +21,38 @@ import type { SystemContext } from "../../system_context";
 describe("id-indexed sparse store", () => {
 	it("converts a value as the field's type converts", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
-		const S = ecs.registerSparseComponent({ a: "u8", b: "i16", c: "f32", d: "f64" });
+		const S = ecs.registerComponent(
+			{ a: "u8", b: "i16", c: "f32", d: "f64" },
+			{ storage: "sparse" }
+		);
 		const e = ecs.spawn();
-		ecs.addSparse(e, S, { a: 300, b: -40000, c: 0.1, d: 0.1 });
-		expect(ecs.getSparseField(e, S, "a")).toBe(300 & 0xff);
-		expect(ecs.getSparseField(e, S, "b")).toBe((-40000 << 16) >> 16);
-		expect(ecs.getSparseField(e, S, "c")).toBe(Math.fround(0.1));
-		expect(ecs.getSparseField(e, S, "d")).toBe(0.1);
-		ecs.setSparseField(e, S, "a", -1);
-		expect(ecs.getSparseField(e, S, "a")).toBe(255);
+		ecs.addComponent(e, S, { a: 300, b: -40000, c: 0.1, d: 0.1 });
+		expect(ecs.getField(e, S, "a")).toBe(300 & 0xff);
+		expect(ecs.getField(e, S, "b")).toBe((-40000 << 16) >> 16);
+		expect(ecs.getField(e, S, "c")).toBe(Math.fround(0.1));
+		expect(ecs.getField(e, S, "d")).toBe(0.1);
+		ecs.setField(e, S, "a", -1);
+		expect(ecs.getField(e, S, "a")).toBe(255);
 		// An omitted field is 0, as before.
 		const f = ecs.spawn();
-		ecs.addSparse(f, S, { a: 1 } as never);
-		expect(ecs.getSparseField(f, S, "d")).toBe(0);
+		ecs.addComponent(f, S, { a: 1 } as never);
+		expect(ecs.getField(f, S, "d")).toBe(0);
 	});
 
 	it("grows past the initial capacity, and a cursor made before the grow reads the live columns", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
-		const S = ecs.registerSparseComponent({ v: "i32" });
-		const c = ecs.sparseCursorRead(S);
+		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
+		const c = ecs.cursorRead(S);
 		// Spawn well past the initial capacity of a store (64), with holes.
 		const ids = ecs.spawnMany(ecs.template(), 5000);
-		for (let i = 0; i < ids.length; i += 7) ecs.addSparse(ids[i], S, { v: i });
+		for (let i = 0; i < ids.length; i += 7) ecs.addComponent(ids[i], S, { v: i });
 		for (let i = 0; i < ids.length; i += 7) {
-			expect(ecs.getSparseField(ids[i], S, "v")).toBe(i);
+			expect(ecs.getField(ids[i], S, "v")).toBe(i);
 			expect(c.at(ids[i]).v).toBe(i);
 		}
 		for (let i = 1; i < ids.length; i += 7) expect(ecs.hasSparse(ids[i], S)).toBe(false);
 		// Remove every other member: membership and the others' data hold.
-		for (let i = 0; i < ids.length; i += 14) ecs.removeSparse(ids[i], S);
+		for (let i = 0; i < ids.length; i += 14) ecs.removeComponent(ids[i], S);
 		for (let i = 0; i < ids.length; i += 7) {
 			expect(ecs.hasSparse(ids[i], S)).toBe(i % 14 !== 0);
 			if (i % 14 !== 0) expect(c.at(ids[i]).v).toBe(i);
@@ -63,15 +66,15 @@ describe("id-indexed sparse store", () => {
 	it("a sparse cursor writes through, and a walk sees a remove made during the walk", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
 		const Pos = ecs.registerComponent({ x: "f64" });
-		const S = ecs.registerSparseComponent({ v: "f64" });
+		const S = ecs.registerComponent({ v: "f64" }, { storage: "sparse" });
 		const ids = ecs.spawnMany(ecs.template(Pos({ x: 0 })), 10);
-		for (let i = 0; i < 10; i++) ecs.addSparse(ids[i], S, { v: i });
-		const w = ecs.sparseCursor(S);
+		for (let i = 0; i < 10; i++) ecs.addComponent(ids[i], S, { v: i });
+		const w = ecs.cursor(S);
 		for (let i = 0; i < 10; i++) {
 			w.at(ids[i]);
 			w.v = w.v * 2;
 		}
-		for (let i = 0; i < 10; i++) expect(ecs.getSparseField(ids[i], S, "v")).toBe(i * 2);
+		for (let i = 0; i < 10; i++) expect(ecs.getField(ids[i], S, "v")).toBe(i * 2);
 
 		// The documented form of a walk that edits the driving term: hold the
 		// edits and apply them after. Every member is seen one time, and the
@@ -81,18 +84,18 @@ describe("id-indexed sparse store", () => {
 		const toRemove: number[] = [];
 		ecs
 			.query(Pos)
-			.andSparse(S)
+			.and(S)
 			.forEachEntity((e) => {
-				seen.push(ecs.getSparseField(e, S, "v"));
+				seen.push(ecs.getField(e, S, "v"));
 				toRemove.push(e);
 			});
-		for (const e of toRemove) ecs.removeSparse(e as never, S);
+		for (const e of toRemove) ecs.removeComponent(e as never, S);
 		expect(seen.length).toBe(10);
 		expect(new Set(seen).size).toBe(10);
 		let left = 0;
 		ecs
 			.query(Pos)
-			.andSparse(S)
+			.and(S)
 			.forEachEntity(() => left++);
 		expect(left).toBe(0);
 	});
@@ -104,9 +107,9 @@ describe("id-indexed sparse store", () => {
 				plugins: [snapshots()]
 			});
 			const Pos = ecs.registerComponent({ x: "i32" });
-			const S = ecs.registerSparseComponent({ a: "u8", b: "i32" });
+			const S = ecs.registerComponent({ a: "u8", b: "i32" }, { storage: "sparse" });
 			const ids = ecs.spawnMany(ecs.template(Pos({ x: 1 })), 100);
-			for (const i of order) ecs.addSparse(ids[i], S, { a: i * 3, b: -(i + 1) });
+			for (const i of order) ecs.addComponent(ids[i], S, { a: i * 3, b: -(i + 1) });
 			return { ecs, S, ids };
 		};
 		const asc = Array.from({ length: 100 }, (_, i) => i).filter((i) => i % 3 === 0);
@@ -119,8 +122,8 @@ describe("id-indexed sparse store", () => {
 		c.ecs.snapshots.restoreSparse(bytes);
 		for (const i of asc) {
 			expect(c.ecs.hasSparse(c.ids[i], c.S)).toBe(true);
-			expect(c.ecs.getSparseField(c.ids[i], c.S, "a")).toBe((i * 3) & 0xff);
-			expect(c.ecs.getSparseField(c.ids[i], c.S, "b")).toBe(-(i + 1));
+			expect(c.ecs.getField(c.ids[i], c.S, "a")).toBe((i * 3) & 0xff);
+			expect(c.ecs.getField(c.ids[i], c.S, "b")).toBe(-(i + 1));
 		}
 		expect(c.ecs.snapshots.stateHash()).toBe(a.ecs.snapshots.stateHash());
 	});
@@ -128,12 +131,12 @@ describe("id-indexed sparse store", () => {
 	it("the sparse cursor names a dead entity, a non-member, and an undeclared access under DEV", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
 		const Pos = ecs.registerComponent({ x: "f64" });
-		const S = ecs.registerSparseComponent({ v: "f64" });
-		const T = ecs.registerSparseComponent({ w: "f64" });
+		const S = ecs.registerComponent({ v: "f64" }, { storage: "sparse" });
+		const T = ecs.registerComponent({ w: "f64" }, { storage: "sparse" });
 		const e = ecs.spawn(ecs.template(Pos({ x: 0 })));
 		const f = ecs.spawn(ecs.template(Pos({ x: 0 })));
-		ecs.addSparse(e, S, { v: 1 });
-		const c = ecs.sparseCursorRead(S);
+		ecs.addComponent(e, S, { v: 1 });
+		const c = ecs.cursorRead(S);
 		expect(c.at(e).v).toBe(1);
 		let err: unknown;
 		try {
@@ -150,13 +153,12 @@ describe("id-indexed sparse store", () => {
 		let declared = -1;
 		let undeclared: unknown;
 		const sys = ecs.registerSystem({
-			reads: [],
+			reads: [S],
 			writes: [],
-			sparseReads: [S],
 			fn(ctx: SystemContext) {
-				declared = ctx.sparseCursorRead(S).at(e).v;
+				declared = ctx.cursorRead(S).at(e).v;
 				try {
-					(ctx as unknown as { sparseCursorRead: (d: unknown) => unknown }).sparseCursorRead(T);
+					(ctx as unknown as { cursorRead: (d: unknown) => unknown }).cursorRead(T);
 				} catch (x) {
 					undeclared = x;
 				}
@@ -175,7 +177,9 @@ describe("reserved accessor field names", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
 		for (const name of ["__cols", "__row"]) {
 			expect(() => ecs.registerComponent({ [name]: "f64" })).toThrow(ECSError);
-			expect(() => ecs.registerSparseComponent({ [name]: "f64" })).toThrow(ECSError);
+			expect(() => ecs.registerComponent({ [name]: "f64" }, { storage: "sparse" })).toThrow(
+				ECSError
+			);
 		}
 		// A near miss is a normal field.
 		const A = ecs.registerComponent({ _cols: "f64", row: "i32" });

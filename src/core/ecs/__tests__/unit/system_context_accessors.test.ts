@@ -56,27 +56,27 @@ describe("ctx.cursorRead", () => {
 	});
 });
 
-describe("ctx.sparseCursor", () => {
+describe("ctx.cursor over a sparse component", () => {
 	it("writes through the cursor, and refuses a component declared read-only", () => {
 		const ecs = ECS.create({ plugins: [relations()] });
-		const S = ecs.registerSparseComponent({ v: "f64" }, { name: "S" });
-		const T = ecs.registerSparseComponent({ v: "f64" }, { name: "T" });
+		const S = ecs.registerComponent({ v: "f64" }, { storage: "sparse", name: "S" });
+		const T = ecs.registerComponent({ v: "f64" }, { storage: "sparse", name: "T" });
 		const e = ecs.spawn();
-		ecs.addSparse(e, S, { v: 1 });
+		ecs.addComponent(e, S, { v: 1 });
 
 		let readOnly: unknown;
-		// `T` sits in `sparseReads` only, so the write cursor must refuse it.
-		const access = { ...openAccess([], [], [S]), sparseReads: [S, T], sparseWrites: [S] };
+		// `T` sits in `reads` only, so the write cursor must refuse it.
+		const access = { ...openAccess([S]), reads: [S, T] };
 		inSystem(ecs, access, (ctx) => {
-			ctx.sparseCursor(S).at(e).v = 9;
+			ctx.cursor(S).at(e).v = 9;
 			try {
-				(ctx as unknown as { sparseCursor: (d: unknown) => unknown }).sparseCursor(T);
+				(ctx as unknown as { cursor: (d: unknown) => unknown }).cursor(T);
 			} catch (err) {
 				readOnly = err;
 			}
 		});
 
-		expect(ecs.getSparseField(e, S, "v")).toBe(9);
+		expect(ecs.getField(e, S, "v")).toBe(9);
 		expect(readOnly).toBeInstanceOf(ECSError);
 	});
 });
@@ -100,7 +100,7 @@ describe("ctx.targetsOf and ctx.sourcesOf", () => {
 			targetsOf: (e: unknown, d: unknown) => unknown;
 			sourcesOf: (e: unknown, d: unknown) => unknown;
 		};
-		inSystem(ecs, openAccess([], [], [], [Likes]), (ctx) => {
+		inSystem(ecs, openAccess([], [], [Likes]), (ctx) => {
 			targets = ctx.targetsOf(src, Likes).map(Number);
 			sources = ctx.sourcesOf(t1, Likes).map(Number);
 			try {

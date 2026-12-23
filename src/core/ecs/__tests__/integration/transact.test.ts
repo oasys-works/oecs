@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
-import type { EntityID } from "../../entity";
+import type { EntityID, StoredEntity } from "../../entity";
 import type { SystemContext } from "../../system_context";
 import { ECS_ERROR } from "../../utils/error";
 import { eventKey, signalKey } from "../../event";
@@ -58,7 +58,7 @@ function lockstepWorld(seed: number, float: boolean) {
 	const A = world.registerComponent({ x: type, y: "i16" } as { x: "f64"; y: "i16" });
 	const B = world.registerComponent({ z: type } as { z: "f64" });
 	const T = world.registerTag();
-	const S = world.registerSparseComponent({ s: type } as { s: "f64" });
+	const S = world.registerComponent({ s: type } as { s: "f64" }, { storage: "sparse" });
 	const Parent = world.relations.register({ onDeleteTarget: "delete" });
 	const Likes = world.relations.register({ multi: true, onDeleteTarget: "clear" });
 	world.events.register(Hit, ["v"]);
@@ -68,7 +68,7 @@ function lockstepWorld(seed: number, float: boolean) {
 	const all = world.query(A).includeDisabled();
 	const bs = world.query(B).includeDisabled();
 	const changedA = world.query(A).changed(A);
-	const sparse = world.query().andSparse(S);
+	const sparse = world.query().and(S);
 
 	const log: unknown[] = [];
 	const fault = { left: -1, seen: 0 };
@@ -79,7 +79,7 @@ function lockstepWorld(seed: number, float: boolean) {
 	const num = (pick: (n: number) => number) =>
 		float ? pick(1 << 30) / 7 : pick(1 << 30) - (1 << 29);
 
-	const observe = (name: string) => (e: EntityID) => {
+	const observe = (name: string) => (e: StoredEntity) => {
 		point();
 		log.push([name, e]);
 	};
@@ -159,7 +159,7 @@ function lockstepWorld(seed: number, float: boolean) {
 					else if (op === 9) ctx.addSparse(e, S, { s: v });
 					else if (op === 10 && ctx.hasSparse(e, S)) {
 						if (pick(2)) ctx.removeSparse(e, S);
-						else ctx.setSparseField(e, S, "s", v);
+						else ctx.setField(e, S, "s", v);
 					} else if (op === 11 && o < e) ctx.addRelation(e, Parent, o);
 					else if (op === 12) ctx.addRelation(e, Likes, o);
 					else if (op === 13) {
@@ -190,7 +190,7 @@ function lockstepWorld(seed: number, float: boolean) {
 				world.hasComponent(e, A) ? [world.getField(e, A, "x"), world.getField(e, A, "y")] : 0,
 				world.hasComponent(e, B) ? world.getField(e, B, "z") : 0,
 				world.hasComponent(e, T),
-				world.hasSparse(e, S) ? world.getSparseField(e, S, "s") : 0,
+				world.hasSparse(e, S) ? world.getField(e, S, "s") : 0,
 				world.relations.targetOf(e, Parent) ?? 0,
 				world.relations.targetsOf(e, Likes),
 				world.relations.sourcesOf(e, Parent),
@@ -638,18 +638,18 @@ describe("transact: a change that a failed frame already reported is reported ag
 
 	it("onSet on a sparse component, and only for the write that stayed", () => {
 		const { world, late } = lateWorld();
-		const S = world.registerSparseComponent({ s: "i32" });
+		const S = world.registerComponent({ s: "i32" }, { storage: "sparse" });
 		const [a, b] = [world.spawn(), world.spawn()];
-		world.addSparse(a, S, { s: 0 });
-		world.addSparse(b, S, { s: 0 });
+		world.addComponent(a, S, { s: 0 });
+		world.addComponent(b, S, { s: 0 });
 		let seen: EntityID[] = [];
 		world.observe(S, { granularity: "entity", onSet: (e) => void seen.push(e), access: {} });
 		system(world, SCHEDULE.UPDATE, (ctx) => {
-			if (late.fail) ctx.setSparseField(a, S, "s", 9);
+			if (late.fail) ctx.setField(a, S, "s", 9);
 		});
 		world.startup();
 		world.transact(0);
-		world.setSparseField(b, S, "s", 1);
+		world.setField(b, S, "s", 1);
 		seen = [];
 		late.fail = true;
 		expect(() => world.transact(0)).toThrow("late");

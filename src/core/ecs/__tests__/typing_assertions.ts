@@ -184,9 +184,8 @@ declare function permissiveHelper(ctx: SystemContext): void;
 function typestateEnforcementAssertions(): void {
 	world.registerSystem({
 		reads: [Pos],
-		writes: [Vel],
+		writes: [Vel, SPos],
 		spawns: [tpl],
-		sparseWrites: [SPos],
 		resourceReads: [KeyA],
 		queries: [[Pos, Vel]],
 		fn(ctx) {
@@ -202,8 +201,8 @@ function typestateEnforcementAssertions(): void {
 			ctx.commands.add(e, Vel, { vx: 0, vy: 0 });
 			void ctx.commands.spawn(Vel({ vx: 1 }), Frozen);
 			// Granted: sparse write implies sparse read.
-			ctx.setSparseField(e, SPos, "x", 1);
-			void ctx.getSparseField(e, SPos, "x");
+			ctx.setField(e, SPos, "x", 1);
+			void ctx.getField(e, SPos, "x");
 			// Granted: declared resource read.
 			void ctx.getResource(KeyA);
 			// A narrowed context flows into a permissive helper unchanged.
@@ -528,3 +527,18 @@ void relationCardinalityAssertions;
 void queryTermAssertions;
 void facadeCardinalityAssertions;
 void pluginGateAssertions;
+
+function readOnlyColumnAssertions(maybe: EntityID | undefined, M: RelationDef<"multi">): void {
+	world.query(Pos).forEachColumns((cols) => {
+		void cols.read(Pos).x[0];
+		cols.mut(Pos).x[0] = 1;
+		// @ts-expect-error, `read` gives columns that no code may write
+		cols.read(Pos).x[0] = 1;
+	});
+	world.relations.remove(e, M);
+	world.relations.remove(e, M, e);
+	// @ts-expect-error, an undefined target would mean every target
+	world.relations.remove(e, M, maybe);
+}
+
+void readOnlyColumnAssertions;

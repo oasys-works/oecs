@@ -116,14 +116,14 @@ describe("entity enable and disable", () => {
 			plugins: [relations()]
 		});
 		const P = world.registerComponent(Pos);
-		const Cooldown = world.registerSparseComponent({ ready_at: "i32" } as const);
+		const Cooldown = world.registerComponent({ ready_at: "i32" } as const, { storage: "sparse" });
 		const ChildOf = world.relations.register({ exclusive: true });
 
 		const parent = world.spawn();
 		world.addComponent(parent, P, { x: 0, y: 0 });
 		const child = world.spawn();
 		world.addComponent(child, P, { x: 1, y: 1 });
-		world.addSparse(child, Cooldown, { ready_at: 42 });
+		world.addComponent(child, Cooldown, { ready_at: 42 });
 		world.relations.add(child, ChildOf, parent);
 
 		const genBefore = child;
@@ -131,12 +131,12 @@ describe("entity enable and disable", () => {
 
 		expect(world.isAlive(child)).toBe(true);
 		expect(world.hasSparse(child, Cooldown)).toBe(true);
-		expect(world.getSparseField(child, Cooldown, "ready_at")).toBe(42);
+		expect(world.getField(child, Cooldown, "ready_at")).toBe(42);
 		expect(world.relations.targetOf(child, ChildOf)).toBe(parent);
 
 		world.enable(child);
 		expect(child).toBe(genBefore); // same packed id (no destroy/respawn)
-		expect(world.getSparseField(child, Cooldown, "ready_at")).toBe(42);
+		expect(world.getField(child, Cooldown, "ready_at")).toBe(42);
 		expect(world.relations.targetOf(child, ChildOf)).toBe(parent);
 		expect(world.getField(child, P, "x")).toBe(1);
 	});

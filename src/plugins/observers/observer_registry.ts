@@ -51,8 +51,12 @@
  ***/
 
 import { unsafeCast } from "../../type_primitives";
-import type { ComponentDef, ComponentHandle } from "../../core/ecs/component";
-import type { SparseComponentDef } from "../../core/ecs/sparse_store";
+import {
+	isSparseDef,
+	sparseIdOf,
+	type ComponentDef,
+	type ComponentHandle
+} from "../../core/ecs/component";
 import type { EntityID } from "../../core/ecs/entity";
 import type { ObserverOp } from "../../core/ecs/frame_trace";
 import type { SystemContext } from "../../core/ecs/system_context";
@@ -67,6 +71,7 @@ import type {
 	ArchetypeObserverFn,
 	ObserverConfig,
 	ObserverFn,
+	RemoveObserverFn,
 	ObserverHandle,
 	ObserverHooks,
 	ObserverHost
@@ -94,7 +99,7 @@ interface ObserverEntry {
 	 *  call `hasComponent(eid, def)` without re-minting a def from `cid`. */
 	readonly def: ComponentHandle;
 	readonly onAdd: ObserverFn | undefined;
-	readonly onRemove: ObserverFn | undefined;
+	readonly onRemove: RemoveObserverFn | undefined;
 	readonly onDisable: ObserverFn | undefined;
 	readonly onEnable: ObserverFn | undefined;
 	readonly onSetEntity: ObserverFn | undefined;
@@ -286,11 +291,8 @@ export class ObserverRegistry implements ObserverHooks {
 		return out;
 	}
 
-	register(def: ComponentHandle | SparseComponentDef, config: ObserverConfig): ObserverHandle {
-		// A sparse component is a number at runtime, and takes one observer
-		// shape, the entity-level onSet, below. A relation is a number in its own
-		// id space, which the types keep apart and the runtime cannot.
-		if (typeof def === "number") return this._registerSparse(def as unknown as number, config);
+	register(def: ComponentHandle, config: ObserverConfig): ObserverHandle {
+		if (isSparseDef(def)) return this._registerSparse(sparseIdOf(def), config);
 		const cid = def.id;
 		if (typeof cid !== "number") {
 			throw new ECSError(

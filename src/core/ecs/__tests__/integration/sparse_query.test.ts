@@ -39,7 +39,7 @@ describe("ECS sparse query integration", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const Vel = world.registerComponent(Velocity);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 
 		// Three different archetypes: {Pos}, {Pos,Vel}, {} (no dense comps).
 		const a = world.spawn();
@@ -56,31 +56,31 @@ describe("ECS sparse query integration", () => {
 		world.addComponent(e, Pos, { x: 3, y: 3 });
 		world.addComponent(e, Vel, { vx: 0, vy: 0 });
 
-		world.addSparse(a, Marked);
-		world.addSparse(b, Marked);
-		world.addSparse(c, Marked);
+		world.addComponent(a, Marked);
+		world.addComponent(b, Marked);
+		world.addComponent(c, Marked);
 
 		// query() with no dense terms → match-all dense. The sparse term filters.
-		const q = world.query().andSparse(Marked);
+		const q = world.query().and(Marked);
 		expect(collect(q)).toEqual(sorted([a, b, c]));
 	});
 
 	it("andSparse reflects live add and remove of membership", () => {
 		const world = new ECS();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		const b = world.spawn();
 
-		const q = world.query().andSparse(Marked);
+		const q = world.query().and(Marked);
 		expect(collect(q)).toEqual([]);
 
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 		expect(collect(q)).toEqual(sorted([a]));
 
-		world.addSparse(b, Marked);
+		world.addComponent(b, Marked);
 		expect(collect(q)).toEqual(sorted([a, b]));
 
-		world.removeSparse(a, Marked);
+		world.removeComponent(a, Marked);
 		expect(collect(q)).toEqual(sorted([b]));
 	});
 
@@ -91,7 +91,7 @@ describe("ECS sparse query integration", () => {
 	it("notSparse drops members, keeps the rest of the dense match", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Stunned = world.registerSparseTag();
+		const Stunned = world.registerTag({ storage: "sparse" });
 
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
@@ -100,9 +100,9 @@ describe("ECS sparse query integration", () => {
 		const c = world.spawn();
 		world.addComponent(c, Pos, { x: 2, y: 2 });
 
-		world.addSparse(b, Stunned);
+		world.addComponent(b, Stunned);
 
-		const q = world.query(Pos).notSparse(Stunned);
+		const q = world.query(Pos).not(Stunned);
 		expect(collect(q)).toEqual(sorted([a, c]));
 	});
 
@@ -114,13 +114,13 @@ describe("ECS sparse query integration", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const Vel = world.registerComponent(Velocity);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 
 		// Has Pos+Vel and Marked → match.
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
 		world.addComponent(a, Vel, { vx: 0, vy: 0 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
 		// Has Pos+Vel but not Marked → dropped by sparse require.
 		const b = world.spawn();
@@ -130,9 +130,9 @@ describe("ECS sparse query integration", () => {
 		// Marked but missing Vel → dropped by dense require.
 		const c = world.spawn();
 		world.addComponent(c, Pos, { x: 2, y: 2 });
-		world.addSparse(c, Marked);
+		world.addComponent(c, Marked);
 
-		const q = world.query(Pos, Vel).andSparse(Marked);
+		const q = world.query(Pos, Vel).and(Marked);
 		expect(collect(q)).toEqual(sorted([a]));
 	});
 
@@ -140,19 +140,19 @@ describe("ECS sparse query integration", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const Vel = world.registerComponent(Velocity);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
 		// Marked but has the excluded dense Vel → dropped.
 		const b = world.spawn();
 		world.addComponent(b, Pos, { x: 1, y: 1 });
 		world.addComponent(b, Vel, { vx: 0, vy: 0 });
-		world.addSparse(b, Marked);
+		world.addComponent(b, Marked);
 
-		const q = world.query(Pos).not(Vel).andSparse(Marked);
+		const q = world.query(Pos).not(Vel).and(Marked);
 		expect(collect(q)).toEqual(sorted([a]));
 	});
 
@@ -162,33 +162,33 @@ describe("ECS sparse query integration", () => {
 
 	it("multiple sparse requires intersect, and the smallest store drives the scan", () => {
 		const world = new ECS();
-		const A = world.registerSparseTag();
-		const B = world.registerSparseTag();
+		const A = world.registerTag({ storage: "sparse" });
+		const B = world.registerTag({ storage: "sparse" });
 
 		const ents = [0, 1, 2, 3, 4].map(() => world.spawn());
 		// A is the larger set. B is the rarer one (drives iteration).
-		for (const e of ents) world.addSparse(e, A);
-		world.addSparse(ents[1], B);
-		world.addSparse(ents[3], B);
+		for (const e of ents) world.addComponent(e, A);
+		world.addComponent(ents[1], B);
+		world.addComponent(ents[3], B);
 
-		const q = world.query().andSparse(A).andSparse(B);
+		const q = world.query().and(A).and(B);
 		expect(collect(q)).toEqual(sorted([ents[1], ents[3]]));
 	});
 
 	it("require one sparse and exclude another", () => {
 		const world = new ECS();
-		const Alive = world.registerSparseTag();
-		const Dead = world.registerSparseTag();
+		const Alive = world.registerTag({ storage: "sparse" });
+		const Dead = world.registerTag({ storage: "sparse" });
 
 		const a = world.spawn();
 		const b = world.spawn();
 		const c = world.spawn();
-		world.addSparse(a, Alive);
-		world.addSparse(b, Alive);
-		world.addSparse(c, Alive);
-		world.addSparse(b, Dead);
+		world.addComponent(a, Alive);
+		world.addComponent(b, Alive);
+		world.addComponent(c, Alive);
+		world.addComponent(b, Dead);
 
-		const q = world.query().andSparse(Alive).notSparse(Dead);
+		const q = world.query().and(Alive).not(Dead);
 		expect(collect(q)).toEqual(sorted([a, c]));
 	});
 
@@ -198,18 +198,18 @@ describe("ECS sparse query integration", () => {
 
 	it("yielded entities expose their sparse field data", () => {
 		const world = new ECS();
-		const Cooldown = world.registerSparseComponent({ ready_at: "f64" });
+		const Cooldown = world.registerComponent({ ready_at: "f64" }, { storage: "sparse" });
 		const a = world.spawn();
 		const b = world.spawn();
-		world.addSparse(a, Cooldown, { ready_at: 10 });
-		world.addSparse(b, Cooldown, { ready_at: 20 });
+		world.addComponent(a, Cooldown, { ready_at: 10 });
+		world.addComponent(b, Cooldown, { ready_at: 20 });
 
 		const seen = new Map<number, number>();
 		world
 			.query()
-			.andSparse(Cooldown)
+			.and(Cooldown)
 			.forEachEntity((e) => {
-				seen.set(e as number, world.getSparseField(e, Cooldown, "ready_at"));
+				seen.set(e as number, world.getField(e, Cooldown, "ready_at"));
 			});
 		expect(seen.get(a as number)).toBe(10);
 		expect(seen.get(b as number)).toBe(20);
@@ -222,20 +222,20 @@ describe("ECS sparse query integration", () => {
 	it("empty result: no members, dense match exists", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
 		// Nobody holds Marked.
-		expect(collect(world.query(Pos).andSparse(Marked))).toEqual([]);
+		expect(collect(world.query(Pos).and(Marked))).toEqual([]);
 	});
 
 	it("empty result: members exist but fail the dense term", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Tagged = world.registerSparseTag();
+		const Tagged = world.registerTag({ storage: "sparse" });
 		const a = world.spawn(); // no Pos
-		world.addSparse(a, Tagged);
-		expect(collect(world.query(Pos).andSparse(Tagged))).toEqual([]);
+		world.addComponent(a, Tagged);
+		expect(collect(world.query(Pos).and(Tagged))).toEqual([]);
 	});
 
 	//=========================================================
@@ -244,13 +244,13 @@ describe("ECS sparse query integration", () => {
 
 	it("destroying a member drops it from the sparse match", () => {
 		const world = new ECS();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		const b = world.spawn();
-		world.addSparse(a, Marked);
-		world.addSparse(b, Marked);
+		world.addComponent(a, Marked);
+		world.addComponent(b, Marked);
 
-		const q = world.query().andSparse(Marked);
+		const q = world.query().and(Marked);
 		expect(collect(q)).toEqual(sorted([a, b]));
 
 		world.despawn(a);
@@ -264,53 +264,53 @@ describe("ECS sparse query integration", () => {
 
 	it("andSparse returns a stable cached query for the same term", () => {
 		const world = new ECS();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const base = world.query();
-		expect(base.andSparse(Marked)).toBe(base.andSparse(Marked));
+		expect(base.and(Marked)).toBe(base.and(Marked));
 	});
 
 	it("multi-arg andSparse returns a stable cached query", () => {
 		const world = new ECS();
-		const A = world.registerSparseTag();
-		const B = world.registerSparseTag();
+		const A = world.registerTag({ storage: "sparse" });
+		const B = world.registerTag({ storage: "sparse" });
 		const base = world.query();
 		// The multi-arg form used to mint a fresh Query + id + term arrays on every
 		// call. It now folds through the single-term cache, so repeated calls are
 		// the identical instance.
-		expect(base.andSparse(A, B)).toBe(base.andSparse(A, B));
+		expect(base.and(A, B)).toBe(base.and(A, B));
 	});
 
 	it("multi-arg notSparse returns a stable cached query", () => {
 		const world = new ECS();
-		const A = world.registerSparseTag();
-		const B = world.registerSparseTag();
+		const A = world.registerTag({ storage: "sparse" });
+		const B = world.registerTag({ storage: "sparse" });
 		const base = world.query();
-		expect(base.notSparse(A, B)).toBe(base.notSparse(A, B));
+		expect(base.not(A, B)).toBe(base.not(A, B));
 	});
 
 	it("multi-arg andSparse(A, B) is the same instance as the chained form", () => {
 		const world = new ECS();
-		const A = world.registerSparseTag();
-		const B = world.registerSparseTag();
+		const A = world.registerTag({ storage: "sparse" });
+		const B = world.registerTag({ storage: "sparse" });
 		const base = world.query();
 		// Folding through the single-term cache means the multi-arg call composes
 		// out of the same cached prefixes the chained call builds.
-		expect(base.andSparse(A, B)).toBe(base.andSparse(A).andSparse(B));
-		expect(base.notSparse(A, B)).toBe(base.notSparse(A).notSparse(B));
+		expect(base.and(A, B)).toBe(base.and(A).and(B));
+		expect(base.not(A, B)).toBe(base.not(A).not(B));
 	});
 
 	it("multi-arg andSparse still yields the correct intersection", () => {
 		const world = new ECS();
-		const A = world.registerSparseTag();
-		const B = world.registerSparseTag();
+		const A = world.registerTag({ storage: "sparse" });
+		const B = world.registerTag({ storage: "sparse" });
 
 		const ents = [0, 1, 2, 3, 4].map(() => world.spawn());
-		for (const e of ents) world.addSparse(e, A);
-		world.addSparse(ents[1], B);
-		world.addSparse(ents[3], B);
+		for (const e of ents) world.addComponent(e, A);
+		world.addComponent(ents[1], B);
+		world.addComponent(ents[3], B);
 
 		// Single-call multi-arg form, equivalent to the chained-require test above.
-		const q = world.query().andSparse(A, B);
+		const q = world.query().and(A, B);
 		expect(collect(q)).toEqual(sorted([ents[1], ents[3]]));
 	});
 
@@ -321,10 +321,10 @@ describe("ECS sparse query integration", () => {
 	it("dense-only forEachArchetype is untouched by the sparse path", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 5, y: 6 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
 		// Dense query iterates archetype views regardless of sparse membership.
 		let rows = 0;
@@ -357,15 +357,15 @@ describe("ECS sparse query integration", () => {
 	it("works with a sparse component carrying fields, not only tags", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Burning = world.registerSparseComponent({ dps: "f64" });
+		const Burning = world.registerComponent({ dps: "f64" }, { storage: "sparse" });
 
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
-		world.addSparse(a, Burning, { dps: 3 });
+		world.addComponent(a, Burning, { dps: 3 });
 		const b = world.spawn();
 		world.addComponent(b, Pos, { x: 1, y: 1 });
 
-		expect(collect(world.query(Pos).andSparse(Burning))).toEqual(sorted([a]));
+		expect(collect(world.query(Pos).and(Burning))).toEqual(sorted([a]));
 	});
 
 	//=========================================================
@@ -381,47 +381,48 @@ describe("ECS sparse query integration", () => {
 	it("entityCount throws on a query carrying an andSparse term", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
-		const q = world.query(Pos).andSparse(Marked);
+		const q = world.query(Pos).and(Marked);
 		expect(() => q.entityCount).toThrow(/forEachEntity/);
 	});
 
 	it("entityCount throws on a query carrying a notSparse term", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Stunned = world.registerSparseTag();
+		const Stunned = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
 
-		const q = world.query(Pos).notSparse(Stunned);
+		const q = world.query(Pos).not(Stunned);
 		expect(() => q.entityCount).toThrow(/forEachEntity/);
 	});
 
 	it("forEachArchetype() throws on a sparse-derived query", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
-		const q = world.query(Pos).andSparse(Marked);
+		const q = world.query(Pos).and(Marked);
+		// @ts-expect-error, a sparse term has no column span
 		expect(() => q.forEachArchetype(() => {})).toThrow(/forEachEntity/);
 	});
 
 	it("archetypeCount throws on a sparse-derived query", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 0, y: 0 });
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 
-		const q = world.query(Pos).andSparse(Marked);
+		const q = world.query(Pos).and(Marked);
 		expect(() => q.archetypeCount).toThrow(/forEachEntity/);
 	});
 

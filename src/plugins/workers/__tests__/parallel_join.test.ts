@@ -199,8 +199,6 @@ describe("the join stamp", () => {
 				transitions: [],
 				resourceReads: [],
 				resourceWrites: [],
-				sparseReads: [],
-				sparseWrites: [],
 				relationReads: [],
 				relationWrites: []
 			}

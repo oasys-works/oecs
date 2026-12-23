@@ -97,8 +97,6 @@ export type {
 	DeclaredWrite,
 	DeclaredAdd,
 	DeclaredRemove,
-	DeclaredSparseRead,
-	DeclaredSparseWrite,
 	DeclaredRelationRead,
 	DeclaredRelationWrite,
 	DeclaredResourceRead,
@@ -108,7 +106,6 @@ export type {
 	SpawnsAccessDecl,
 	RemovesAccessDecl,
 	TransitionsAccessDecl,
-	SparseAccessDecl,
 	RelationsAccessDecl,
 	ResourcesAccessDecl
 } from "./system";
@@ -133,6 +130,7 @@ export type {
 	ObserverConfig,
 	ObserverHandle,
 	ObserverFn,
+	RemoveObserverFn,
 	ArchetypeObserverFn,
 	StructuralObserverConfig,
 	EntitySetObserverConfig,
@@ -255,7 +253,7 @@ export { Commands } from "./system_context";
 export type { ArchetypeView, ArchetypeID } from "./archetype";
 
 // Entities
-export type { EntityID, ReadonlyEntityIDArray } from "./entity";
+export type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./entity";
 // `getEntityIndex` decodes the dense 20-bit slot index out of a packed
 // EntityID, needed by replication's entity-index-keyed state store
 // (services and server diff). The generational guard stays the caller's job.
@@ -284,6 +282,8 @@ export type {
 	ComponentDef,
 	ComponentHandle,
 	ComponentRegisterOptions,
+	DenseComponentDef,
+	StorageKind,
 	ComponentSchema,
 	SchemaOf,
 	DeclaredQueryTerm,
@@ -307,7 +307,7 @@ export type { Bundle, BundleOrDef, StrictBundle, StrictBundles, DefsOf } from ".
 // `SparseRestoreError` is thrown by `ecs.snapshots.restoreSparse` on a shape,
 // field-identity, index-bounds, or trailing-bytes mismatch, so it's part
 // of the public determinism surface.
-export type { SparseComponentDef, SparseComponentID, SparseSchemaOf } from "./sparse_store";
+export type { SparseComponentDef, SparseComponentID } from "./sparse_store";
 export { SparseRestoreError } from "./sparse_store";
 
 // Relations, (relation, target) pairs on the sparse storage class.

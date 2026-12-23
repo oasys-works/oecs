@@ -11,7 +11,7 @@
  * hashing, snapshots, or replay.
  ***/
 
-import type { ComponentHandle } from "./component";
+import { isSparseDef, SPARSE_ID_BASE, type ComponentHandle } from "./component";
 
 const componentNames = new WeakMap<object, string>();
 
@@ -27,5 +27,8 @@ export function componentDebugName(def: ComponentHandle): string | undefined {
 /** `'Pos' (component 5)` when named at registration, else `component 5`. */
 export function componentLabel(def: ComponentHandle): string {
 	const name = componentNames.get(def as object);
-	return name !== undefined ? `'${name}' (component ${def.id})` : `component ${def.id}`;
+	const id = isSparseDef(def)
+		? `sparse component ${(def.id as number) - SPARSE_ID_BASE}`
+		: `component ${def.id}`;
+	return name !== undefined ? `'${name}' (${id})` : id;
 }

@@ -53,7 +53,7 @@ describe("determinism float-column guard", () => {
 		const world = new ECS({ deterministic: true });
 		let err: unknown;
 		try {
-			world.registerSparseComponent({ ready_at: "f64" });
+			world.registerComponent({ ready_at: "f64" }, { storage: "sparse" });
 		} catch (e) {
 			err = e;
 		}
@@ -70,7 +70,7 @@ describe("determinism float-column guard", () => {
 		expect(() =>
 			world.registerComponent({ x: "i32", y: "i16", flags: "u8", id: "u32" })
 		).not.toThrow();
-		expect(() => world.registerSparseComponent({ ready_at: "i32" })).not.toThrow();
+		expect(() => world.registerComponent({ ready_at: "i32" }, { storage: "sparse" })).not.toThrow();
 		expect(() => world.registerTag()).not.toThrow();
 	});
 
@@ -78,7 +78,7 @@ describe("determinism float-column guard", () => {
 		const world = new ECS(); // default: deterministic = false
 		expect(() => world.registerComponent({ x: "f64", y: "f64" })).not.toThrow();
 		expect(() => world.registerComponent(["vx", "vy"])).not.toThrow(); // f64 default
-		expect(() => world.registerSparseComponent({ cooldown: "f32" })).not.toThrow();
+		expect(() => world.registerComponent({ cooldown: "f32" }, { storage: "sparse" })).not.toThrow();
 		expect(world.snapshots.deterministic).toBe(false);
 	});
 

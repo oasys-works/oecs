@@ -10,7 +10,7 @@
  *     exclusive relations inherit determinism, snapshot and restore, and query
  *     membership *for free*: everything written through the sparse store is
  *     folded into `Store.stateHash()` and round-trips via `snapshotSparse`,
- *     and matches `Query.andSparse(R)`. Adding a second target overwrites the
+ *     and matches `Query.andRelation(R)`. Adding a second target overwrites the
  *     first (engine-enforced one-per-source).
  *
  *   - **multi**, a set of targets per source. A set can't fit a fixed-width
@@ -54,7 +54,13 @@
  ***/
 
 import { unsafeCast } from "../../type_primitives";
-import { type EntityID, getEntityIndex, MAX_ENTITY_ID, MAX_INDEX } from "../../core/ecs/entity";
+import {
+	type EntityID,
+	type StoredEntity,
+	getEntityIndex,
+	MAX_ENTITY_ID,
+	MAX_INDEX
+} from "../../core/ecs/entity";
 import {
 	type SparseComponentDef,
 	type SparseComponentStore,
@@ -74,6 +80,30 @@ import { sortIds, sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
  * backing sparse component has no fields, so any `setRow` value object yields
  * the empty positional row `[]`. Shared frozen literal. Never mutated. */
 const EMPTY_TAG_VALUES: Readonly<Record<string, number>> = Object.freeze({});
+
+/** One byte for each entity index: whether a `clear` or `delete` relation may
+ * link to the entity. A despawn reads one byte, however many relations exist.
+ * An unlink leaves the byte set, and the next despawn of the slot resets it. */
+export class TargetMarks {
+	private _bytes = new Uint8Array(1024);
+
+	public has(index: number): boolean {
+		return index < this._bytes.length && this._bytes[index] === 1;
+	}
+
+	public set(index: number): void {
+		if (index >= this._bytes.length) {
+			const grown = new Uint8Array(Math.max(index + 1, this._bytes.length * 2));
+			grown.set(this._bytes);
+			this._bytes = grown;
+		}
+		this._bytes[index] = 1;
+	}
+
+	public clear(index: number): void {
+		if (index < this._bytes.length) this._bytes[index] = 0;
+	}
+}
 
 /** One relation's derived side state. **Abstract over cardinality:** the
  * base owns the cardinality-agnostic **reverse index** (target → sources, keyed
@@ -100,7 +130,7 @@ export abstract class RelationStore implements RelationStoreView {
 	 * multi. Carries membership (and the target, when exclusive). */
 	public readonly sparse: SparseComponentDef;
 	/** Cleanup policy applied to this relation's sources when a target is
-	 * destroyed. `keep` (the default) is a no-op, the link dangles
+	 * destroyed. `keep` is a no-op, the link dangles
 	 * safely. `Store` reads this at destroy-flush off `sourcesOf`. */
 	public readonly onDeleteTarget: OnDeleteTarget;
 	/** The backing sparse store instance. Owned for registration and liveness by
@@ -111,13 +141,17 @@ export abstract class RelationStore implements RelationStoreView {
 	 * the index, so a recycled target slot can't alias a dead target's sources.
 	 * An entry is dropped the moment its set empties (`_unlinkReverse`). */
 	private readonly _reverse = new Map<number, Set<number>>();
+	/** `null` for `keep`, whose links a target's death leaves alone. */
+	private readonly _marks: TargetMarks | null;
 
 	constructor(
 		exclusive: boolean,
 		sparse: SparseComponentDef,
 		store: SparseComponentStore,
-		onDeleteTarget: OnDeleteTarget
+		onDeleteTarget: OnDeleteTarget,
+		marks: TargetMarks
 	) {
+		this._marks = onDeleteTarget === "keep" ? null : marks;
 		this.exclusive = exclusive;
 		this.sparse = sparse;
 		this._store = store;
@@ -132,6 +166,7 @@ export abstract class RelationStore implements RelationStoreView {
 		if (set === undefined) {
 			set = new Set<number>();
 			this._reverse.set(tgt as number, set);
+			if (this._marks !== null) this._marks.set(getEntityIndex(tgt));
 		}
 		set.add(src as number);
 	}
@@ -139,11 +174,33 @@ export abstract class RelationStore implements RelationStoreView {
 	/** Drop the `src → tgt` edge from the reverse index, removing the target's
 	 * entry entirely once its last source is gone (so a dead-target key doesn't
 	 * linger with an empty set). */
-	protected _unlinkReverse(tgt: EntityID, src: EntityID): void {
+	protected _unlinkReverse(tgt: StoredEntity, src: EntityID): void {
 		const set = this._reverse.get(tgt as number);
 		if (set === undefined) return;
 		set.delete(src as number);
 		if (set.size === 0) this._reverse.delete(tgt as number);
+	}
+
+	/** Drop every link to `tgt`, and keep the sources. The sources go in id
+	 * order, so the store order does not depend on the order of the links. */
+	public clearTarget(tgt: EntityID): void {
+		const set = this._reverse.get(tgt as number);
+		if (set === undefined) return;
+		this._reverse.delete(tgt as number);
+		if (set.size === 1) {
+			for (const src of set) this._dropForward(getEntityIndex(unsafeCast<EntityID>(src)), tgt);
+			return;
+		}
+		const sources = sortIds(Array.from(set) as EntityID[]);
+		for (let i = 0; i < sources.length; i++) this._dropForward(getEntityIndex(sources[i]), tgt);
+	}
+
+	public dropDeadTargets(isAlive: (id: EntityID) => boolean): void {
+		if (this._marks === null) return;
+		for (const tgt of this._reverse.keys()) {
+			const id = unsafeCast<EntityID>(tgt);
+			if (!isAlive(id)) this.clearTarget(id);
+		}
 	}
 
 	/** Drop every reverse-index entry whose **target** is no longer alive,
@@ -180,7 +237,7 @@ export abstract class RelationStore implements RelationStoreView {
 
 	/** Sources that point at `tgt`, ascending by id (deterministic, cold-path
 	 * sort), empty when none. */
-	public sourcesOf(tgt: EntityID): EntityID[] {
+	public sourcesOf(tgt: StoredEntity): EntityID[] {
 		const set = this._reverse.get(tgt as number);
 		if (set === undefined || set.size === 0) return [];
 		const out: EntityID[] = new Array(set.size);
@@ -191,7 +248,7 @@ export abstract class RelationStore implements RelationStoreView {
 		return sortIds(out);
 	}
 
-	public forEachSource(tgt: EntityID, cb: (src: EntityID) => void): void {
+	public forEachSource(tgt: StoredEntity, cb: (src: EntityID) => void): void {
 		const set = this._reverse.get(tgt as number);
 		if (set === undefined) return;
 		// A Set walk also visits what the callback links, so the count is what ends it.
@@ -219,6 +276,10 @@ export abstract class RelationStore implements RelationStoreView {
 	 * store, which `restoreSparseStores` clears. */
 	protected abstract _resetForward(): void;
 
+	/** Drop the forward link from source `index` to `tgt`, and leave the reverse
+	 * index to the caller. */
+	protected abstract _dropForward(index: number, tgt: EntityID): void;
+
 	/** Add a `(R, tgt)` link from `src`, keeping the forward link, the membership
 	 * row and the reverse index in lockstep. Exclusive: replaces any existing target
 	 * (idempotent if `tgt` is already the target). Multi: adds to the set
@@ -230,7 +291,7 @@ export abstract class RelationStore implements RelationStoreView {
 	 * `src`, keeping the forward link, the membership row and the reverse index
 	 * in lockstep. A
 	 * no-op when the link isn't present. */
-	public abstract unlink(src: EntityID, tgt?: EntityID): void;
+	public abstract unlink(src: EntityID, tgt?: StoredEntity): void;
 
 	/** Purge a destroyed **source**: drop its forward link(s) and unlink it from
 	 * every target's reverse set, but leave the sparse **membership** row alone,
@@ -284,8 +345,17 @@ export abstract class RelationStore implements RelationStoreView {
  * `{ target: f64 }` backing sparse row, so this class drives that row directly
  * and inherits query membership, `stateHash` and snapshot for free. */
 class ExclusiveRelationStore extends RelationStore {
-	constructor(sparse: SparseComponentDef, store: SparseComponentStore, policy: OnDeleteTarget) {
-		super(true, sparse, store, policy);
+	constructor(
+		sparse: SparseComponentDef,
+		store: SparseComponentStore,
+		policy: OnDeleteTarget,
+		marks: TargetMarks
+	) {
+		super(true, sparse, store, policy, marks);
+	}
+
+	protected _dropForward(index: number): void {
+		this._store.remove(index);
 	}
 
 	protected _resetForward(): void {
@@ -303,7 +373,7 @@ class ExclusiveRelationStore extends RelationStore {
 		this._linkReverse(tgt, src);
 	}
 
-	public unlink(src: EntityID, tgt?: EntityID): void {
+	public unlink(src: EntityID, tgt?: StoredEntity): void {
 		const idx = getEntityIndex(src);
 		const cur = this._store.getField(idx, 0);
 		if (cur === undefined) return;
@@ -375,8 +445,21 @@ class MultiRelationStore extends RelationStore {
 	private _sourceScratch = new Uint32Array(0);
 	private _targetScratch = new Uint32Array(0);
 
-	constructor(sparse: SparseComponentDef, store: SparseComponentStore, policy: OnDeleteTarget) {
-		super(false, sparse, store, policy);
+	constructor(
+		sparse: SparseComponentDef,
+		store: SparseComponentStore,
+		policy: OnDeleteTarget,
+		marks: TargetMarks
+	) {
+		super(false, sparse, store, policy, marks);
+	}
+
+	protected _dropForward(index: number, tgt: EntityID): void {
+		const set = this._forward.get(index)!;
+		set.delete(tgt as number);
+		if (set.size > 0) return;
+		this._forward.delete(index);
+		this._store.remove(index);
 	}
 
 	protected _resetForward(): void {
@@ -395,7 +478,7 @@ class MultiRelationStore extends RelationStore {
 		this._linkReverse(tgt, src);
 	}
 
-	public unlink(src: EntityID, tgt?: EntityID): void {
+	public unlink(src: EntityID, tgt?: StoredEntity): void {
 		const idx = getEntityIndex(src);
 		const set = this._forward.get(idx);
 		if (set === undefined) return;
@@ -498,11 +581,12 @@ export function createRelationStore(
 	exclusive: boolean,
 	sparse: SparseComponentDef,
 	store: SparseComponentStore,
-	onDeleteTarget: OnDeleteTarget
+	onDeleteTarget: OnDeleteTarget,
+	marks: TargetMarks
 ): RelationStore {
 	return exclusive
-		? new ExclusiveRelationStore(sparse, store, onDeleteTarget)
-		: new MultiRelationStore(sparse, store, onDeleteTarget);
+		? new ExclusiveRelationStore(sparse, store, onDeleteTarget, marks)
+		: new MultiRelationStore(sparse, store, onDeleteTarget, marks);
 }
 
 /** Per-relation snapshot header: `u32 isMulti` (1 = multi, 0 = exclusive, a
@@ -594,6 +678,73 @@ export function snapshotRelations(relations: readonly RelationStoreView[]): Uint
 	return bytes;
 }
 
+/** Read-only validation of a `snapshotRelations` buffer against the live
+ * relations. Throws `SparseRestoreError` on any shape mismatch (relation count, an
+ * exclusive or multi flag that disagrees with the registered relation, a multi
+ * source index past `MAX_INDEX`, a malformed target, or a truncated or over-long
+ * buffer). A malformed target matters because `getEntityIndex` would mask it
+ * onto an unrelated live slot. */
+export function assertRelations(relations: readonly RelationStoreView[], bytes: Uint8Array): void {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const end = bytes.byteLength;
+	let off = 0;
+	const need = (n: number): void => {
+		if (off + n > end) {
+			throw new SparseRestoreError(
+				`relation snapshot truncated: need ${n} more bytes at offset ${off}, have ${end - off}`
+			);
+		}
+	};
+	const u32 = (): number => {
+		need(4);
+		const v = view.getUint32(off, true);
+		off += 4;
+		return v;
+	};
+
+	const relationCount = u32();
+	if (relationCount !== relations.length) {
+		throw new SparseRestoreError(
+			`relation count mismatch: snapshot=${relationCount}, registered=${relations.length}`
+		);
+	}
+	for (let r = 0; r < relations.length; r++) {
+		const { exclusive } = relations[r];
+		const isMulti = u32();
+		if ((isMulti === 1) === exclusive) {
+			throw new SparseRestoreError(
+				`relation ${r} cardinality mismatch: snapshot ${isMulti ? "multi" : "exclusive"}, registered ${exclusive ? "exclusive" : "multi"}`
+			);
+		}
+		if (exclusive) continue;
+		const sourceCount = u32();
+		for (let s = 0; s < sourceCount; s++) {
+			const idx = u32();
+			if (idx > MAX_INDEX) {
+				throw new SparseRestoreError(
+					`relation ${r} source index ${idx} exceeds MAX_INDEX (${MAX_INDEX})`
+				);
+			}
+			const targetCount = u32();
+			need(targetCount * F64_BYTES);
+			for (let t = 0; t < targetCount; t++) {
+				const tgt = view.getFloat64(off, true);
+				off += F64_BYTES;
+				if (!Number.isInteger(tgt) || tgt < 0 || tgt > MAX_ENTITY_ID) {
+					throw new SparseRestoreError(
+						`relation ${r} target ${tgt} is not a well-formed packed EntityID (expected an integer in [0, ${MAX_ENTITY_ID}])`
+					);
+				}
+			}
+		}
+	}
+	if (off !== end) {
+		throw new SparseRestoreError(
+			`relation snapshot has ${end - off} trailing bytes after the last relation (not a canonical encoding)`
+		);
+	}
+}
+
 /** Rebuild every relation's side indices from a `snapshotRelations` buffer and
  * the already-restored sparse stores. Each relation's indices are reset first
  * (idempotent into a dirty world), then:
@@ -606,90 +757,30 @@ export function snapshotRelations(relations: readonly RelationStoreView[]): Uint
  *    by the caller from the backing sparse store (which already round-tripped
  *    through `restoreSparseStores`), since this function can't read it.
  *
- * Throws `SparseRestoreError` on any shape mismatch (relation count, an
- * exclusive or multi flag that disagrees with the registered relation, a multi
- * source index past `MAX_INDEX`, or a truncated or over-long buffer) rather than
- * silently building a corrupt index. */
+ * Trusts `bytes`. Run `assertRelations` first on bytes from outside. */
 export function restoreRelations(
 	relations: readonly RelationStoreView[],
 	bytes: Uint8Array,
 	createId: (index: number) => EntityID
 ): void {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const end = bytes.byteLength;
-	let off = 0;
-	const need = (n: number): void => {
-		if (off + n > end) {
-			throw new SparseRestoreError(
-				`relation snapshot truncated: need ${n} more bytes at offset ${off}, have ${end - off}`
-			);
-		}
-	};
-
-	for (let r = 0; r < relations.length; r++) relations[r].resetIndices();
-
-	need(4);
-	const relationCount = view.getUint32(off, true);
-	off += 4;
-	if (relationCount !== relations.length) {
-		throw new SparseRestoreError(
-			`relation count mismatch: snapshot=${relationCount}, registered=${relations.length}`
-		);
-	}
-
+	let off = 4;
 	for (let r = 0; r < relations.length; r++) {
 		const rs = relations[r];
-		need(RELATION_HEADER_BYTES);
-		const isMulti = view.getUint32(off, true);
-		off += 4;
-		if ((isMulti === 1) === rs.exclusive) {
-			throw new SparseRestoreError(
-				`relation ${r} cardinality mismatch: snapshot ${isMulti ? "multi" : "exclusive"}, registered ${rs.exclusive ? "exclusive" : "multi"}`
-			);
-		}
+		rs.resetIndices();
+		off += RELATION_HEADER_BYTES;
 		if (rs.exclusive) continue;
-		need(MULTI_SOURCE_COUNT_BYTES);
 		const sourceCount = view.getUint32(off, true);
-		off += 4;
+		off += MULTI_SOURCE_COUNT_BYTES;
 		for (let s = 0; s < sourceCount; s++) {
-			need(MULTI_SOURCE_PREFIX_BYTES);
 			const idx = view.getUint32(off, true);
-			off += 4;
-			const targetCount = view.getUint32(off, true);
-			off += 4;
-			if (idx > MAX_INDEX) {
-				// Same crafted-index hazard as the sparse store: `idx` keys the
-				// forward `Map` and feeds `createId` → `createEntityId(idx, …)`,
-				// which reads `gens[idx]` out of bounds for a wild index. Reject
-				// before that, against the 20-bit entity-index ceiling.
-				throw new SparseRestoreError(
-					`relation ${r} source index ${idx} exceeds MAX_INDEX (${MAX_INDEX})`
-				);
-			}
-			need(targetCount * F64_BYTES);
+			const targetCount = view.getUint32(off + 4, true);
+			off += MULTI_SOURCE_PREFIX_BYTES;
 			const src = createId(idx);
 			for (let t = 0; t < targetCount; t++) {
-				const tgt = unsafeCast<EntityID>(view.getFloat64(off, true));
+				rs.restoreAddTarget(idx, unsafeCast<EntityID>(view.getFloat64(off, true)), src);
 				off += F64_BYTES;
-				// Validate the decoded target the same way the source `idx` is guarded
-				// above: a crafted and truncated snapshot can decode a target whose bits
-				// fall outside the 31-bit packed layout, and `getEntityIndex` would
-				// then mask it (`& INDEX_MASK`) onto an unrelated live slot, the ABA
-				// mis-binding the source-index guard exists to prevent.
-				const tgtN = tgt as number;
-				if (!Number.isInteger(tgtN) || tgtN < 0 || tgtN > MAX_ENTITY_ID) {
-					throw new SparseRestoreError(
-						`relation ${r} target ${tgtN} is not a well-formed packed EntityID (expected an integer in [0, ${MAX_ENTITY_ID}])`
-					);
-				}
-				rs.restoreAddTarget(idx, tgt, src);
 			}
 		}
-	}
-
-	if (off !== end) {
-		throw new SparseRestoreError(
-			`relation snapshot has ${end - off} trailing bytes after the last relation (not a canonical encoding)`
-		);
 	}
 }
