@@ -26,6 +26,11 @@ import type { SystemAccessDeclaration, SystemDescriptor } from "./system";
 export interface ObserverHost extends ChangeFeed {
 	/** Dev-only frame-trace sink (`null` when unset, always null in prod). */
 	readonly trace: FrameTraceSink | null;
+	/** Whether an onSet of `cid` still fires for `eid`, which a drain gave: it is
+	 * alive and enabled, and it holds the component. */
+	reportsSet(cid: number, eid: EntityID): boolean;
+	/** The sparse form of `reportsSet`. */
+	reportsSparseSet(sid: number, eid: EntityID): boolean;
 }
 
 /** What the world calls into an observer registry it did not build.

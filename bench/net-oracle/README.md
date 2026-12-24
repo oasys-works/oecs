@@ -60,6 +60,7 @@ node bench/net-oracle/run.mjs --transact # each tick fails, goes back and is ret
 node bench/net-oracle/run.mjs --histories # a late load, a frame that throws and an undo, and no suite
 node bench/net-oracle/run.mjs --queries  # random queries against a plain model, and no suite
 node bench/net-oracle/run.mjs --entities # random entity histories against plain data, and no suite
+node bench/net-oracle/run.mjs --changes  # each writer against each reader of changes, and no suite
 node bench/net-oracle/mutants.mjs        # show that the oracle finds a bug
 node bench/net-oracle/mutants.mjs --only=split-end-short-by-one   # one mutant, while you write it
 
@@ -273,20 +274,20 @@ prefix give two different nets, which is correct behaviour that looks like a fau
 
    Five things follow from that set:
 
-   - an `onSet` observer with the granularity of an entity must report **exactly** that set, and the
-     agents that layer 16 marked. Its dispatch drops a dead entity, an entity that lost the
-     component, and a disabled entity, and the model applies the same three rules. Therefore the
-     assertion is an equality in both directions. A mark joins this set alone. It does not join the
-     archetype sets below, which is the point of layer 16.
+   - an `onSet` observer with the granularity of an entity must report **exactly** that set, the
+     agents that the tick enabled, and the agents that layer 16 marked. An enable is a change of each
+     component of the agent. An enable of an agent that is enabled already is not. The dispatch
+     drops a dead entity, an entity that lost the component, and a disabled entity, and the model
+     applies the same three rules. Therefore the assertion is an equality in both directions.
    - a third `onSet` observer with the granularity of an entity, on the sparse `Watch`, must report
      **exactly** the members that `redexMaintain` wrote through the mutable sparse cursor, which the
-     harness records itself. A joiner takes its value through `addSparse`, which is structural, so
-     it is not in the set. This compares two reads of the ECS, and the model does not give the
-     expected value. The `sparse-cursor-at-does-not-stamp` and `sparse-drain-gate-never-opens`
+     harness records itself, and the members that the tick enabled, which the model gives. A joiner
+     takes its value through `addSparse`, which is structural, so it is not in the set. The part of
+     the cursor compares two reads of the ECS. The `sparse-cursor-at-does-not-stamp` and `sparse-drain-gate-never-opens`
      mutants are caught by this item alone.
    - a second `onSet` observer with the granularity of an entity, on `Seen`, must report **exactly**
-     the touched set, and no mark. `redexMaintain` records each touched agent into `Seen` through
-     `cols.ticks` in one chunk loop, and nothing records `Seen` by id, so this observer reads the
+     the touched set and the enabled agents, and no mark. `redexMaintain` records each touched agent into `Seen` through
+     `cols.ticks` in one chunk loop, and no write records `Seen` by id, so this observer reads the
      scan of the row tick plane and never the dirty list. The deferred `Redex` add and remove of the
      same system then move some of those rows in the flush of the phase, so the record must travel
      with the row. The `note-scan-does-nothing`, `scan-ignores-the-row-tick` and
@@ -309,7 +310,8 @@ prefix give two different nets, which is correct behaviour that looks like a fau
     the ECS report a change that did not happen". A layer that reported every archetype at every
     tick would pass all of them. After a net reaches its normal form the harness runs a few ticks
     with no rewrite. Those ticks write no column, so the `onSet` observers and `changed(Touch)` must
-    go quiet, and `changed(Age)` must stay busy because `ageTick` still runs. The first idle tick
+    report the marks of layer 16 and nothing more. The last tick has no mark, so they must report
+    nothing there. `changed(Age)` must stay busy because `ageTick` still runs. The first idle tick
     releases the complete quarantine, which also drives one bulk `enable`.
 
     The `changed-arch-reports-everything` mutant is caught by this layer alone.
@@ -360,16 +362,14 @@ prefix give two different nets, which is correct behaviour that looks like a fau
       report that it stopped. `forEach` over the same query gives the count of the archetypes.
     - `ctx.getResource` and `ctx.hasResource`, the driver picks the phase number.
       `surface.mjs` reads the host facade, `ecs.resources`, which is a different route.
-16. **`ctx.markChanged`, and the difference between the two paths for the change detection.**
-    `markChanged` records a row for the per-entity `onSet` observer. It makes no change to the
-    tick for the change on the archetype. The driver marks agents that it picks, so the model
-    holds them. Therefore a marked agent must appear in the set with the granularity of an
-    entity, and it must not put its archetype into `changed(Touch)`.
+16. **`ctx.markChanged`.** A mark on a component with row ticks is a change at each grain, as a
+    write is. The driver marks agents that it picks, so the model holds them. Therefore a marked
+    agent must appear in the set with the granularity of an entity, and its archetype must be in
+    `changed(Touch)`.
 
-    The idle tail is where that difference is sharp. Those ticks write no column, so a mark is
-    the only reason for a report. The per-entity layer must give exactly the marked agents, and
-    each archetype layer must give nothing. A floor keeps the marked set non-empty there.
-    With no mark the two paths agree, and the difference has no test.
+    The idle tail is where the check is sharp. Those ticks write no column, so a mark is the only
+    reason for a report. The per-entity layer must give exactly the marked agents, and each
+    archetype layer exactly their archetypes. A floor counts the marks.
 17. **`ctx.removeRelation` and `ctx.hasRelation`, from inside a system.** A port of the net is
     exclusive, and a rewrite replaces its target with an `add`. Each other unlink in the net
     comes from `onDeleteTarget`. Therefore one system removes one `Produced` pair on each
@@ -610,7 +610,8 @@ family doesn't hide a fault in another.
   first and then the entity index, `forEachRelatedTo` goes up by id, and `forEachIds` and
   `firstEntity` follow `forEachEntity`.
 - **`changed()`:** a frame with writes alone has an exact answer. After a structural change the
-  answer may hold more, so the layer checks that no write is missing.
+  answer may hold more, so the layer checks that no write and no enable is missing. The random
+  changes hold the exact rules.
 - **Workers:** `where`, `includeDisabled` and each sparse, relation or `hierarchy` term must give a
   `PARALLEL_ACCESS` error at registration, in both builds. Every other query must run, and right.
 - **Worlds:** some have thousands of entities, so a run of `forEachIds` ends in the middle of a
@@ -629,8 +630,7 @@ docs forbid:
 - A walk whose callback changes the world (SAFE-31).
 - A disabled entity that loses its last dense component (SAFE-17). The random entity histories hold
   it.
-- `changed()` on the host after a system ran (SAFE-34), and on a tag (SAFE-35).
-- A write to an entity that is enabled again only after the reader ran (SAFE-32).
+- `changed()` on a tag (SAFE-35).
 - A query that requires nothing, in a world with an entity that has no dense component (SMALL-4).
 - A cycle in the relation of a `hierarchy`. The probe for the traversal guards holds it.
 
@@ -698,6 +698,66 @@ forbid:
 - `getField`, `setField` and `updateField` with a bad id in production (SAFE-10).
 - A stale sparse cursor (SAFE-19), a handle from another world (SAFE-15), and a bad count or a
   missing template in a spawn (SAFE-21).
+
+## The random changes
+
+`changes.mjs` runs each call that changes a component against each reader of changes. No reader may
+miss a change, and no reader may hear about an archetype or an entity that nothing changed.
+
+For example, this run repeats one case. It prints each kind of difference, and a smaller case for
+each:
+
+```
+node bench/net-oracle/run.mjs --changes --family=toggles --seed=1
+```
+
+A family runs all its seeds and reports each kind of difference one time. Each family turns on few
+kinds of calls, so a red family names its own fault.
+
+| Family | What it runs | The fault that it holds |
+| --- | --- | --- |
+| `systems` | every writer that has no family of its own, and systems that read | - |
+| `toggles` | writes to disabled entities, and enables | SAFE-32 |
+| `overwrites` | add calls for a component that the entity holds | SAFE-33 |
+| `marks` | `ctx.markChanged` on a dense component | ACC-2 |
+| `sparse-marks` | `ctx.markChanged` on a sparse component | the mark records nothing |
+| `returns` | a write, a remove and a new add of one component before the update | the report depends on how the drain ran |
+| `conditions`, `sets` | reads in the run conditions of systems and of sets | SAFE-34 |
+| `observers` | `onSet` at both grains and structural observers | - |
+| `cascades` | observers that write what an earlier archetype observer watches | the earlier observer misses the write |
+| `entity-cascades` | observers that write what a later entity observer watches | a write is lost, or comes twice |
+| `callbacks` | reads inside observer callbacks | SAFE-34 |
+| `crowds` | more changed entities than the dirty list may hold | - |
+| `host` | reads by the host between the updates | SAFE-34 |
+| `backend` | passes of a compute backend | SAFE-81 |
+| `workers` | passes of a worker pool | - |
+| `solid` | Solid views at both grains | - |
+| `effects` | Solid effects and `onSet` observers that write what a view shows | SAFE-69 |
+| `early`, `early-views` | host writes after an observer or a view is made, and before the next update | SAFE-69, and a write that is lost |
+| `mixed` | all of them, except the views, the passes and the early writes | all of them |
+
+- **The model:** `change_model.mjs` imports nothing from the engine. It keeps when each component of
+  each entity last changed and why, and when each reader last looked.
+- **The grains:** an answer about entities is exact in both directions. An archetype may be reported
+  only when a call since the last look stamped it, and the model names each such call.
+- **The clocks:** a system, a condition, a set in one phase, an observer and the host each have one.
+  A frame that throws, `ecs.transact` and a load move them as the docs say.
+- **The empty systems:** some worlds have systems that do nothing. They must never change an answer.
+- **The order:** the Solid plugin installs before or after `observers`.
+- **Options:** `--family`, `--seed` and `--soak` work as they do for the random queries.
+  `--changes=0` leaves the layer out of the suite.
+- **Floors:** a family fails if its cases never met the state that it is for.
+
+The layer leaves out what an open finding of `docs/API_AUDIT.md` already describes, and what the docs
+do not decide:
+
+- `changed()` on a tag (SAFE-35).
+- An archetype with disabled entities alone after a despawn. A default query can still visit it, with
+  an `entityCount` of 0. The layer skips such a visit.
+- The row ticks of a component that left an entity and came back. Both answers pass. An `onSet`
+  observer must report the write from before.
+- A Solid view may publish the same value again after a load or a rollback.
+- The batch calls on disabled entities (SAFE-95).
 
 ## The probes for the API surface
 
@@ -799,7 +859,6 @@ nonzero exit as a catch by the oracle.
 | `ctx.removeRelation` removes every target instead of the named one | `ctx.hasRelation` after the explicit unlink | oracle |
 | `ctx.hasRelation` reports a target for every source | the same layer, when the unlink took the last target | oracle |
 | `ctx.markChanged` records no row | the exact set of the written entities | oracle |
-| `ctx.markChanged` makes the whole archetype changed | **the idle tail** | oracle |
 | `cols.ticks` makes no scan request | the exact set of `Seen`, which reads the scan alone | oracle |
 | the scan reports every enabled row of a stamped archetype | the exact set of `Seen` | oracle |
 | a transition zeroes the row tick instead of carrying it | the exact set of `Seen`, for the agents the same system moves | oracle |
@@ -921,6 +980,74 @@ The mutants below break a call that changes entities.
 | `ctx.commands.add` of a component that the entity holds writes nothing | the random entity histories, `plain` | oracle |
 | a slot goes back to the free list after its last generation, so ids repeat | the random entity histories, `life` | oracle |
 
+The mutants below break the change detection. `--all` names each case that finds one.
+
+| Mutant | Caught by | Kind |
+| --- | --- | --- |
+| a system that throws counts as a run, so its next run misses what came before | the random changes | oracle |
+| an entity that changes its archetype does not make the new one changed | the random changes | oracle |
+| a spawn from a template does not make its archetype changed | the random changes | oracle |
+| a batch call that moves a whole archetype does not make the new one changed | the random changes | oracle |
+| a batch call that moves a whole archetype loses the row ticks | the random changes | oracle |
+| a component that is new on an entity gets the row tick of the row before it | the random changes | oracle |
+| a new member of a sparse component keeps the tick of the last member at its index | the random changes | oracle |
+| a row tick column loses its ticks when it grows | the random changes | oracle |
+| a drain that scans skips the last enabled row of each archetype | the random changes | oracle |
+| a drain that scans reports an entity of the dirty list a second time | the random changes | oracle |
+| a drain does not move its baseline, so `onSet` reports each write again | the random changes | oracle |
+| a sparse drain does not move its baseline, so `onSet` reports each write again | the random changes | oracle |
+| `onSet` reports a disabled member of a sparse component | the random changes | oracle |
+| an archetype `onSet` observer reports each write in every later frame | the random changes | oracle |
+| a mutable cursor stamps the archetype and no row | the random changes | oracle |
+| `ctx.ref` stamps the archetype and no row | the random changes | oracle |
+| `setField` of a sparse component keeps no row tick | the random changes | oracle |
+| `setField` of a sparse component does not wake the drain of that component | the random changes | oracle |
+| a parallel pass stamps the archetypes and no row | the random changes | oracle |
+| a parallel pass does not ask the drain to scan | the random changes | oracle |
+| a rollback leaves the row ticks of the sparse components | the random changes | oracle |
+| a load stamps the archetypes and no row | the random changes | oracle |
+| a load stamps no member of a sparse component | the random changes | oracle |
+| a Solid view with entity grain drops the entities of the dirty list | the random changes | oracle |
+| a Solid view keeps the row of an entity that was disabled | the random changes | oracle |
+| an archetype Solid view publishes each write in every later frame | the random changes | oracle |
+| a Solid view keeps what it published in a frame that went back | the random changes | oracle |
+| a Solid view keeps the rows from before a load | the random changes | oracle |
+| an enable stamps the archetype and records no row | the random changes | oracle |
+| an enable records the row and stamps no archetype | the random changes | oracle |
+| an enable records no sparse component | the random changes | oracle |
+| an enable of an enabled entity is a change | the random changes | oracle |
+| `addComponent` over a held component records no row | the random changes | oracle |
+| `addComponents` over held components records no row | the random changes | oracle |
+| `addComponents` with a new component records no row of a replaced one | the random changes | oracle |
+| a queued add over a held component records no row | the random changes | oracle |
+| a queued add over a held sparse component records nothing | the random changes | oracle |
+| a remove and an add in one flush count as an overwrite | the random changes | oracle |
+| `markChanged` records the row and stamps no archetype | the random changes | oracle |
+| `markChanged` on a sparse component records nothing | the random changes | oracle |
+| a backend pass stamps the first declared write alone | the random changes | oracle |
+| a backend pass stamps no row tick | the random changes | oracle |
+| a backend pass does not ask the drain to scan | the random changes | oracle |
+| a remove in a frame that scans drops the write from before | the random changes | oracle |
+| a remove of a sparse component drops the write from before | the random changes | oracle |
+| a drain that scans drops a listed row that the scan passed by | the random changes | oracle |
+| a write after the drain at the same tick is lost | the random changes | oracle |
+| a run condition compares with the system that ran before | the random changes | oracle |
+| a set condition compares with the last run of one member | the random changes | oracle |
+| the clock of a set moves when no member ran | the random changes | oracle |
+| the clock of a set moves although a member threw | the random changes | oracle |
+| a system outside the set throws, and the set reports a change again | the random changes | oracle |
+| the phases share the clock of a set | the random changes | oracle |
+| a structural observer compares with the clock of the caller | the random changes | oracle |
+| an observer that threw counts as a run | the random changes | oracle |
+| the clock of an observer never moves | the random changes | oracle |
+| an archetype `onSet` observer misses a write by a later observer | the random changes | oracle |
+| an archetype `onSet` observer reports what it wrote itself | the random changes | oracle |
+| the host compares with the last run of a system | the random changes | oracle |
+| a host write between two updates is lost after the next one | the random changes | oracle |
+| a rollback does not put back the clock of the host | the random changes | oracle |
+| an archetype Solid view misses a write after its publish | the random changes | oracle |
+| an archetype Solid view misses a write right after it is made | the random changes | oracle |
+
 ### The build that the battery uses
 
 The battery uses a development build by default. The guards of that build give more
@@ -1032,10 +1159,9 @@ more meaning to a successful run than it has:
   reports it. A worker that never answers takes the `joinTimeoutMs` path, which
   `parallel_timeout.test.ts` holds.
 - **A compute backend.** `attachBackend` and `backendHandle` route a system to a `ComputeBackend`
-  instead of its TypeScript body. The engine ships the seam, and the worker and the compiled module
-  are the consumer's to provide. Therefore this harness has nothing to attach. The arm for the
-  `SharedArrayBuffer` covers the backing that such a backend needs. The arm at a store base covers
-  the layout that a WASM module needs. Neither one covers the dispatch to it.
+  instead of its TypeScript body. The random changes attach a backend that writes the columns on the
+  same thread, and hold which changes a pass reports. A real backend on another thread, and the seam
+  that gives it the memory, have no cover here.
 - **A compiled kernel.** The workers arm runs a `js` kernel. A `wasm` kernel, the shadow stack and
   `stackBytes` are outside this tool. `parallel_wasm.test.ts` and the browser matrix hold them.
 - **`wasmMemoryAllocator`.** The memory arms use the growable shared allocator and the fixed one.
@@ -1051,10 +1177,11 @@ more meaning to a successful run than it has:
   thread into the same `applyHostCommand`. The harness drives the typed queue, which is the
   in-process transport. The ring needs a producer on a second thread, so it stays with the unit
   tests.
-- **The sub-steps of `FIXED_UPDATE`, and `FrameStepper`.** The histories run one fixed step in each
-  frame. A frame with more steps, the limit on their count, and the stepper have no cover here.
-- **The Solid read path**, at `@oasys/oecs/solid` and `plugins/solid`. That is a separate entry
-  with its own tests, and it is not the core.
+- **The limit on the sub-steps of `FIXED_UPDATE`, and `FrameStepper`.** The random changes run frames
+  with more than one fixed step, and hold the change detection of each step. The limit on their
+  count and the stepper have no cover here.
+- **`solid.singleton`, `solid.fields` and the `eq` option of a Solid view.** The random changes hold
+  the keys and the cells of `solid.component`. `solid.test.ts` holds the rest.
 - **`fieldHandle`**, at `plugins/editor`. The histories cover the undo of `Editor`, and that
   `pendingField` ends with the frame of the edit, for a channel that reads the world.
   They do not write to the world between an edit and its undo, or roll back a frame that holds an
@@ -1188,6 +1315,10 @@ this harness covers:
 | `queries.mjs` | the random queries: the reads, the families, the smaller case, and the floors |
 | `entity_model.mjs` | the model of the random entity histories, their generator, and their text form. It imports nothing from the engine |
 | `entities.mjs` | the random entity histories: the three paths, the comparison, the families, the smaller case, and the floors |
+| `change_model.mjs` | the model of the random changes, their generator, and their text form. It imports nothing from the engine |
+| `change_world.mjs` | one world of the random changes: the writers, the readers, and the comparison with the model |
+| `changes.mjs` | the random changes: the families, the smaller case, and the floors |
+| `solid.mjs` | loads the Solid plugin with the browser build of `solid-js`, because the Node build runs no effect |
 | `run.mjs` | the CLI: the selected suite, `--soak`, and one case |
 | `mutants.mjs` | injection of a bug, it proves that the oracle fails when it must. Its battery holds one case for the probes of the API surface, and that case is last. |
 | `oracle.test.mjs` | the same layers against the live TypeScript sources, through vitest |

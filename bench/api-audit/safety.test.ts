@@ -8,12 +8,17 @@ import {
 	SCHEDULE,
 	installHostCommands,
 	isEcsError,
+	runEveryNTicks,
+	runIfAll,
 	runIfAnyMatch,
+	systemSet,
 	uninstallHostCommands
 } from "../../src/index";
 import type { EntityID, SystemConfig, SystemContext } from "../../src/index";
+import { observers } from "../../src/plugins/observers";
 import { relations } from "../../src/plugins/relations";
 import { snapshots } from "../../src/plugins/snapshots";
+import { solid } from "../../src/plugins/solid";
 import { typeErrors } from "./types";
 
 declare const __DEV__: boolean;
@@ -584,4 +589,112 @@ describe("SAFE-13 onAdded runs when a system is added", () => {
 		w.startup();
 		expect(added).toBe(0);
 	});
+});
+
+describe("SAFE-34 changed() uses the clock of the one that asks", () => {
+	// `Q` changes at frame 3. Each reader logs the frames in which it sees that.
+	function sees(reader: "body" | "condition" | "set" | "observer" | "host", unrelated: boolean) {
+		const w = ECS.create({ plugins: [observers()] });
+		const P = w.registerComponent({ x: "i32" });
+		const Q = w.registerComponent({ v: "i32" });
+		const e = w.spawnBundle(P({ x: 0 }), Q({ v: 0 }));
+		const at: number[] = [];
+		let frame = 0;
+		const changed = () => {
+			let n = 0;
+			w.query(Q)
+				.changed(Q)
+				.forEachArchetype(() => void n++);
+			return n > 0;
+		};
+		const log = () => void at.push(frame);
+		const look = () => void (changed() && log());
+		const every = runEveryNTicks(5);
+		const gate = runIfAll(every, { name: "changed", reads: [Q], evaluate: changed });
+		if (reader === "body")
+			w.addSystems(SCHEDULE.UPDATE, { system: system(w, { fn: look }), runIf: every });
+		if (reader === "condition")
+			w.addSystems(SCHEDULE.UPDATE, { system: system(w, { fn: log }), runIf: gate });
+		if (reader === "set") {
+			const set = systemSet("gated");
+			w.configureSet(set, { runIf: gate });
+			w.addSystems(SCHEDULE.UPDATE, { system: system(w, { fn: log }), set });
+		}
+		if (reader === "observer") w.observe(P, { access: { reads: [P, Q] }, onSet: look });
+		w.addSystems(
+			SCHEDULE.POST_UPDATE,
+			system(w, {
+				fn: (ctx) => {
+					if (frame === 3) ctx.setField(e, Q, "v", 1);
+					if (frame % 5 === 0) ctx.setField(e, P, "x", frame);
+				}
+			})
+		);
+		if (unrelated)
+			w.addSystems(SCHEDULE.POST_UPDATE, {
+				system: system(w, { fn: () => {} }),
+				runIf: runEveryNTicks(4)
+			});
+		w.startup();
+		for (; frame < 16; frame++) {
+			w.update(0);
+			if (reader === "host") look();
+		}
+		return at;
+	}
+	for (const unrelated of [false, true]) {
+		const beside = unrelated ? ", beside an unrelated system" : "";
+		it(`control: a system body${beside}`, () => {
+			expect(sees("body", unrelated)).toEqual([0, 5]);
+		});
+		for (const reader of ["condition", "set", "observer"] as const) {
+			it(`${reader}${beside}`, () => {
+				expect(sees(reader, unrelated)).toEqual([0, 5]);
+			});
+		}
+		it(`host${beside}`, () => {
+			expect(sees("host", unrelated)).toEqual([0, 3]);
+		});
+	}
+});
+
+describe("SAFE-69 an archetype view reports each write after its last publish", () => {
+	for (const granularity of ["entity", "archetype"] as const) {
+		it(`${granularity === "entity" ? "control: " : ""}${granularity} view, a host write right after it is made`, () => {
+			const w = ECS.create({ plugins: [solid()] });
+			const P = w.registerComponent({ x: "i32" });
+			const e = w.spawnBundle(P({ x: 1 }));
+			w.startup();
+			w.update(0);
+			const view = w.solid.component(P, (row) => row.field("x"), { granularity });
+			w.setField(e, P, "x", 7);
+			w.update(0);
+			w.update(0);
+			expect(view.cell(e)()).toBe(7);
+		});
+		for (const first of ["solid", "observers"] as const) {
+			it(`${granularity} view, a write in an onSet observer, ${first} first`, () => {
+				const list = [solid(), observers()];
+				if (first === "observers") list.reverse();
+				const w = ECS.create({
+					plugins: list as unknown as [ReturnType<typeof solid>, ReturnType<typeof observers>]
+				});
+				const P = w.registerComponent({ x: "i32" });
+				const Q = w.registerComponent({ v: "i32" });
+				const e = w.spawnBundle(P({ x: 1 }), Q({ v: 1 }));
+				w.observe(P, {
+					access: { reads: [P], writes: [Q] },
+					onSet: (_, ctx) => void ctx.setField(e, Q, "v", ctx.getField(e, P, "x"))
+				});
+				w.startup();
+				const view = w.solid.component(Q, (row) => row.field("v"), { granularity });
+				w.update(0);
+				w.update(0);
+				w.setField(e, P, "x", 42);
+				w.update(0);
+				w.update(0);
+				expect(view.cell(e)()).toBe(42);
+			});
+		}
+	}
 });

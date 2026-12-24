@@ -125,7 +125,7 @@ describe("cols.ticksMut, the row record", () => {
 		expect(fired).toEqual(idx(ids, 2));
 	});
 
-	it("skips a disabled row, and reports it again once enabled and stamped", () => {
+	it("skips a disabled row, and reports it once it is enabled", () => {
 		const { ecs, Pos, ids, fired } = world();
 		const q = ecs.query(Pos);
 		let stampAll = true;
@@ -148,7 +148,8 @@ describe("cols.ticksMut, the row record", () => {
 		stampAll = false;
 		ecs.enable(ids[1]);
 		ecs.update(1 / 60);
-		expect(fired).toEqual([]);
+		expect(fired).toEqual(idx(ids, 1));
+		fired.length = 0;
 		stampAll = true;
 		ecs.update(1 / 60);
 		expect(fired).toEqual(idx(ids, 0, 1, 2, 3, 4, 5));

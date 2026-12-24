@@ -547,7 +547,8 @@ export class EcsNet {
 		// through the mutable sparse cursor for a member that stays, and records
 		// each such agent in `watchStayed` itself, while a joiner takes its value
 		// through `addSparse`, which is structural and records nothing. So this
-		// set must equal `watchStayed`, and the comparison is exact both ways.
+		// set must equal `watchStayed` and the members that the tick enabled, and the
+		// comparison is exact both ways.
 		this.watchSetEntities = new Set();
 		this.watchStayed = new Set();
 		// The same record, with the disabled members kept. `ctx.sparseChanged` reads
@@ -1275,18 +1276,17 @@ export class EcsNet {
 		});
 
 		// ── the marks for the change detection ──────────────────────────────
-		// `ctx.markChanged` records a row for the per-entity `onSet` observer, and it
-		// makes no change to the tick for the change on the archetype. The engine gives
-		// it for the hot loop that writes a column through `getColumnMut`, where the engine
-		// sees no single write.
+		// `ctx.markChanged` reports one row of a component with row ticks. The engine
+		// gives it for the hot loop that writes a column through `getColumnMut`, where the
+		// engine sees no single write.
 		//
 		// Therefore a marked agent must appear in the set with the granularity of an
-		// entity, and it must not put its archetype into `changed(Touch)`. The driver
-		// picks the agents, so the model holds them.
+		// entity, and its archetype must be in `changed(Touch)`. The driver picks the
+		// agents, so the model holds them.
 		//
-		// The idle tail is where the difference is sharp. No write happens there. So each
-		// archetype layer must stay quiet, and the per-entity layer must report exactly
-		// these agents.
+		// The idle tail is where the check is sharp. No write happens there. So the
+		// per-entity layer must report exactly these agents, and each archetype layer
+		// exactly their archetypes.
 		// The driver gives reference ids, and this system maps them. The map must happen
 		// here, and not in the driver before the tick: the driver picks the agents after
 		// the reference applied the rewrites, and the ECS binds the agents that the same

@@ -777,9 +777,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// stamps the row. A reader compares a row's tick with its own last run
 	// (`cols.ticksRead`, `ChangedQuery.forEachColumns`). An entity-level onSet
 	// adds the dirty list: a by-id record (`setField`, `ref`, a cursor,
-	// `markChanged`) also pushes the entity when the row's previous stamp lay
-	// at or below the last drain, so a row joins the list one time per drain
-	// and no per-entity dedup byte exists. A chunk loop records through
+	// `markChanged`, an overwrite, an enable) also pushes the entity when the
+	// row's previous stamp lay at or below the last drain, so a row joins the
+	// list one time per drain and no per-entity dedup byte exists. A chunk loop records through
 	// `cols.ticksMut(def)` with one store per row and no push, and the drain
 	// scans the plane of each stamped archetype in the frames where that
 	// happened, or where the list outgrew `listCap`. Drained at the
@@ -2440,7 +2440,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const index = getEntityIndex(id);
 		const row = this._entityRows[index];
 		if (row < 0) {
+			if (row !== UNPLACED_DISABLED) return;
 			this._entityRows[index] = UNASSIGNED;
+			this._noteSparseEnabled(index);
 			return;
 		}
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
@@ -2448,6 +2450,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const preEnabled = arch.enabledCount;
 		arch.enableRow(row, this._entityRows);
 		this._onArchEnabledChange(arch, preEnabled);
+		// A reader skipped the row while it was disabled, so the enable is a change
+		// of each component.
+		const cids = arch.columnIds;
+		for (let i = 0; i < cids.length; i++) {
+			arch.changedTick[cids[i]] = this.changeTick;
+			this._noteWrite(cids[i], arch, this._entityRows[index], id);
+		}
+		this._noteSparseEnabled(index);
 	}
 
 	/** Whether `id` is currently disabled. */
@@ -2837,8 +2847,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	private _settleRemoved = new Uint8Array(0);
 	private _settleSlots = new Int32Array(0);
-	private _settleWins = new Uint8Array(0);
+	private _settleWins = new Int32Array(0);
 	private _settleDrop = new Uint8Array(0);
+	/** For the adds of the next `_flushAdds`, 2 marks one that makes a new component. */
+	private _settledAdds: Uint8Array | null = null;
 
 	private _settleCommandOrder(): void {
 		const { addIds, addDefs, addValues, removeIds, removeDefs, removeAt } = this._deferred;
@@ -2853,12 +2865,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		for (let i = 0; i < addLen; i++) shared += removed[addDefs[i].id as number];
 
 		if (shared > 0) {
-			// Open addressing. A slot holds the last add of its pair plus one, and the verdict.
+			// Open addressing. A slot holds the last add of its pair plus one, and the
+			// verdict: -1 when the remove wins, or else 1 plus the adds before the last remove.
 			let size = 16;
 			while (size < shared * 2) size *= 2;
 			if (this._settleSlots.length < size) {
 				this._settleSlots = new Int32Array(size);
-				this._settleWins = new Uint8Array(size);
+				this._settleWins = new Int32Array(size);
 			} else {
 				this._settleSlots.fill(0, 0, size);
 				this._settleWins.fill(0, 0, size);
@@ -2894,9 +2907,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					continue;
 				}
 				if (wins[slot] === 0) {
-					wins[slot] = add - 1 >= removeAt[i] ? 1 : 2;
+					wins[slot] = add - 1 >= removeAt[i] ? removeAt[i] + 1 : -1;
 					if (
-						wins[slot] === 1 &&
+						wins[slot] > 0 &&
 						collecting &&
 						!isSparseDef(def) &&
 						this.isAlive(id) &&
@@ -2914,7 +2927,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 						}
 					}
 				}
-				if (wins[slot] === 2) {
+				if (wins[slot] === -1) {
 					removeIds[--keptRemoves] = id;
 					removeDefs[keptRemoves] = def;
 				}
@@ -2933,21 +2946,32 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					: (this._settleDrop = new Uint8Array(addLen * 2));
 			for (let i = 0; i < addLen; i++) {
 				const cid = addDefs[i].id as number;
-				drop[i] = removed[cid] === 1 && wins[find(addIds[i], cid)] === 2 ? 1 : 0;
+				drop[i] = 0;
+				if (removed[cid] !== 1) continue;
+				const slot = find(addIds[i], cid);
+				const verdict = wins[slot];
+				if (verdict === 0) continue;
+				drop[i] = verdict === -1 ? 1 : 2;
+				// The first add after the last remove makes the component. A later one replaces it.
+				if (verdict > 0 && i >= verdict - 1) wins[slot] = 0;
 			}
 			let kept = 0;
 			for (let i = 0; i < addLen; i++) {
 				if (drop[i] === 1) continue;
+				drop[kept] = drop[i];
 				addIds[kept] = addIds[i];
 				addDefs[kept] = addDefs[i];
 				addValues[kept++] = addValues[i];
 			}
 			if (kept === 0) this._deferred.clearAdds();
-			else this._deferred.addLen = kept;
+			else {
+				this._deferred.addLen = kept;
+				this._settledAdds = drop;
+			}
 			// Twice the limit is the table of the largest queue that is kept.
 			if (size > 2 * MAX_KEPT_ENTRIES) {
 				this._settleSlots = new Int32Array(0);
-				this._settleWins = new Uint8Array(0);
+				this._settleWins = new Int32Array(0);
 			}
 			if (addLen > MAX_KEPT_ENTRIES) this._settleDrop = new Uint8Array(0);
 		}
@@ -2977,6 +3001,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// earlier flush plus one predicted-not-taken branch (measured free).
 		const collecting = this._structuralObserverCount > 0;
 		const ev = this._obsEvents;
+		const settled = this._settledAdds;
+		this._settledAdds = null;
 
 		for (let i = 0; i < n; i++) {
 			const eid = ids[i];
@@ -2987,7 +3013,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 			const def = defs[i];
 			if (isSparseDef(def)) {
-				this._sparseStoreOf(def).setRowFrom(idx, vals, valueAt[i]);
+				const store = this._sparseStoreOf(def);
+				if (settled === null || settled[i] !== 2) store.stampOverwrite(idx, tick);
+				store.setRowFrom(idx, vals, valueAt[i]);
 				continue;
 			}
 			const srcArchId = entArch[idx] as ArchetypeID;
@@ -2999,6 +3027,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (src.mask.has(compId as number)) {
 				if (meta.fieldNames.length > 0) {
 					src.writeFieldsFrom(entRow[idx], compId, vals, valueAt[i], tick);
+					if (settled === null || settled[i] !== 2) this._noteWrite(compId, src, entRow[idx], eid);
 				}
 				continue;
 			}
@@ -3091,7 +3120,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 			const def = defs[i];
 			if (isSparseDef(def)) {
-				this._sparseStoreOf(def).remove(idx);
+				this._sparseStoreOf(def).removeFrom(idx, eid);
 				continue;
 			}
 			const srcArchId = entArch[idx] as ArchetypeID;
@@ -3124,6 +3153,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (tagOnly) {
 				tgt.moveEntityFromTag(src, srcRow, eid, entRow);
 			} else {
+				this._keepRecord(compId, src, srcRow, eid);
 				const edge = src.getEdge(compId)!;
 				tgt.moveEntityFrom(src, srcRow, eid, edge.removeMap!, tick, entRow);
 			}
@@ -3237,7 +3267,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// written before this observer existed carries a stamp above a stale
 			// baseline. `noteSet` would then read that row as already listed and
 			// push nothing, and the first write after registration would be lost.
-			meta.drainTick = this.changeTick;
+			meta.drainTick = this.advanceChangeTick() - 1;
 			meta.scanTick = 0;
 		} else if (!trackDirty && meta.trackDirty) {
 			meta.trackDirty = false;
@@ -3293,12 +3323,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				`observe(): sparse component ${sid} is not registered`
 			);
 		}
+		if (st.trackDirty === hasSet) return;
+		st.trackDirty = hasSet;
+		// The baseline moves above every stamp of the plane, which outlives an
+		// observer and which `trackRows` alone fills. See `_applyObservation`.
+		st.drainTick = this.advanceChangeTick() - 1;
 		if (hasSet) {
 			st.trackTicks();
 			if (this._sparseDrains[sid] === undefined) this._sparseDrains[sid] = [];
 		} else {
-			// The plane stays. The baseline moves above every stamp it holds.
-			st.drainTick = this.changeTick;
+			st.left.length = 0;
 		}
 	}
 
@@ -3307,7 +3341,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * the dispatch. A member is alive by construction, because a destroy purges
 	 * it, and the walk skips a disabled one, which default queries hide. The
 	 * component-level change tick gates the walk, so an idle component costs
-	 * one compare. Member order. The result array is reused. */
+	 * one compare. Member order, then the members that left and came back with a
+	 * record from before. The result array is reused. */
 	public drainSparseSet(sid: number, run: number): EntityID[] {
 		const st = this._sparseStores[sid];
 		const out = this._sparseDrains[sid]!;
@@ -3317,7 +3352,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		st.lastDrainRun = run;
 		out.length = 0;
 		const since = st.drainTick;
-		st.drainTick = run - 1;
+		st.drainTick = this.advanceChangeTick() - 1;
 		if (st.changedTick <= since) return out;
 		const t = st.ticks!;
 		const gens = this._entityAllocator.generations;
@@ -3326,9 +3361,32 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const index = st.indexAt(p);
 			if (t[index] <= since) continue;
 			const eid = createEntityId(index, gens[index]);
-			if (!this.isDisabled(eid)) out.push(eid);
+			if (this.reportsSparseSet(sid, eid)) out.push(eid);
+		}
+		if (st.left.length !== 0) {
+			for (const eid of new Set(st.left)) {
+				const index = (eid as number) & INDEX_MASK;
+				if (this.reportsSparseSet(sid, eid) && t[index] <= since) out.push(eid);
+			}
+			st.left.length = 0;
 		}
 		return out;
+	}
+
+	/** Whether an onSet of sparse component `sid` still fires for `eid`: a
+	 * callback of the same dispatch can change the world. */
+	public reportsSparseSet(sid: number, eid: EntityID): boolean {
+		const index = this._liveIndex(eid);
+		return index >= 0 && this._sparseStores[sid].has(index) && !this.isDisabled(eid);
+	}
+
+	/** The dense form of `reportsSparseSet`. */
+	public reportsSet(cid: number, eid: EntityID): boolean {
+		const index = this._liveIndex(eid);
+		if (index < 0) return false;
+		const arch = this._archGraph.archetypes[this._entityArchetypes[index]];
+		const row = this._entityRows[index];
+		return row >= 0 && row < arch.enabledCount && arch.mask.has(cid);
 	}
 
 	/** The row tick of `entityId`'s sparse component, 0 for a non-member, for
@@ -3418,22 +3476,69 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		t[row] = this.changeTick;
 	}
 
+	/** `noteSet` with its gate, for a path that is not hot enough to test the
+	 * gate itself. The caller stamps the archetype. */
+	private _noteWrite(cid: number, arch: Archetype, row: number, eid: EntityID): void {
+		if (this.anyDirtyTracked) this.noteSet(cid, arch, row, eid);
+	}
+
+	/** List the entity before a remove drops row `row` of `cid`. In a frame that
+	 * scans, the tick of the row is the only record, and it goes with the row. */
+	private _keepRecord(cid: number, arch: Archetype, row: number, eid: EntityID): void {
+		if (!this.anyDirtyTracked) return;
+		const meta = this._componentMetas[cid];
+		if (!meta.trackDirty || meta.scanTick <= meta.drainTick) return;
+		const t = arch.rowTicks[cid];
+		if (t !== undefined && t[row] > meta.drainTick) this._dirtyLists[cid]!.push(eid);
+	}
+
+	/** `_keepRecord` for every row of `arch`. */
+	private _keepRecords(cid: number, arch: Archetype): void {
+		if (!this.anyDirtyTracked) return;
+		const eids = arch.entityIds;
+		for (let r = 0; r < arch.length; r++) this._keepRecord(cid, arch, r, eids[r] as EntityID);
+	}
+
+	/** Record that a body outside the engine may have written every row of each
+	 * component of `writes`. */
+	public notePass(writes: readonly ComponentDef[], tick: number): void {
+		const archs = this._archGraph.archetypes;
+		for (let w = 0; w < writes.length; w++) {
+			const def = writes[w];
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				if (store.fieldNames.length > 0) store.stampMembers(tick);
+				continue;
+			}
+			const cid = def.id as number;
+			const bucket = this._archGraph.componentIndex[cid];
+			if (bucket === undefined || this._componentMetas[cid].fieldNames.length === 0) continue;
+			for (let b = 0; b < bucket.length; b++) {
+				const arch = archs[bucket[b] as number];
+				if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
+			}
+			this.noteScan(cid);
+		}
+	}
+
 	/** `noteSet` for a caller that holds the entity alone (`ctx.markChanged`).
 	 * A dead entity, and one that does not hold the component, record nothing. */
 	public noteSetEntity(def: ComponentHandle, eid: EntityID): void {
 		if (DEV) assertEntityId("ctx.markChanged", eid);
+		if (isSparseDef(def)) {
+			const store = this._sparseStoreOf(def);
+			const live = this._liveIndex(eid);
+			if (live >= 0 && store.fieldNames.length > 0) store.stampMember(live, this.changeTick);
+			return;
+		}
 		const cid = def.id as number;
 		const meta = this._componentMetas[cid];
 		if (meta === undefined || !meta.rowTicks || !this.isAlive(eid)) return;
 		const index = (eid as number) & INDEX_MASK;
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
-		const t = arch.rowTicks[cid];
-		if (t === undefined) return;
-		const row = this._entityRows[index];
-		// Always listed: `markChanged` stamps no archetype, so a scan would not
-		// reach this row. The drain drops the entry when a scan does cover it.
-		if (meta.trackDirty && t[row] <= meta.drainTick) this._dirtyLists[cid]!.push(eid);
-		t[row] = this.changeTick;
+		if (arch.rowTicks[cid] === undefined) return;
+		arch.changedTick[cid] = this.changeTick;
+		this.noteSet(cid, arch, this._entityRows[index], eid);
 	}
 
 	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`). Its
@@ -3448,13 +3553,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 *
 	 * Two sources. `scanned` comes from a walk of the tick plane of every
 	 * archetype stamped since the last drain, taken only in a frame where a
-	 * chunk loop took `cols.ticksMut(def)`. A row inside the enabled partition is
-	 * alive, a member and enabled by construction, so the dispatch fires these
-	 * with no check, and the walk costs one compare per row of each stamped
-	 * archetype. `listed` comes from the dirty list the by-id paths keep, minus
-	 * the entries a scan covers. A listed entity may have died, lost the
-	 * component or been disabled since its record, so the dispatch checks
-	 * each. Both come back in row order, and the result object is reused. */
+	 * chunk loop took `cols.ticksMut(def)` or the list outgrew its cap. A row
+	 * inside the enabled partition is alive, a member and enabled by
+	 * construction, and the walk costs one compare per row of each stamped
+	 * archetype. `listed` comes from the dirty list the by-id paths and a remove
+	 * keep, minus the rows of the walk and the entities that died, lost the
+	 * component or are disabled. The result object is reused. */
 	public drainSet(cid: number, run: number): DrainResult {
 		const meta = this._componentMetas[cid];
 		const res = this._drainResults[cid]!;
@@ -3465,12 +3569,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		res.scanned.length = 0;
 		res.listed.length = 0;
 		const since = meta.drainTick;
-		// Every stamp of the frame lies below `run`. A record a callback makes
-		// during the dispatch equals `run`, and the next drain takes it.
-		meta.drainTick = run - 1;
+		// The drain closes its tick, so a later write stamps above it.
+		meta.drainTick = this.advanceChangeTick() - 1;
 		meta.listCap = this._listCap();
 		const scan = meta.scanTick > since;
 		const archs = this._archGraph.archetypes;
+		const entArch = this._entityArchetypes;
+		const entRow = this._entityRows;
 		if (scan) {
 			const bucket = this._archGraph.componentIndex[cid];
 			if (bucket !== undefined) {
@@ -3488,12 +3593,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const list = this._dirtyLists[cid]!;
 		for (let i = 0; i < list.length; i++) {
 			const eid = list[i];
+			if (!this.reportsSet(cid, eid)) continue;
 			if (scan) {
-				// The scan covers every archetype stamped since the last drain. An
-				// entry whose archetype was stamped is in `scanned`, or it is disabled
-				// now, or it left the component, and none of those fires.
-				const arch = archs[this._entityArchetypes[(eid as number) & INDEX_MASK]];
-				if (arch !== undefined && arch.changedTick[cid] > since) continue;
+				// A row that came back after a remove has a tick of 0, so the walk
+				// passed it by.
+				const index = (eid as number) & INDEX_MASK;
+				const arch = archs[entArch[index]];
+				if (arch.changedTick[cid] > since && arch.rowTicks[cid]![entRow[index]] > since) continue;
 			}
 			res.listed.push(eid);
 		}
@@ -3637,7 +3743,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				throw entityNotAliveError("addComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).setRow(entityIndex, values ?? EMPTY_VALUES);
+		const store = this._sparseStoreOf(def);
+		const held = store.has(entityIndex);
+		store.setRow(entityIndex, values ?? EMPTY_VALUES);
+		if (held) store.stampOverwrite(entityIndex, this.changeTick);
 	}
 
 	/** Remove a sparse component from an entity. No-op if absent. */
@@ -3649,7 +3758,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				throw entityNotAliveError("removeComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).remove(entityIndex);
+		this._sparseStoreOf(def).removeFrom(entityIndex, entityId);
 	}
 
 	/** Total, like `hasComponent`, `false` for a dead entity, never a throw. */
@@ -3712,6 +3821,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		const ok = store.setField(index, fieldIdx, value, this.changeTick);
 		if (!ok) throw missingSparseError();
+	}
+
+	/** An enable is a change of each sparse value of the entity. */
+	private _noteSparseEnabled(index: number): void {
+		const stores = this._sparseStores;
+		for (let i = 0; i < stores.length; i++) stores[i].stampOverwrite(index, this.changeTick);
 	}
 
 	/** Drop all sparse data for a destroyed entity index so a recycled slot
@@ -4485,6 +4600,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				values as Record<string, number>,
 				this.changeTick
 			);
+			this._noteWrite(def.id, currentArch, this._entityRows[entityIndex], entityId);
 			return;
 		}
 		// Plant the add edge (and its transition map), then take the hot path.
@@ -4568,6 +4684,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			for (const { def, values } of entries)
 				if (isSparseDef(def)) this._sparseStoreOf(def).stageValues(values ?? EMPTY_VALUES);
 			if (dense.length > 0) this.addComponents(entityId, dense);
+			// Before the commits, because a component given twice is held after the first.
+			for (const { def } of entries)
+				if (isSparseDef(def)) this._sparseStoreOf(def).stampOverwrite(entityIndex, this.changeTick);
 			for (const { def } of entries)
 				if (isSparseDef(def)) this._sparseStoreOf(def).commitStaged(entityIndex);
 			return;
@@ -4601,6 +4720,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			end = 0;
 			for (let i = 0; i < n; i++)
 				end = currentArch.writeStaged(row, entries[i].def.id, end, this.changeTick);
+			for (let i = 0; i < n; i++) this._noteWrite(entries[i].def.id, currentArch, row, entityId);
 			return;
 		}
 
@@ -4673,6 +4793,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = dstRow;
+		// The move carried the row ticks. A component that the source held is replaced.
+		for (let i = 0; i < entries.length; i++) {
+			const cid = entries[i].def.id;
+			if (currentArch.mask.has(cid)) this._noteWrite(cid, targetArch, dstRow, entityId);
+		}
 	}
 
 	public removeComponent(entityId: EntityID, def: ComponentDef): void {
@@ -4708,6 +4833,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (tagOnly) {
 			targetArch.moveEntityFromTag(currentArch, srcRow, entityId, this._entityRows);
 		} else {
+			this._keepRecord(def.id, currentArch, srcRow, entityId);
 			targetArch.moveEntityFrom(
 				currentArch,
 				srcRow,
@@ -4787,6 +4913,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 
+		for (let i = 0; i < defs.length; i++)
+			if (!isSparseDef(defs[i])) this._keepRecord(defs[i].id, currentArch, srcRow, entityId);
 		const map = currentArch.transitionMapTo(targetArch);
 		targetArch.moveEntityFrom(
 			currentArch,
@@ -4917,6 +5045,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const srcPre = count;
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
+		this._keepRecords(compId, srcArch);
 
 		// Removing the last component: every entity becomes component-less. The
 		// empty archetype is rowless, so unplace them all (`UNASSIGNED`) and clear

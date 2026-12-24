@@ -107,10 +107,9 @@ export interface StructuralObserverEvents {
 /** What `Store.drainSet` hands a consumer of the change feed: the rows a
  * tick-plane scan found and the rows the dirty list held.
  *
- * A `scanned` row is alive, a member and enabled by construction, so a
- * consumer fires it with no check. A `listed` entity may hold a duplicate, and
- * it may have died, left the component or been disabled since its record, so a
- * consumer checks each one.
+ * Each entity was alive, a member and enabled at the drain. An observer that
+ * runs before a consumer can change that, so a consumer checks each one again.
+ * `listed` can hold an entity twice, and no entity is in both.
  *
  * Both arrays belong to the store and both are reused. A consumer may sort,
  * dedupe or truncate them in place, and the observer registry does exactly

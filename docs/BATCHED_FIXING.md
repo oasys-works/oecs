@@ -51,7 +51,7 @@ A slower row is run again alone with more rounds. If it stays slower, the fix is
 |---|---|---|
 | 1. Queries | SAFE-26, SAFE-29, SAFE-30, SAFE-80, SAFE-113 | Done, in `9f2a1e1` |
 | 2. Entities and components | SAFE-14, SAFE-16, SAFE-17, SAFE-18, SAFE-25, SAFE-114, SAFE-115, SAFE-116, SAFE-117 | Committed as `ac51da2` |
-| 3. Change detection | SAFE-32, SAFE-33, SAFE-34, SAFE-69, SAFE-81 | Waiting |
+| 3. Change detection | SAFE-32, SAFE-33, SAFE-34, SAFE-69, SAFE-81, and the `VALID` part of ACC-2, SAFE-118, SAFE-119, SAFE-120 | Done |
 | 4. Workers and memory | SAFE-82, SAFE-83, SAFE-88, SAFE-102 | Waiting |
 | 5. Systems, events and observers | SAFE-52, SAFE-53, SAFE-54, SAFE-73 to SAFE-76 | Waiting |
 | 6. Replay, Solid, stepper and primitives | SAFE-59, SAFE-70, SAFE-89, SAFE-103, SAFE-105, SAFE-107, SAFE-110 | Waiting |
@@ -124,3 +124,38 @@ The sparse walks read the slot tables again for each entity, because a spawn in 
 - **Suspect the benchmark too.** `iter/forEachEntity` looked twice as slow, because it summed ids and the sum went past 32 bits. It sums slot numbers now, and both engines are equal.
 - **SAFE-117 is pinned by tests only.** The oracle never sets `maxBytes`, so it cannot see a refused archetype. Batch 4 must add that.
 - **The field calls now check the id in production.** The owner chose this: `getField`, `setField` and `updateField` refuse an id that is not alive, and refs and cursors stay unchecked. `getField` went from 10.7 to 11.7 ns, `setField` from 12.0 to 12.9 ns, and a sparse `getField` from 9.9 to 10.6 ns. Tests and planted bugs pin it.
+
+### Batch 3. Change detection
+
+Started 2026-12-24 from `7c5f7b2`. Three agents: stamps (SAFE-32, SAFE-33, SAFE-81, ACC-2), clocks (SAFE-34, SAFE-69), and the oracle. ACC-2 joined because it shares a cause with the stamps: `markChanged` records the row and not the archetype, so `changed()` misses it.
+
+**Decided by the owner on 2026-12-24:**
+
+- **Enabling an entity counts as a change at every grain.** Entity `onSet` then also fires after a disable and enable with no edit.
+- **`changed()` on the host reports what changed since the previous `update()` ended.** A host that reads only after every second update misses the changes of the skipped one.
+- **An archetype `onSet` observer hears the writes of other observers.** Two observers that both write the component they both watch then fire every frame. One observer that writes its own component still fires once.
+- **A fourth agent fixes two more bugs that the batch found:** an entity `onSet` that is lost in a frame where the drain scans, and `markChanged` on a sparse component, which does nothing.
+- **Entity `onSet` on a sparse component fires once after a write, a remove and an add in one frame,** as it does on a dense one. A sparse component has no `onAdd`, so nothing else would report the new value.
+
+**Found by the oracle, not by a test or a review:** an unrelated system that throws stopped the clock of a set, so the set reported a change twice. It came from our own fix of SAFE-34, and it is fixed.
+
+**Found while fixing:** SAFE-118 to SAFE-120 are fixed. SAFE-121 to SAFE-123 are open, and the engine had them before.
+
+**Result:** all findings of the batch are fixed. ACC-2 is partly fixed: `markChanged` on a component without row tracking still does nothing, without an error. The new `--changes` layer of the oracle fails on the old engine in both builds, and passes now.
+
+**Memory:** nothing is over budget and nothing leaks. Two costs are new, and only for a component that an entity `onSet` observes. An overwrite or an enable takes about 30 bytes, like `setField`. A write, a remove and an add in one frame takes 60 to 100 bytes. Sets with conditions took 1.3 KB a frame in a test and take none now.
+
+**Speed, accepted by the owner on 2026-12-25:**
+
+| Row | Before | After | Why |
+|---|---|---|---|
+| `cmd/replace_10000` | 48.9 ns | 52.7 ns | the flush must tell a new component from a replaced one |
+| `struct/overwrite_valued` | 34.5 ns | 35.8 ns | an overwrite is reported now |
+| `sched/update_20noop` | 202 ns | 213 ns | each system reads its clock after it runs |
+| `sparse/hasSparse` | 4.9 ns | 5.2 ns | unknown, its code is the same |
+
+**What we learned:**
+
+- **The memory audit had no case for the new paths.** The first version of the set clocks doubled the garbage of a gated frame, and the audit passed. The `change/` cases cover it now.
+- **An oracle run has its own build file.** Two runs side by side could still delete or replace each other's build.
+- **Three planted bugs escaped at first.** The oracle never enabled an enabled entity, and rarely brought a sparse component back. It does both now.

@@ -319,6 +319,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.advanceChangeTick();
 	}
 
+	/** @internal */
+	public get changeTick(): number {
+		return this._store.changeTick;
+	}
+
 	/** @internal Copy every archetype's live row count into its descriptor.
 	 * The schedule calls it before it dispatches a system to a compute backend,
 	 * because a module reads the copy and a mutation earlier in the phase leaves
@@ -470,7 +475,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 * their own.
 	 */
 	public markChanged(entityId: EntityID, def: ComponentDef): void {
-		if (this._store.anyDirtyTracked) this._store.noteSetEntity(def, entityId);
+		if (this._store.anyDirtyTracked || isSparseDef(def)) this._store.noteSetEntity(def, entityId);
 	}
 
 	/**

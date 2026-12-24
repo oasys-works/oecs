@@ -50,7 +50,7 @@ import { FNV1A_OFFSET_BASIS, fnv1aStep } from "../store/state_hash";
 import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
 import { DEV } from "../../dev_flag";
 import { enterValues, leaveValues } from "./value_read";
-import { MAX_INDEX } from "./entity";
+import { MAX_INDEX, type EntityID } from "./entity";
 import { fieldGids, NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
 import { readElemOf, writeElem } from "./row_kinds";
 // Declared two directories up, so the snapshot plugin's own rollup graph
@@ -104,6 +104,7 @@ export interface SavedMembers {
 	ticks: Uint32Array | null;
 	/** `changedTick`, `drainTick` and `lastDrainRun`. */
 	marks: [number, number, number];
+	left: EntityID[];
 }
 
 /** One sparse component's membership + data. Pure data structure, the `Store`
@@ -139,10 +140,10 @@ export class SparseComponentStore {
 	private _size = 0;
 	private _canonical: Uint32Array = NO_INDICES;
 	/** The row ticks, one for each entity index, or `null` until `trackTicks`.
-	 * The row grain of change detection for a sparse component: `setField` and
-	 * a mutable cursor's `at` stamp the member's entry, and a join zeroes it,
-	 * because an add is structural. Grows with the columns. A scheduling
-	 * artifact: not in the snapshot or the hash. */
+	 * The row grain of change detection for a sparse component: `setField`, a
+	 * mutable cursor's `at`, an overwrite and an enable stamp the member's entry,
+	 * and a join zeroes it, because an add is structural. Grows with the columns.
+	 * A scheduling artifact: not in the snapshot or the hash. */
 	public ticks: Uint32Array | null = null;
 	/** The change tick of the last stamp on any member: the gate an entity-level
 	 * onSet drain reads before it walks the members. */
@@ -155,6 +156,11 @@ export class SparseComponentStore {
 	 * feed share one drain instead of taking the members away from each
 	 * other. */
 	public lastDrainRun = 0;
+	/** An entity-level onSet observes the component, so `left` is drained. */
+	public trackDirty = false;
+	/** The entities that left with a record that no drain has read. A join zeroes
+	 * the tick, so the record of a member that comes back lives here. */
+	public readonly left: EntityID[] = [];
 
 	constructor(fieldNames: string[], fieldTypes: TypedArrayTag[]) {
 		this.fieldNames = fieldNames;
@@ -361,6 +367,13 @@ export class SparseComponentStore {
 		return true;
 	}
 
+	/** `remove` for an entity that lives on. */
+	public removeFrom(index: number, id: EntityID): void {
+		if (this.trackDirty && this.has(index) && this.ticks![index] > this.drainTick)
+			this.left.push(id);
+		this.remove(index);
+	}
+
 	/** Read one field, or `undefined` if `index` doesn't hold this component. */
 	public getField(index: number, fieldIdx: number): number | undefined {
 		if (!(this._pos[index] >= 0)) return undefined;
@@ -390,18 +403,40 @@ export class SparseComponentStore {
 		if (this.ticks === null) this.ticks = new Uint32Array(this._cap);
 	}
 
+	/** Record a write to `index`, if it is a member. */
+	public stampMember(index: number, tick: number): void {
+		const t = this.ticks;
+		if (t === null || !(this._pos[index] >= 0)) return;
+		t[index] = tick;
+		this.changedTick = tick;
+	}
+
+	/** Record an add over the value of `index`. A tag has no value to replace. */
+	public stampOverwrite(index: number, tick: number): void {
+		if (this._cols.length !== 0) this.stampMember(index, tick);
+	}
+
+	/** Record a write to every member. */
+	public stampMembers(tick: number): void {
+		const t = this.ticks;
+		if (t === null || this._size === 0) return;
+		for (let i = 0; i < this._size; i++) t[this._dense[i]] = tick;
+		this.changedTick = tick;
+	}
+
 	/** Forget every record. A restore replaces the members and their values,
 	 * so a tick that survived it would name a write that never happened. */
 	public resetTicks(): void {
 		if (this.ticks !== null) this.ticks.fill(0);
 		this.changedTick = 0;
+		this.left.length = 0;
 	}
 
 	/** Mark every member as written at `tick`, and as already drained, so
 	 * `sparseChanged` sees a restore and an onSet observer does not. */
 	public stampRestored(tick: number): void {
 		this.resetTicks();
-		if (this.ticks !== null) for (let i = 0; i < this._size; i++) this.ticks[this._dense[i]] = tick;
+		this.stampMembers(tick);
 		this.changedTick = tick;
 		this.drainTick = tick;
 	}
@@ -423,7 +458,8 @@ export class SparseComponentStore {
 			dense: this._dense,
 			cols: [],
 			ticks: null,
-			marks: [0, 0, 0]
+			marks: [0, 0, 0],
+			left: []
 		};
 		save.cap = cap;
 		save.size = this._size;
@@ -433,6 +469,7 @@ export class SparseComponentStore {
 			save.cols[f] = keepPrefix(save.cols[f], this._cols[f], cap);
 		save.ticks = this.ticks === null ? null : keepPrefix(save.ticks ?? undefined, this.ticks, cap);
 		save.marks = [this.changedTick, this.drainTick, this.lastDrainRun];
+		save.left = this.left.slice();
 		return save;
 	}
 
@@ -450,6 +487,8 @@ export class SparseComponentStore {
 			if (save.ticks !== null) putPrefix(this.ticks, save.ticks, cap);
 		}
 		[this.changedTick, this.drainTick, this.lastDrainRun] = save.marks;
+		this.left.length = 0;
+		for (const id of save.left) this.left.push(id);
 	}
 
 	/** Make `index` a member, growing the columns to fit it. No-op for a

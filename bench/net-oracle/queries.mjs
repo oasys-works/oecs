@@ -539,6 +539,8 @@ function runChanged(lib, { worlds: [world], queries, frames }, stats) {
 			if (!w.apply(op)) continue;
 			if (op[0] === "set") written.add(`${op[1]} ${op[2]}`);
 			else moved = true;
+			// An enable is a change of each component of the entity.
+			if (op[0] === "on") for (const name of COLUMNS) written.add(`${op[1]} ${name}`);
 		}
 		read = frame.read;
 		answers = null;

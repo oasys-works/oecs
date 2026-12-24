@@ -67,6 +67,7 @@ import path from "node:path";
 import url from "node:url";
 import { spawn } from "node:child_process";
 import { buildLib } from "../build.mjs";
+import { buildSolid } from "./solid.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const root = path.join(here, "../..");
@@ -91,6 +92,9 @@ const fromArg = process.argv.find((a) => a.startsWith("--from="));
 const from = fromArg === undefined ? root : path.resolve(fromArg.slice("--from=".length));
 await buildLib(base, { dev: !PROD, from });
 const baseSrc = fs.readFileSync(base, "utf8");
+const baseSolid = base.replace(/\.mjs$/, ".solid.mjs");
+await buildSolid(baseSolid, { dev: !PROD, from });
+const baseSolidSrc = fs.readFileSync(baseSolid, "utf8");
 
 // ── the mutants ─────────────────────────────────────────────────────────────
 const MUTANTS = [
@@ -342,10 +346,8 @@ const MUTANTS = [
 		id: "onset-entity-never-fires",
 		what: "the per-entity onSet drain returns before it calls anything",
 		find: `    if (n === 0 && m === 0) return;
-    const def = obs.def;
     const fn = obs.onSetEntity;`,
 		to: `    if (n >= 0 && m >= 0) return;
-    const def = obs.def;
     const fn = obs.onSetEntity;`
 	},
 	{
@@ -355,10 +357,8 @@ const MUTANTS = [
 		// the reported entities with an exact expected set, so nothing else sees it.
 		id: "onset-entity-reports-disabled",
 		what: "the per-entity onSet reports a disabled entity, which a default query hides",
-		find: `              if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def) || this._store.isDisabled(eid))
-                continue;`,
-		to: `              if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def))
-                continue;`
+		find: `    return row >= 0 && row < arch.enabledCount && arch.mask.has(cid);`,
+		to: `    return row >= 0 && arch.mask.has(cid);`
 	},
 	{
 		// `cols.mut(def)` must set the tick for the change at the moment of the call,
@@ -602,25 +602,9 @@ const MUTANTS = [
 		id: "mark-changed-does-nothing",
 		what: "ctx.markChanged records no row",
 		find: `  markChanged(entityId, def) {
-    if (this._store.anyDirtyTracked) this._store.noteSetEntity(def, entityId);
+    if (this._store.anyDirtyTracked || isSparseDef(def)) this._store.noteSetEntity(def, entityId);
   }`,
 		to: `  markChanged(entityId, def) {
-  }`
-	},
-	{
-		// The other direction, and the sharper one. `markChanged` must not set the tick
-		// for the change on the archetype. This mutant sets it, so the mark reaches
-		// `changed(Touch)` as well. Only the idle tail sees that: each tick before it
-		// writes a column, and the archetype layers are bounded from below there.
-		id: "mark-changed-also-stamps-the-archetype",
-		what: "ctx.markChanged makes the whole archetype changed",
-		find: `  markChanged(entityId, def) {
-    if (this._store.anyDirtyTracked) this._store.noteSetEntity(def, entityId);
-  }`,
-		to: `  markChanged(entityId, def) {
-    if (this._store.anyDirtyTracked) this._store.noteSetEntity(def, entityId);
-    const arch = this._store.resolveEntity(entityId);
-    arch.changedTick[def.id] = this._store.changeTick;
   }`
 	},
 	{
@@ -1922,6 +1906,521 @@ const MUTANTS = [
 		what: "ctx.updateField takes an id that is not alive",
 		find: `this._store.resolveLiveEntity("ctx.updateField", entityId)`,
 		to: `this._store.resolveEntity(entityId)`
+	},
+	// ── the mutants for the change detection ────────────────────────────────
+	// A mutant with `solid` changes the bundle of the Solid plugin, and not the engine.
+	{
+		id: "a-system-that-throws-keeps-its-clock-moved",
+		first: "changes",
+		what: "a system that throws counts as a run, so its next run misses what came before",
+		find: `        const run = ctx.advanceChangeTick();
+        if (DEV) accessCheck.enter(desc);`,
+		to: `        const run = ctx.advanceChangeTick();
+        this._lastRunTicks[slots[i]] = run;
+        if (DEV) accessCheck.enter(desc);`
+	},
+	{
+		id: "a-move-does-not-stamp-the-target",
+		first: "changes",
+		what: "an entity that changes its archetype does not make the new one changed",
+		find: `    for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+    this.length++;`,
+		to: `    this.length++;`
+	},
+	{
+		id: "a-template-spawn-does-not-stamp",
+		first: "changes",
+		what: "a spawn from a template does not make its archetype changed",
+		find: `    this.length++;
+    const ids = this.columnIds;
+    for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;`,
+		to: `    this.length++;`
+	},
+	{
+		id: "a-batch-move-does-not-stamp",
+		first: "changes",
+		what: "a batch call that moves a whole archetype does not make the new one changed",
+		find: `    for (let i = 0; i < ids.length; i++) {
+      this.changedTick[ids[i]] = tick;
+    }
+    this.length += count;`,
+		to: `    this.length += count;`
+	},
+	{
+		id: "a-batch-move-drops-the-row-ticks",
+		first: "changes",
+		what: "a batch call that moves a whole archetype loses the row ticks",
+		find: `      if (st !== void 0) dt.set(st.subarray(0, count), dstStart);`,
+		to: `      if (false) dt.set(st.subarray(0, count), dstStart);`
+	},
+	{
+		id: "a-new-component-keeps-an-old-row-tick",
+		first: "changes",
+		what: "a component that is new on an entity gets the row tick of the row before it",
+		find: `      bufs[i][to] = st !== void 0 ? st[from] : 0;`,
+		to: `      if (st !== void 0) bufs[i][to] = st[from];`
+	},
+	{
+		id: "a-new-sparse-member-keeps-an-old-tick",
+		first: "changes",
+		what: "a new member of a sparse component keeps the tick of the last member at its index",
+		find: `    if (this._pos[index] >= 0) return;
+    if (this.ticks !== null) this.ticks[index] = 0;`,
+		to: `    if (this._pos[index] >= 0) return;`
+	},
+	{
+		id: "a-grown-tick-column-is-empty",
+		first: "changes",
+		what: "a row tick column loses its ticks when it grows",
+		find: `        grown.set(buf);
+        buf = bufs[i] = grown;`,
+		to: `        buf = bufs[i] = grown;`
+	},
+	{
+		id: "the-scan-drain-skips-the-last-row",
+		first: "changes",
+		what: "a drain that scans skips the last enabled row of each archetype",
+		find: `for (let r = 0; r < n; r++) if (t[r] > since) res.scanned.push(eids[r]);`,
+		to: `for (let r = 0; r < n - 1; r++) if (t[r] > since) res.scanned.push(eids[r]);`
+	},
+	{
+		id: "a-scan-drain-repeats-the-list",
+		first: "changes",
+		what: "a drain that scans reports an entity of the dirty list a second time",
+		find: `        if (arch.changedTick[cid] > since && arch.rowTicks[cid][entRow[index]] > since) continue;`,
+		to: `        if (false) continue;`
+	},
+	{
+		id: "the-drain-keeps-its-baseline",
+		first: "changes",
+		what: "a drain does not move its baseline, so onSet reports each write again",
+		find: `    const since = meta.drainTick;
+    meta.drainTick = this.advanceChangeTick() - 1;`,
+		to: `    const since = meta.drainTick;
+    if (meta.drainTick === 0) meta.drainTick = this.advanceChangeTick() - 1;`
+	},
+	{
+		id: "the-sparse-drain-keeps-its-baseline",
+		first: "changes",
+		what: "a sparse drain does not move its baseline, so onSet reports each write again",
+		find: `    const since = st.drainTick;
+    st.drainTick = this.advanceChangeTick() - 1;`,
+		to: `    const since = st.drainTick;
+    if (st.drainTick === 0) st.drainTick = this.advanceChangeTick() - 1;`
+	},
+	{
+		id: "the-sparse-drain-reports-disabled",
+		first: "changes",
+		what: "onSet reports a disabled member of a sparse component",
+		find: `    return index >= 0 && this._sparseStores[sid].has(index) && !this.isDisabled(eid);`,
+		to: `    return index >= 0 && this._sparseStores[sid].has(index);`
+	},
+	{
+		id: "the-archetype-onset-keeps-its-baseline",
+		first: "changes",
+		what: "an archetype onSet observer reports each write in every later frame",
+		find: `    if (ran) obs.lastSetTick = this._closeRun(obs, this._faultCount === faults);`,
+		to: `    if (ran) obs.lastSetTick ||= this._closeRun(obs, this._faultCount === faults);`
+	},
+	{
+		id: "a-cursor-records-no-row",
+		first: "changes",
+		what: "a mutable cursor stamps the archetype and no row",
+		find: `        if (this.anyDirtyTracked)
+          this.noteSet(cid, arch, this._entityRows[index], entity);`,
+		to: ``
+	},
+	{
+		id: "a-ref-records-no-row",
+		first: "changes",
+		what: "ctx.ref stamps the archetype and no row",
+		find: `    arch.changedTick[def.id] = this._store.changeTick;
+    if (this._store.anyDirtyTracked) this._store.noteSet(def.id, arch, row, entityId);
+    const ref = createRef(`,
+		to: `    arch.changedTick[def.id] = this._store.changeTick;
+    const ref = createRef(`
+	},
+	{
+		id: "a-sparse-write-records-no-member",
+		first: "changes",
+		what: "setField of a sparse component keeps no row tick",
+		find: `      t[index] = tick;
+      this.changedTick = tick;
+    }
+    return true;`,
+		to: `    }
+    return true;`
+	},
+	{
+		id: "a-sparse-write-leaves-the-store-quiet",
+		first: "changes",
+		what: "setField of a sparse component does not wake the drain of that component",
+		find: `      t[index] = tick;
+      this.changedTick = tick;
+    }
+    return true;`,
+		to: `      t[index] = tick;
+    }
+    return true;`
+	},
+	{
+		id: "a-worker-pass-stamps-no-row",
+		first: "changes",
+		what: "a parallel pass stamps the archetypes and no row",
+		find: `        if (ticks !== void 0) ticks.fill(runTick, 0, archetype.enabledCount);`,
+		to: ``
+	},
+	{
+		id: "a-worker-pass-asks-for-no-scan",
+		first: "changes",
+		what: "a parallel pass does not ask the drain to scan",
+		find: `    for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id);`,
+		to: ``
+	},
+	{
+		id: "a-rollback-keeps-the-sparse-ticks",
+		first: "changes",
+		what: "a rollback leaves the row ticks of the sparse components",
+		find: `      this.ticks.fill(0);
+      if (save.ticks !== null) putPrefix(this.ticks, save.ticks, cap);`,
+		to: ``
+	},
+	{
+		id: "a-load-is-no-change-of-a-row",
+		first: "changes",
+		what: "a load stamps the archetypes and no row",
+		find: `    for (let i = 0; i < this._tickBufs.length; i++) this._tickBufs[i].fill(tick, 0, this.length);`,
+		to: ``
+	},
+	{
+		id: "a-load-is-no-change-of-a-sparse-member",
+		first: "changes",
+		what: "a load stamps no member of a sparse component",
+		find: `    this.resetTicks();
+    this.stampMembers(tick);`,
+		to: ``
+	},
+	{
+		id: "a-view-does-not-publish-the-list",
+		solid: true,
+		first: "changes",
+		what: "a Solid view with entity grain drops the entities of the dirty list",
+		find: `        if (this._isPublishable(listed[i])) this._publishOne(listed[i]);`,
+		to: `      }`
+	},
+	{
+		id: "a-view-keeps-a-disabled-entity",
+		solid: true,
+		first: "changes",
+		what: "a Solid view keeps the row of an entity that was disabled",
+		find: `    this._record(ev.disComp, ev.disEid, ev.disLen);`,
+		to: ``
+	},
+	{
+		id: "a-view-keeps-its-baseline",
+		solid: true,
+		first: "changes",
+		what: "an archetype Solid view publishes each write in every later frame",
+		find: `      this._baseline = this._store.advanceChangeTick() - 1;`,
+		to: `      this._baseline ||= this._store.advanceChangeTick() - 1;`
+	},
+	{
+		id: "a-view-misses-a-rollback",
+		solid: true,
+		first: "changes",
+		what: "a Solid view keeps what it published in a frame that went back",
+		find: `        if (this._settled) this._resync();`,
+		to: ``
+	},
+	{
+		id: "a-view-misses-a-load",
+		solid: true,
+		first: "changes",
+		what: "a Solid view keeps the rows from before a load",
+		find: `    host.store.onRestore(() => this._resync());`,
+		to: ``
+	},
+	{
+		id: "an-enable-stamps-no-row",
+		first: "changes",
+		what: "an enable stamps the archetype and records no row",
+		find: `      this._noteWrite(cids[i], arch, this._entityRows[index], id);
+`,
+		to: ``
+	},
+	{
+		id: "an-enable-stamps-no-archetype",
+		first: "changes",
+		what: "an enable records the row and stamps no archetype",
+		find: `      arch.changedTick[cids[i]] = this.changeTick;
+`,
+		to: ``
+	},
+	{
+		id: "an-enable-skips-sparse",
+		first: "changes",
+		what: "an enable records no sparse component",
+		find: `    for (let i = 0; i < stores.length; i++) stores[i].stampOverwrite(index, this.changeTick);
+`,
+		to: ``
+	},
+	{
+		id: "an-enable-of-an-enabled-entity-counts",
+		first: "changes",
+		what: "an enable of an enabled entity is a change",
+		find: `    if (row < arch.enabledCount) return;
+    const preEnabled = arch.enabledCount;
+    arch.enableRow(row, this._entityRows);`,
+		to: `    const preEnabled = arch.enabledCount;
+    if (row >= arch.enabledCount) arch.enableRow(row, this._entityRows);`
+	},
+	{
+		id: "addcomponent-overwrite-is-silent",
+		first: "changes",
+		what: "addComponent over a held component records no row",
+		find: `      this._noteWrite(def.id, currentArch, this._entityRows[entityIndex], entityId);
+`,
+		to: ``
+	},
+	{
+		id: "addcomponents-overwrite-is-silent",
+		first: "changes",
+		what: "addComponents over held components records no row",
+		find: `      for (let i = 0; i < n; i++) this._noteWrite(entries[i].def.id, currentArch, row, entityId);
+`,
+		to: ``
+	},
+	{
+		id: "a-move-forgets-the-overwrite",
+		first: "changes",
+		what: "addComponents with a new component records no row of a replaced one",
+		find: `      if (currentArch.mask.has(cid)) this._noteWrite(cid, targetArch, dstRow, entityId);
+`,
+		to: ``
+	},
+	{
+		id: "a-queued-overwrite-is-silent",
+		first: "changes",
+		what: "a queued add over a held component records no row",
+		find: `          if (settled === null || settled[i] !== 2) this._noteWrite(compId, src, entRow[idx], eid);
+`,
+		to: ``
+	},
+	{
+		id: "a-queued-sparse-overwrite-is-silent",
+		first: "changes",
+		what: "a queued add over a held sparse component records nothing",
+		find: `        if (settled === null || settled[i] !== 2) store.stampOverwrite(idx, tick);
+`,
+		to: ``
+	},
+	{
+		id: "a-renewed-component-is-an-overwrite",
+		first: "changes",
+		what: "a remove and an add in one flush count as an overwrite",
+		find: `          if (settled === null || settled[i] !== 2) this._noteWrite(`,
+		to: `          this._noteWrite(`
+	},
+	{
+		id: "a-mark-stamps-no-archetype",
+		first: "changes",
+		what: "markChanged records the row and stamps no archetype",
+		find: `    arch.changedTick[cid] = this.changeTick;
+    this.noteSet(`,
+		to: `    this.noteSet(`
+	},
+	{
+		id: "a-sparse-mark-does-nothing",
+		first: "changes",
+		what: "markChanged on a sparse component records nothing",
+		find: `      if (live >= 0 && store.fieldNames.length > 0) store.stampMember(live, this.changeTick);
+`,
+		to: ``
+	},
+	{
+		id: "a-backend-pass-skips-a-write",
+		first: "changes",
+		what: "a backend pass stamps the first declared write alone",
+		find: `    for (let w = 0; w < writes.length; w++) {
+      const def = writes[w];
+      if (isSparseDef(def)) {
+        const store`,
+		to: `    for (let w = 0; w < Math.min(writes.length, 1); w++) {
+      const def = writes[w];
+      if (isSparseDef(def)) {
+        const store`
+	},
+	{
+		id: "a-backend-pass-stamps-no-row",
+		first: "changes",
+		what: "a backend pass stamps no row tick",
+		find: `    if (ticks !== void 0) ticks.fill(tick, 0, count);
+`,
+		to: ``
+	},
+	{
+		id: "a-backend-pass-asks-for-no-scan",
+		first: "changes",
+		what: "a backend pass does not ask the drain to scan",
+		find: `      this.noteScan(cid);
+    }
+  }`,
+		to: `    }
+  }`
+	},
+	{
+		id: "a-remove-drops-the-record",
+		first: "changes",
+		what: "a remove in a frame that scans drops the write from before",
+		find: `    if (t !== void 0 && t[row] > meta.drainTick) this._dirtyLists[cid].push(eid);
+`,
+		to: ``
+	},
+	{
+		id: "a-sparse-remove-drops-the-record",
+		first: "changes",
+		what: "a remove of a sparse component drops the write from before",
+		find: `      this.left.push(id);`,
+		to: `      this.left.length = 0;`
+	},
+	{
+		id: "the-scan-drain-trusts-the-archetype",
+		first: "changes",
+		what: "a drain that scans drops a listed row that the scan passed by",
+		find: `arch.changedTick[cid] > since && arch.rowTicks[cid][entRow[index]] > since) continue;`,
+		to: `arch.changedTick[cid] > since) continue;`
+	},
+	{
+		id: "the-drain-leaves-its-tick-open",
+		first: "changes",
+		what: "a write after the drain at the same tick is lost",
+		find: `    meta.drainTick = this.advanceChangeTick() - 1;
+    meta.listCap = this._listCap();
+    const scan`,
+		to: `    meta.drainTick = this.advanceChangeTick();
+    meta.listCap = this._listCap();
+    const scan`
+	},
+	{
+		id: "a-condition-reads-the-last-clock",
+		first: "changes",
+		what: "a run condition compares with the system that ran before",
+		find: `    ctx.lastRunTick = lastRunTick;
+    if (node.conditions`,
+		to: `    if (node.conditions`
+	},
+	{
+		id: "a-set-reads-the-clock-of-a-member",
+		first: "changes",
+		what: "a set condition compares with the last run of one member",
+		find: `        if (gated) ctx.lastRunTick = setPassTicks.get(set) ?? 0;
+`,
+		to: ``
+	},
+	{
+		id: "a-set-clock-moves-without-a-run",
+		first: "changes",
+		what: "the clock of a set moves when no member ran",
+		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
+		to: `if (run === phaseRun && tick !== 0 && !node?.sets.includes(set))`
+	},
+	{
+		id: "a-set-clock-moves-after-a-throw",
+		first: "changes",
+		what: "the clock of a set moves although a member threw",
+		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
+		to: `if (run === phaseRun && ran)`
+	},
+	{
+		id: "a-throw-elsewhere-stops-the-set-clock",
+		first: "changes",
+		what: "a system outside the set throws, and the set reports a change again",
+		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
+		to: `if (run === phaseRun && ran && node === void 0)`
+	},
+	{
+		id: "one-set-clock-for-all-phases",
+		first: "changes",
+		what: "the phases share the clock of a set",
+		find: `    const setPassTicks = phase.setPassTicks;`,
+		to: `    const setPassTicks = this._phases[0].setPassTicks;`
+	},
+	{
+		id: "an-observer-reads-the-callers-clock",
+		first: "changes",
+		what: "a structural observer compares with the clock of the caller",
+		find: `      this._ctx.lastRunTick = obs.lastRunTick;
+      this._fired = false;`,
+		to: `      this._fired = false;`
+	},
+	{
+		id: "a-faulted-observer-moves-its-clock",
+		first: "changes",
+		what: "an observer that threw counts as a run",
+		find: `    if (ok) obs.lastRunTick = tick;`,
+		to: `    obs.lastRunTick = tick;`
+	},
+	{
+		id: "an-observer-keeps-its-clock",
+		first: "changes",
+		what: "the clock of an observer never moves",
+		find: `    if (ok) obs.lastRunTick = tick;
+`,
+		to: ``
+	},
+	{
+		id: "the-archetype-onset-leaves-its-tick-open",
+		first: "changes",
+		what: "an archetype onSet observer misses a write by a later observer",
+		find: `obs.lastSetTick = this._closeRun(obs, this._faultCount === faults);`,
+		to: `obs.lastSetTick = this._closeRun(obs, this._faultCount === faults) + 1;`
+	},
+	{
+		id: "the-archetype-onset-hears-itself",
+		first: "changes",
+		what: "an archetype onSet observer reports what it wrote itself",
+		find: `obs.lastSetTick = this._closeRun(obs, this._faultCount === faults);`,
+		to: `obs.lastSetTick = this._closeRun(obs, this._faultCount === faults) - 1;`
+	},
+	{
+		id: "the-host-reads-a-system-clock",
+		first: "changes",
+		what: "the host compares with the last run of a system",
+		find: `    this._ctx.lastRunTick = this._updateEndTick;
+`,
+		to: ``
+	},
+	{
+		id: "the-host-clock-misses-its-window",
+		first: "changes",
+		what: "a host write between two updates is lost after the next one",
+		find: `      this._updateEndTick = this._store.advanceChangeTick() - 1;`,
+		to: `      this._updateEndTick = this._store.advanceChangeTick();`
+	},
+	{
+		id: "a-rollback-keeps-the-host-clock",
+		first: "changes",
+		what: "a rollback does not put back the clock of the host",
+		find: `        this._ctx.lastRunTick = lastRunTick;
+        this._updateEndTick = updateEndTick;
+`,
+		to: ``
+	},
+	{
+		id: "a-view-leaves-its-tick-open",
+		first: "changes",
+		solid: true,
+		what: "an archetype Solid view misses a write after its publish",
+		find: `      this._baseline = this._store.advanceChangeTick() - 1;`,
+		to: `      this._baseline = this._store.advanceChangeTick();`
+	},
+	{
+		id: "a-view-seed-leaves-its-tick-open",
+		first: "changes",
+		solid: true,
+		what: "an archetype Solid view misses a write right after it is made",
+		find: `    this._baseline = host.store.advanceChangeTick() - 1;`,
+		to: `    this._baseline = host.store.advanceChangeTick();`
 	}
 ];
 
@@ -1978,6 +2477,8 @@ const BATTERY = [
 	// random histories of one small world. The net spawns from templates and gives
 	// plain values, so it never reads a source that its own call moves.
 	{ name: "entities", args: PROD ? ["--entities", "--prod"] : ["--entities"] },
+	// each writer against each reader of changes, with the Solid views among them.
+	{ name: "changes", args: PROD ? ["--changes", "--prod"] : ["--changes"] },
 	// the probes of the API surface. This case is last for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore
@@ -1986,11 +2487,11 @@ const BATTERY = [
 	{ name: "surface", args: ["--surface"] }
 ];
 
-function runOracle(libPath, args) {
+function runOracle(libPath, args, solidPath = baseSolid) {
 	return new Promise((resolve) => {
 		const child = spawn(
 			process.execPath,
-			[path.join(here, "run.mjs"), `--lib=${libPath}`, "--quiet", ...args],
+			[path.join(here, "run.mjs"), `--lib=${libPath}`, `--solid=${solidPath}`, "--quiet", ...args],
 			{ cwd: root, timeout: 180000 }
 		);
 		let out = "";
@@ -2086,7 +2587,8 @@ async function runMutant(m) {
 		console.log(`  skipped  ${m.id.padEnd(28)} a guard of the development build stands before it`);
 		return;
 	}
-	const hits = baseSrc.split(m.find).length - 1;
+	const src = m.solid === true ? baseSolidSrc : baseSrc;
+	const hits = src.split(m.find).length - 1;
 	if (hits !== 1) {
 		console.error(
 			`  ${m.id}: pattern matched ${hits}x in the bundle (want exactly 1), mutant is stale`
@@ -2095,7 +2597,10 @@ async function runMutant(m) {
 		return;
 	}
 	const file = path.join(outDir, `${m.id}${PROD ? ".prod" : ""}.mjs`);
-	fs.writeFileSync(file, baseSrc.replace(m.find, m.to));
+	fs.writeFileSync(
+		file,
+		src.replace(m.find, () => m.to)
+	);
 
 	let caughtBy = null;
 	const catchers = [];
@@ -2104,7 +2609,8 @@ async function runMutant(m) {
 	// does not, so the hint saves time and cannot hide an escape.
 	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
 	for (const c of cases) {
-		const r = await runOracle(file, c.args);
+		const r =
+			m.solid === true ? await runOracle(base, c.args, file) : await runOracle(file, c.args);
 		if (r.timedOut) {
 			slow.push(c.name);
 			continue;

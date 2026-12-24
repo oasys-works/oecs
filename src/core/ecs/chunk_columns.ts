@@ -43,8 +43,9 @@ export class ChunkColumns<
 	 * to record that row for an entity-level `onSet`. */
 	tick = 0;
 	/** The change tick of the previous run of the system this pass runs in,
-	 * and 0 on its first run or on the host. A row of `ticksRead(def)` above it
-	 * changed since that run. */
+	 * and 0 on its first run. On the host, the change tick at which the
+	 * previous `update()` ended. A row of `ticksRead(def)` above it changed since
+	 * then. */
 	since = 0;
 	/** @internal */ resolver!: QueryResolver;
 

@@ -108,7 +108,7 @@ describe("a sparse component with an entity-level onSet", () => {
 		expect(fired).toEqual([]);
 	});
 
-	it("does not fire for a member re-added into a slot with a stale tick", () => {
+	it("fires one time for a member written, removed and added again", () => {
 		const { ecs, Cool, ids, fired } = world();
 		const sys = ecs.registerSystem({ ...openAccess([Cool]), fn: () => {} });
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
@@ -117,7 +117,9 @@ describe("a sparse component with an entity-level onSet", () => {
 		ecs.removeComponent(ids[2], Cool);
 		ecs.addComponent(ids[2], Cool, { v: 6 });
 		ecs.update(1 / 60);
-		expect(fired).toEqual([]);
+		expect(fired).toEqual([getEntityIndex(ids[2])]);
+		ecs.update(1 / 60);
+		expect(fired).toEqual([getEntityIndex(ids[2])]);
 	});
 
 	it("drops the pending records when the last observer is disposed", () => {

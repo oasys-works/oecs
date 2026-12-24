@@ -280,6 +280,94 @@ export function hot(lib) {
 		ecs.startup();
 		return loop(50, () => ecs.update(0.016));
 	});
+	const observed = (storage) => {
+		const ecs = ECS.create({
+			memory: { entities: 8 * N, columnCapacity: 8 * N },
+			plugins: [lib.observers()]
+		});
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage });
+		const ids = Array.from({ length: N }, () => ecs.spawnBundle(Pos({ x: 1, y: 1 })));
+		const onSet = (e) => {
+			sink = e;
+		};
+		ecs.observe(Pos, { granularity: "entity", access: { reads: [Pos] }, onSet });
+		ecs.startup();
+		return { ecs, Pos, ids, values: { x: 2, y: 2 } };
+	};
+	const REPORTED = { bytes: 32, accepted: "the drain grows its lists again in each frame" };
+	const RETURNED = { bytes: 104, accepted: "the same, and a list of the entities that lost it" };
+	for (const storage of ["dense", "sparse"]) {
+		add(
+			`change/overwrite_observed_${storage}`,
+			() => {
+				const { ecs, Pos, ids, values } = observed(storage);
+				return {
+					ops: N,
+					run: () => {
+						for (let i = 0; i < N; i++) ecs.addComponent(ids[i], Pos, values);
+						ecs.update(0);
+					}
+				};
+			},
+			REPORTED
+		);
+		add(
+			`change/toggle_observed_${storage}`,
+			() => {
+				const { ecs, ids } = observed(storage);
+				return {
+					ops: N,
+					run: () => {
+						for (let i = 0; i < N; i++) ecs.disable(ids[i]).enable(ids[i]);
+						ecs.update(0);
+					}
+				};
+			},
+			REPORTED
+		);
+		add(
+			`change/return_observed_${storage}`,
+			() => {
+				const { ecs, Pos, ids, values } = observed(storage);
+				return {
+					ops: N,
+					run: () => {
+						for (let i = 0; i < N; i++) {
+							ecs.setField(ids[i], Pos, "x", i);
+							ecs.removeComponent(ids[i], Pos).addComponent(ids[i], Pos, values);
+						}
+						ecs.update(0);
+					}
+				};
+			},
+			RETURNED
+		);
+	}
+	add("change/gated_sets", () => {
+		const { ecs, Pos, ids } = base();
+		const moved = ecs.query(Pos).changed(Pos);
+		let n = 0;
+		const count = () => void n++;
+		const evaluate = () => {
+			n = 0;
+			moved.forEachArchetype(count);
+			return n > 0;
+		};
+		const fn = () => {
+			sink = n;
+		};
+		for (let i = 0; i < 10; i++) {
+			const set = lib.systemSet(`gated${i}`);
+			ecs.configureSet(set, { runIf: { name: "moved", reads: [Pos], evaluate } });
+			const system = ecs.registerSystem({ name: `s${i}`, reads: [Pos], writes: [], fn });
+			ecs.addSystems(SCHEDULE.UPDATE, { system, set });
+		}
+		ecs.startup();
+		return loop(100, (i) => {
+			if (i & 1) ecs.setField(ids[0], Pos, "x", i);
+			ecs.update(0);
+		});
+	});
 	add("frame/deferred_spawn_despawn", () => {
 		const { ecs, Pos } = base();
 		const item = Pos({ x: 1, y: 1 });

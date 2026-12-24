@@ -244,6 +244,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 
 	private readonly _owner: SolidViews;
 	private readonly _changes: ChangeFeed;
+	private readonly _store: PluginHost["store"];
 	private readonly _def: ComponentDef<S>;
 	private readonly _project: (row: RowReader<S>) => V;
 	private readonly _cursor: ReadonlyComponentCursor<S>;
@@ -274,6 +275,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	) {
 		this._owner = owner;
 		this._changes = host.changes;
+		this._store = host.store;
 		this.cid = cid;
 		this._def = def;
 		this._project = project;
@@ -291,7 +293,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		// Everything the seed publishes is current, so the archetype view starts
 		// above every stamp the plane already holds. A baseline of zero would
 		// republish each archetype the world ever touched at the first settle.
-		this._baseline = host.store.changeTick;
+		this._baseline = host.store.advanceChangeTick() - 1;
 		const [keys, setKeys] = createSignal<readonly EntityID[]>([]);
 		this.keys = keys;
 		this._setKeys = setKeys as unknown as (value: readonly EntityID[]) => void;
@@ -330,20 +332,16 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	publish(run: number): void {
 		if (this._columnReader !== null) {
 			this._changes.forEachChangedArchetype(this.cid, this._baseline, this._onArchetype);
-			// A stamp equal to `run` came from this pass, so the next one leaves it
-			// alone. A host write between frames stamps above `run` and is reported.
-			this._baseline = run;
+			// The publish closes its tick, so a later write stamps above it.
+			this._baseline = this._store.advanceChangeTick() - 1;
 		} else {
 			const res = this._changes.drainSet(this.cid, run);
-			// A scanned row sits inside the enabled partition of a live archetype,
-			// so it is alive, a member and enabled by construction.
-			const scanned = res.scanned;
-			for (let i = 0; i < scanned.length; i++) this._publishOne(scanned[i]);
-			const listed = res.listed;
-			for (let i = 0; i < listed.length; i++) {
-				const eid = listed[i];
-				if (this._isPublishable(eid)) this._publishOne(eid);
-			}
+			// An observer can have taken the entity away since the drain.
+			const { scanned, listed } = res;
+			for (let i = 0; i < scanned.length; i++)
+				if (this._isPublishable(scanned[i])) this._publishOne(scanned[i]);
+			for (let i = 0; i < listed.length; i++)
+				if (this._isPublishable(listed[i])) this._publishOne(listed[i]);
 		}
 		if (this.pending.size !== 0) {
 			this.pending.forEach(this._resolvePending);
@@ -478,17 +476,11 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	publish(run: number): void {
-		const res = this._changes.drainSet(this.cid, run);
-		const scanned = res.scanned;
+		const { scanned, listed } = this._changes.drainSet(this.cid, run);
 		let hit = false;
 		for (let i = 0; i < scanned.length; i++) if (scanned[i] === this._eid) hit = true;
-		if (!hit) {
-			const listed = res.listed;
-			for (let i = 0; i < listed.length; i++) {
-				if (listed[i] === this._eid && this._isPublishable()) hit = true;
-			}
-		}
-		if (hit) this._publish();
+		for (let i = 0; i < listed.length; i++) if (listed[i] === this._eid) hit = true;
+		if (hit && this._isPublishable()) this._publish();
 		if (this.pending.size !== 0) {
 			if (this.pending.has(this._eid)) {
 				if (this._isPublishable()) this._publish();

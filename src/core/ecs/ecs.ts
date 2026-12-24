@@ -315,6 +315,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	// host-facade mutations must not trip this world's in-system guards.
 	private _updating = false;
 	private _started = false;
+	/** The change tick at which the last update that finished ended. */
+	private _updateEndTick = 0;
 	private _disposed = false;
 
 	private readonly _onAddedDone = new Set<SystemDescriptor>();
@@ -454,6 +456,14 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// is driven from `update()`'s tail (the post-update detection point).
 
 		this._store.onTransact(() => this._schedule.saveRunTicks());
+		this._store.onTransact(() => {
+			const { lastRunTick } = this._ctx;
+			const updateEndTick = this._updateEndTick;
+			return () => {
+				this._ctx.lastRunTick = lastRunTick;
+				this._updateEndTick = updateEndTick;
+			};
+		});
 		this._store.onTransact(() => this._store.resources.save());
 
 		this._fixedTimestep = validateFixedTimestep(options?.fixedTimestep ?? DEFAULT_FIXED_TIMESTEP);
@@ -1481,6 +1491,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// no-op there. This keeps each world isolated.
 		const prevAccessSpan = DEV ? accessCheck.current() : null;
 		this._store.beginFrame();
+		this._ctx.lastRunTick = this._updateEndTick;
 		try {
 			if (DEV) this._updating = true;
 			this._store.tick = clock.nextTick;
@@ -1549,7 +1560,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			// The host window. A write between two updates stamps the value this
 			// leaves, which is above every system's last run and above the onSet
 			// dispatch, so the next frame reports it once at both grains.
-			this._store.advanceChangeTick();
+			this._updateEndTick = this._store.advanceChangeTick() - 1;
 			settled = true;
 		} finally {
 			if (!settled) {
@@ -1853,7 +1864,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * Keep a change tick for each row of `def`, the row grain of change
 	 * detection. `cols.ticksRead(def)` and `changed(def).forEachColumns` read it
 	 * against `cols.since`, and every write path stamps it: `setField`, `ref`,
-	 * a cursor, `markChanged`, and a store into `cols.ticksMut(def)`. An `onSet`
+	 * a cursor, `markChanged`, an add over a held component, an enable, a worker
+	 * or backend pass, and a store into `cols.ticksMut(def)`. An `onSet`
 	 * observer with entity granularity turns it on as well. Costs one word for
 	 * each row of every archetype that holds `def`, and one store on each by-id
 	 * write. Never turned off. Idempotent. A sparse component keeps one tick

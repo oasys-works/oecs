@@ -62,6 +62,9 @@ export class RefNet {
 		 * not show a disabled agent. Therefore it must not age, and it must keep
 		 * `Fresh`. */
 		this.disabled = new Set();
+		/** The agents that this tick enabled, and if `Watch` was on them at that moment.
+		 * An enable is a change of each component of the agent. */
+		this.released = new Map();
 		/** refId -> `Quar.count`. This is the count of the times the quarantine
 		 * disabled the agent. The host writes the same column, through
 		 * `queue.setField` on the write seam, so `compare()` compares the value. The
@@ -145,6 +148,7 @@ export class RefNet {
 		// A dead entity is not disabled. The ECS gives a new generation to a recycled
 		// id, and that new entity starts enabled.
 		this.disabled.delete(a);
+		this.released.delete(a);
 		this._quar.delete(a);
 	}
 	settle() {
@@ -270,20 +274,40 @@ export class RefNet {
 	 * `plan.churn` is a list of agents that go disable, then enable, then disable
 	 * again, in one drain. The ECS must collapse that sequence to one `onDisable`
 	 * call, because an observer fires one time for each net transition. This model
-	 * therefore applies the last state only, which is "disabled".
+	 * therefore applies the last state only, which is "disabled". The enable in the
+	 * middle is still an enable, so it is in `released`, as each other one is.
+	 *
+	 * `watched` is `false` on the tick that derives `Watch` for the first time. No
+	 * agent holds the component at the toggles of that tick.
 	 */
-	applyQuarantine(plan) {
+	applyQuarantine(plan, { watched = true } = {}) {
+		this.released.clear();
 		if (plan === null) return;
-		for (const a of plan.enable) if (this._type[a] !== DEAD) this.disabled.delete(a);
+		const release = (a) => this.released.set(a, watched && this._rxOf.has(a));
+		for (const a of plan.enable) {
+			if (this._type[a] !== DEAD && this.disabled.delete(a)) release(a);
+		}
 		for (const a of plan.disable) {
 			if (this._type[a] !== DEAD) this.disabled.add(a);
 		}
 		for (const a of plan.churn) {
-			if (this._type[a] !== DEAD) this.disabled.add(a);
+			if (this._type[a] === DEAD) continue;
+			this.disabled.add(a);
+			release(a);
 		}
 		// The count that the host writes into the `u8` column. The plan carries the
 		// new value, so both sides write one number and neither derives it twice.
 		for (const [a, n] of plan.count) if (this._type[a] !== DEAD) this._quar.set(a, n);
+	}
+
+	/** The agents that this tick enabled and that are still live. */
+	liveReleased() {
+		return [...this.released.keys()];
+	}
+
+	/** The live agents that held `Watch` when this tick enabled them, and hold it now. */
+	watchReleased() {
+		return this.liveReleased().filter((a) => this.released.get(a) && this._rxOf.has(a));
 	}
 
 	/** The agents that a default query must show: live, and not disabled. */

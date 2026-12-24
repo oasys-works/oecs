@@ -39,6 +39,8 @@ import { events } from "../../src/plugins/events";
 import { relations, registerIsA, registerChildOf } from "../../src/plugins/relations";
 import { observers } from "../../src/plugins/observers";
 import { workers } from "../../src/plugins/workers";
+import { solid } from "../../src/plugins/solid";
+import { createEffect, createRoot } from "solid-js";
 import { Editor } from "../../src/plugins/editor";
 import { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
@@ -54,9 +56,11 @@ import {
 import { FAULT_SITES, WORKER_URL } from "./world.mjs";
 import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
+import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { PROBES } from "./surface.mjs";
+import { withSolid } from "./solid.mjs";
 
 // `registerIsA` and `registerChildOf` ship on the relations entry, not the
 // root, so the shim adds them the way `bench/build.mjs` does.
@@ -290,9 +294,10 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 
 	it("the change detection goes quiet on a tick that writes no column", () => {
 		// The idle tail runs after the net reaches its normal form. It applies no
-		// rewrite, so `onSet` and `changed(Touch)` must report nothing, while
-		// `changed(Age)` must stay busy. `changeCheck` asserts all of that. This test
-		// asserts the tail ran, because a tail of zero ticks proves nothing.
+		// rewrite, so `onSet` and `changed(Touch)` must report the marks alone, and
+		// nothing on the last tick, which has no mark. `changed(Age)` must stay busy.
+		// `changeCheck` asserts all of that. This test asserts the tail ran, because a
+		// tail of zero ticks proves nothing.
 		const spec = assertNetSpecValid(erasureTree(6));
 		const stats = runCase(lib, spec, {
 			seed: 1,
@@ -522,6 +527,19 @@ describe("the random entity histories", () => {
 	it.each(Object.keys(ENTITY_FAMILIES))("%s: each comparison equals the model", (family) => {
 		const { cases, failures } = entityArms(lib, { families: [family], scale: 0.25, dev: true });
 		expect(failures.map((failure) => describeEntityFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random changes", () => {
+	const changeLib = withSolid(lib, { solid, createEffect, createRoot });
+	it.each(Object.keys(CHANGE_FAMILIES))("%s: each reader equals the model", async (family) => {
+		const { cases, failures } = await changeArms(changeLib, {
+			families: [family],
+			scale: 0.25,
+			workerUrl: WORKER_URL
+		});
+		expect(failures.map((failure) => describeChangeFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
 });

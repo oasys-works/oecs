@@ -66,14 +66,16 @@
  *      fault that `spec.mjs` and `ref.mjs` hold together. `driver.mjs::confluence`
  *      gives the complete reason.
  *   8. Change detection, the reference counts `Touch.seq` in its own `setLink`, so
- *      the set of agents that a tick wrote comes from the model. An `onSet` observer
- *      with the granularity of an entity must report exactly that set. A second
+ *      the set of agents that a tick wrote comes from the model. An enable is a change
+ *      too, and the driver picks it. An `onSet` observer with the granularity of an
+ *      entity must report exactly these agents and the marked ones. A second
  *      observer with the granularity of an archetype, and a `changed()` query, must
  *      report each archetype that holds one of those agents. `changed(Age)` is exact
  *      in both directions. Refer to `driver.mjs::changeCheck`.
  *   9. The idle tail, after a net reaches its normal form, the driver runs a few
  *      ticks with no rewrite. Those ticks write no column, so the `onSet` observers
- *      and `changed(Touch)` must go quiet, and `changed(Age)` must stay busy. This is
+ *      and `changed(Touch)` must report the marks alone, and nothing on the last tick,
+ *      which has no mark. `changed(Age)` must stay busy. This is
  *      the only layer that bounds the change detection from above.
  *  10. The partition of the rows, the quarantine disables and enables agents through
  *      the host write seam, so `onDisable` and `onEnable` fire. A default query must
@@ -88,9 +90,9 @@
  *      `singleEntity` against the one ROOT, `firstEntity` against the idle tail, and
  *      `some` against the count of the archetypes that `forEachArchetype` gives. Each
  *      one reads a fact that the reference already holds.
- *  13. `ctx.markChanged`, a mark records a row for the per-entity `onSet` observer,
- *      and it makes no archetype changed. The idle tail is where that difference is
- *      sharp: a mark is the only reason for a report there.
+ *  13. `ctx.markChanged`, a mark reports a row to the per-entity `onSet` observer, and
+ *      its archetype to `changed()` and to the archetype `onSet`. The idle tail is where
+ *      the check is sharp: a mark is the only reason for a report there.
  *  14. `ctx.removeRelation` and `ctx.hasRelation`, one system removes one `Produced`
  *      pair on each verification tick, and the model applies the same removal. A port
  *      of the net is exclusive, so a rewrite replaces its target instead.
@@ -104,10 +106,12 @@
  *      of POST_UPDATE. So the position of each phase has an exact expected value.
  *  17. The row grain. `ecs.trackRows(Mix)` gives `Mix` a row tick column.
  *      `cols.ticksRead(Mix)` against `cols.since` must report exactly the agents
- *      that the reference wrote in its own `setLink`. `changed(Mix).forEachColumns`
+ *      that the reference wrote in its own `setLink`, and the ones that the tick
+ *      enabled. `changed(Mix).forEachColumns`
  *      reaches the same rows behind the filter on the archetype.
  *  18. The sparse row grain. `ctx.sparseChanged(Watch)` must report exactly the
- *      members that `redexMaintain` wrote through the mutable sparse cursor.
+ *      members that `redexMaintain` wrote through the mutable sparse cursor, and the
+ *      ones that the tick enabled.
  *  19. The pool. The age bump of the net runs as a `js` kernel across two workers.
  *      The pooled world gets the complete oracle. Three of its numbers must equal
  *      those of the same run with no pool. They are `stateHash`, the normal form
@@ -139,6 +143,7 @@
  *   node bench/net-oracle/run.mjs --queries            # random queries against a plain model
  *   node bench/net-oracle/run.mjs --queries --family=where --seed=3   # one case of one family
  *   node bench/net-oracle/run.mjs --entities           # random entity histories against plain data
+ *   node bench/net-oracle/run.mjs --changes            # each writer against each reader of changes
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -187,6 +192,9 @@
  *                  and is retried, against the same run with no fault
  *   --histories    run the random histories alone: a load into a later world, a frame
  *                  that throws outside `transact`, and an undo of a chain of edits
+ *   --changes      run the random changes alone. `--family` and `--seed` work as they do
+ *                  for the random queries, and `--changes=0` leaves the layer out
+ *   --solid=path   use an already-built bundle of the Solid plugin (for `mutants.mjs`)
  *   --queries      run the random queries alone. `--family=name[,name]` picks from
  *                  terms, where, nested, mixed, changed, ids and workers. An explicit
  *                  `--seed` runs that one seed. With `--soak` it runs more seeds.
@@ -206,6 +214,7 @@
  * a result about the released package. `bench/README.md` records which tool uses
  * which build.
  */
+import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { buildLib } from "../build.mjs";
@@ -224,7 +233,9 @@ import {
 	workersArm
 } from "./driver.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
+import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
+import { buildSolid, withSolid } from "./solid.mjs";
 import { runSurface } from "./surface.mjs";
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
@@ -275,7 +286,12 @@ let outfile;
 if (preBuilt !== null) {
 	outfile = path.resolve(preBuilt);
 } else {
-	outfile = path.join(here, `../.out/oecs.net-oracle.${OPT.prod ? "prod" : "dev"}.mjs`);
+	// A build for each process, so runs side by side cannot read each other's file.
+	outfile = path.join(here, `../.out/oecs.net-oracle.${process.pid}.mjs`);
+	process.on("exit", () => {
+		for (const file of [outfile, outfile.replace(/\.mjs$/, ".solid.mjs")])
+			fs.rmSync(file, { force: true });
+	});
 	await buildLib(outfile, { dev: !OPT.prod, from: path.join(here, "../..") });
 }
 const libUrl = url.pathToFileURL(outfile).href;
@@ -478,6 +494,42 @@ function runEntityArms(lib) {
 }
 const WITH_ENTITIES = flag("entities", "1") !== "0";
 
+/** The Solid plugin, from `--solid=` or from a build of its own. */
+async function loadSolid() {
+	const given = flag("solid", null);
+	const file =
+		given !== null
+			? path.resolve(given)
+			: await buildSolid(outfile.replace(/\.mjs$/, ".solid.mjs"), { dev: !OPT.prod });
+	return import(url.pathToFileURL(file).href);
+}
+
+/** The writers and the readers of `changes.mjs`. A family runs all its seeds and reports
+ * each kind of difference one time. */
+async function runChangeArms(lib) {
+	const one = argv.includes("--changes") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await changeArms(withSolid(lib, await loadSolid()), {
+		families: pickedFamilies(CHANGE_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		workerUrl: WORKER_ENTRY,
+		onFamily: (family, stats, found, ms) => {
+			console.log(
+				`  ${`${family} changes`.padEnd(26)} ${found.length === 0 ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.ops} writes and ${stats.looks} looks, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeChangeFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_CHANGES = flag("changes", "1") !== "0";
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -515,6 +567,9 @@ try {
 	} else if (argv.includes("--entities")) {
 		console.log(`net-oracle entities (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = runEntityArms(lib).cases;
+	} else if (argv.includes("--changes")) {
+		console.log(`net-oracle changes (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runChangeArms(lib)).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -662,6 +717,7 @@ try {
 		}
 		if (WITH_QUERIES) cases += (await runQueryArms(lib)).cases;
 		if (WITH_ENTITIES) cases += runEntityArms(lib).cases;
+		if (WITH_CHANGES) cases += (await runChangeArms(lib)).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -955,6 +1011,10 @@ try {
 		if (WITH_ENTITIES) {
 			console.log(`\n[8] random entity histories, against a model of plain data`);
 			cases += runEntityArms(lib).cases;
+		}
+		if (WITH_CHANGES) {
+			console.log(`\n[9] random changes, each writer against each reader`);
+			cases += (await runChangeArms(lib)).cases;
 		}
 	}
 

@@ -308,7 +308,8 @@ export class Archetype implements ArchetypeView {
 	// and the hot row ops do not know the plane exists. The inserts that take a
 	// template or a transition zero them apart, because a bit source and a
 	// transition map cover the data columns alone. Only a record stamps a tick:
-	// an insert and a transition are structural, and `onAdd` reports those.
+	// an insert and a transition are structural, and `onAdd` reports those. An
+	// add over a component that the entity holds, and an enable, are records.
 	// Allocated by `installTicks`, resized to `_rowCap` by `_syncRowPlane`. A
 	// scheduling artifact: not in `stateHash` or the snapshot.
 	public readonly rowTicks: (Uint32Array | undefined)[] = [];
@@ -548,6 +549,13 @@ export class Archetype implements ArchetypeView {
 	public resetTicks(): void {
 		const bufs = this._tickBufs;
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(0);
+	}
+
+	/** Mark the first `count` rows of `cid` as written at `tick`. */
+	public stampRows(cid: number, tick: number, count: number): void {
+		this.changedTick[cid] = tick;
+		const ticks = this.rowTicks[cid];
+		if (ticks !== undefined) ticks.fill(tick, 0, count);
 	}
 
 	/** Mark every row as written at `tick`. */
