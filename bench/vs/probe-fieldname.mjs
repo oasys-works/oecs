@@ -13,6 +13,7 @@
  *
  *   node bench/vs/probe-fieldname.mjs
  */
+import "../record-probe.mjs";
 const N = 10_000;
 let sink = 0;
 

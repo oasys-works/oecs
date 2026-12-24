@@ -10,6 +10,7 @@ import url from "node:url";
 import { promisify } from "node:util";
 import { arenaScenarios } from "./arena.mjs";
 import { buildMapped, loadLib } from "./build.mjs";
+import { record, treeSide } from "../record.mjs";
 import { inspect, show, toSource } from "./sites.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
@@ -184,6 +185,7 @@ function printArena(rows) {
 if (import.meta.url === url.pathToFileURL(process.argv[1]).href) {
 	const args = process.argv.slice(2);
 	const filter = args.find((a) => !a.startsWith("--")) ?? "";
+	const addData = record({ tool: "mem", sides: { code: treeSide() }, settings: { filter } });
 	if (!args.includes("--no-build")) await buildMapped();
 	const lib = await loadLib();
 	const suite = url.pathToFileURL(path.join(here, "cases.mjs")).href;
@@ -192,6 +194,7 @@ if (import.meta.url === url.pathToFileURL(process.argv[1]).href) {
 	const arena = arenaScenarios(lib)
 		.filter(() => filter === "" || filter === "arena")
 		.map((s) => ({ name: s.name, a: s.audit() }));
+	addData({ result, arena });
 	if (args.includes("--json")) console.log(JSON.stringify({ ...result, arena }, null, 2));
 	else {
 		print(result, args.includes("--all"));

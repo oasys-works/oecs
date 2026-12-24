@@ -5,7 +5,7 @@
  *
  * The libraries come from `bench/vs/node_modules`. Install them with `npm ci` in
  * this directory, and not with `npm install`: `package.json` uses `^` ranges for
- * four of them, and thus a plain install can give versions that are different from
+ * some of them, and thus a plain install can give versions that are different from
  * the versions in `README.md`. `package-lock.json` pins the documented versions.
  *
  * The method, and the reason for each part of it:
@@ -64,6 +64,7 @@ import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { buildDist } from "../dist.mjs";
+import { record, stampBuild, treeSide } from "../record.mjs";
 import { CASES, IMPLS } from "./cases.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
@@ -117,7 +118,37 @@ const outDir = path.join(here, ".out");
 fs.mkdirSync(outDir, { recursive: true });
 const FROM = path.resolve(flag("from", path.resolve(here, "../..")));
 const tag = flag("tag", "prod");
+const versionIn = (dir) =>
+	JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version;
+/** The installed version, because a range in `package.json` does not name one. */
+function versionOf(lib) {
+	const { kind, pkg } = IMPLS[lib];
+	if (kind === "bundle") return versionIn(FROM);
+	if (kind === "none") return null;
+	const name = pkg
+		.split("/")
+		.slice(0, pkg.startsWith("@") ? 2 : 1)
+		.join("/");
+	const dir = path.join(here, "node_modules", name);
+	return fs.existsSync(dir) ? versionIn(dir) : "not installed";
+}
+const versions = Object.fromEntries([...new Set(LIBS)].map((lib) => [lib, versionOf(lib)]));
+const source = treeSide(FROM);
+const addData = record({
+	tool: "vs",
+	sides: { code: source },
+	settings: {
+		rounds: ROUNDS,
+		warmup: WARMUP,
+		samples: SAMPLES,
+		case: ONLY,
+		libs: LIBS,
+		versions
+	},
+	label: NULL_RUN ? "null" : ""
+});
 const bundle = buildDist(FROM, path.join(outDir, `oecs.${tag}`));
+stampBuild(bundle, source);
 {
 	const v = JSON.parse(fs.readFileSync(path.join(FROM, "package.json"), "utf8")).version;
 	console.error(`oecs built from ${FROM} (package version ${v})`);
@@ -213,6 +244,12 @@ console.log(
 		`  ${ROUNDS} rounds × ${SAMPLES} samples, one process per measurement, rotated order`
 );
 console.log(`node ${process.version}  ns/op, lower is better  ratio = library ÷ oecs\n`);
+console.log("versions");
+for (const [lib, version] of Object.entries(versions)) {
+	const commit = IMPLS[lib].kind === "bundle" ? `  (${source.id})` : "";
+	console.log(`   ${lib.padEnd(12)} ${version ?? "none, typed arrays"}${commit}`);
+}
+console.log();
 
 const W = 12;
 for (const c of cases) {
@@ -295,6 +332,11 @@ for (const c of cases) {
 			v !== null ? Number(v.ns.toFixed(3)) : failed.has(key(label, c)) ? "failed" : null;
 	}
 }
+addData({
+	nsPerOp: json,
+	bestMsOfRounds: Object.fromEntries(results),
+	iters: Object.fromEntries(iters)
+});
 const jsonPath = path.join(outDir, NULL_RUN ? `null.${tag}.json` : `vs.${tag}.json`);
 fs.writeFileSync(jsonPath, JSON.stringify(json, null, 2));
 console.log(`→ ${jsonPath}`);

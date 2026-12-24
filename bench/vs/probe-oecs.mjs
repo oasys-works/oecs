@@ -20,6 +20,7 @@
  *
  *   node bench/vs/probe-oecs.mjs [bundle]
  */
+import "../record-probe.mjs";
 const N = 10_000;
 // The default is the artifact that `vs.mjs` makes. Run `vs.mjs` first, or give the
 // path of a different build.

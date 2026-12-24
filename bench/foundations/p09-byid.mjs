@@ -124,7 +124,7 @@ async function run(name) {
 		// exactly this access shape. Registered on a second world so the dense
 		// columns above do not sit in cache beside it.
 		const Sparse = ecs.registerComponent({ sx: "f64" }, { storage: "sparse" });
-		for (let i = 0; i < N; i++) ecs.setField(ids[i], Sparse, "sx", i * 0.5);
+		for (let i = 0; i < N; i++) ecs.addComponent(ids[i], Sparse({ sx: i * 0.5 }));
 		times = timeIt(() => {
 			let s = 0;
 			if (order) for (let i = 0; i < N; i++) s += ecs.getField(ids[order[i]], Sparse, "sx");

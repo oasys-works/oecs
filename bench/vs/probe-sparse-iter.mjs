@@ -42,6 +42,7 @@
  * The checksum is the sum of `x` after every run. Each variant must give the same
  * sum, except `fe-empty`, which writes nothing.
  */
+import "../record-probe.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

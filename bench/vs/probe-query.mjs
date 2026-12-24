@@ -13,6 +13,7 @@
  *
  *   node bench/vs/probe-query.mjs
  */
+import "../record-probe.mjs";
 const N = 10_000;
 const DT = 0.016;
 const REPS = 100;

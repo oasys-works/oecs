@@ -36,6 +36,7 @@
  * The checksum is the number of live entities and the sum of `x` over the sparse
  * members. `slot` holds no sparse rows, so its sum is zero.
  */
+import "../record-probe.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

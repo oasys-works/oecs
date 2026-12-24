@@ -923,6 +923,39 @@ export function makeSuite(lib, filter = "") {
 		);
 	}
 
+	// ────────────────────────────────────────────────────────────────────────
+	// 12. The host queue.
+	// ────────────────────────────────────────────────────────────────────────
+	if ("host/".includes(filter) || filter.startsWith("host/")) {
+		const ecs = makeWorld(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const queue = lib.installHostCommands(ecs);
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 2 })), N);
+		ecs.startup();
+		add(
+			"host/drain_setField",
+			() => {
+				for (let i = 0; i < N; i++) queue.setField(ids[i], Pos, "x", i);
+				ecs.update(0.016);
+			},
+			{ iters: N }
+		);
+		const spawned = [];
+		const keep = (e) => spawned.push(e);
+		const body = [lib.spawnEntry(Pos, { x: 1, y: 1 })];
+		add(
+			"host/drain_spawn_despawn",
+			() => {
+				for (let i = 0; i < 1000; i++) queue.spawn(body, keep);
+				ecs.update(0.016);
+				for (let i = 0; i < 1000; i++) queue.despawn(spawned[i]);
+				spawned.length = 0;
+				ecs.update(0.016);
+			},
+			{ iters: 2000 }
+		);
+	}
+
 	return cases;
 }
 

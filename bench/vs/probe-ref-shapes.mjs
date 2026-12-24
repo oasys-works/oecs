@@ -7,6 +7,7 @@
  *
  *   node bench/vs/probe-ref-shapes.mjs [bundle]
  */
+import "../record-probe.mjs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import url from "node:url";
