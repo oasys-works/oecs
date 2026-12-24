@@ -15,7 +15,7 @@ describe("spawnMany memory", () => {
 		};
 		for (let i = 0; i < 1000; i++) cycle();
 		const calls = 2000;
-		const bytes = await bytesAllocatedIn(["spawnMany", "addEntitiesWithValues"], () => {
+		const bytes = await bytesAllocatedIn(["spawnMany", "stageValues", "commitRows"], () => {
 			for (let i = 0; i < calls; i++) cycle();
 		});
 		const returned = 48 + BATCH * 8;

@@ -20,6 +20,7 @@ import type { ArchetypeFilter } from "../../core/ecs/query_terms";
 import {
 	type EntityID,
 	type StoredEntity,
+	assertEntityId,
 	createEntityId,
 	entityNotAliveError,
 	getEntityIndex
@@ -46,6 +47,7 @@ import {
 import { sparseIdOf } from "../../core/ecs/component";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
+import { UNPLACED_DISABLED } from "../../core/ecs/utils/unplaced";
 import { DEV } from "../../dev_flag";
 
 export class RelationService implements RelationHooks {
@@ -195,6 +197,7 @@ export class RelationService implements RelationHooks {
 			}
 			return;
 		}
+		if (DEV && tgt !== undefined) assertEntityId("removeRelation target", tgt);
 		rs.unlink(src, tgt);
 	}
 
@@ -227,15 +230,18 @@ export class RelationService implements RelationHooks {
 	/** Sources that point at `tgt` under `R` (the reverse index), ascending by
 	 * id. Empty when none. */
 	public sourcesOf(tgt: StoredEntity, def: RelationDef): EntityID[] {
+		if (DEV) assertEntityId("sourcesOf", tgt);
 		return this._relationOf(def).sourcesOf(tgt);
 	}
 
 	public forEachSource(tgt: StoredEntity, def: RelationDef, cb: (src: EntityID) => void): void {
+		if (DEV) assertEntityId("forEachSource", tgt);
 		this._relationOf(def).forEachSource(tgt, cb);
 	}
 
 	/** Whether `src` holds any pair under `R`. */
 	public hasRelation(src: EntityID, def: RelationDef): boolean {
+		if (DEV) assertEntityId("hasRelation", src);
 		return this._host.hasSparse(src, this._relationOf(def).sparse);
 	}
 
@@ -266,6 +272,7 @@ export class RelationService implements RelationHooks {
 	 * Empty when nothing targets `tgt`. The single-relation form is
 	 * `sourcesOf(tgt, def)`. */
 	public sourcesOfAny(tgt: StoredEntity): readonly (readonly [RelationDef, EntityID])[] {
+		if (DEV) assertEntityId("sourcesOfAny", tgt);
 		const out: [RelationDef, EntityID][] = [];
 		const rels = this._relations;
 		for (let id = 0; id < rels.length; id++) {
@@ -290,6 +297,7 @@ export class RelationService implements RelationHooks {
 	}
 
 	public doomedWith(root: EntityID): EntityID[] {
+		if (DEV) assertEntityId("doomedWith", root);
 		const doomed = new Set<EntityID>([root]);
 		for (const id of doomed) {
 			for (const rs of this._relations) {
@@ -338,6 +346,7 @@ export class RelationService implements RelationHooks {
 		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void {
+		if (DEV) assertEntityId("forEachRelatedTo", target);
 		// Unpacked once, the loops below read locals (see `Store.forEachSparseMatch`).
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const rels = this._relations;
@@ -350,10 +359,11 @@ export class RelationService implements RelationHooks {
 		if (seen.size === 0) return;
 		const out = Array.from(seen).sort((a, b) => a - b);
 		const stores = this._host.sparseStores();
-		const entArch = this._host.entityArchetypes();
-		const entRow = this._host.entityRows();
 		const archetypes = this._host.archetypes();
 		for (let i = 0; i < out.length; i++) {
+			// Read for each entity: `cb` can spawn, and a spawn can move the tables.
+			const entArch = this._host.entityArchetypes();
+			const entRow = this._host.entityRows();
 			const id = unsafeCast<EntityID>(out[i]);
 			const idx = getEntityIndex(id);
 			const archId = entArch[idx];
@@ -377,6 +387,7 @@ export class RelationService implements RelationHooks {
 			if (!ok) continue;
 			if (!includesDisabled) {
 				const row = entRow[idx];
+				if (row === UNPLACED_DISABLED) continue;
 				if (row !== UNASSIGNED && row >= arch.enabledCount) continue;
 			}
 			cb(id);

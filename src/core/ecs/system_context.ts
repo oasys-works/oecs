@@ -167,15 +167,26 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 	 *  `ctx.commands.spawn()` followed by `ctx.commands.add`. A fully deferred
 	 *  id-reservation spawn, à la Bevy, is a separate follow-up.) */
 	public spawn(...items: DeclaredBundleOrDef<A["add"]>[]): EntityID {
-		const e = this._store.spawnDeferred();
-		if (DEV) this._store.trace?.commandQueued("spawn", e, null);
-		for (let i = 0; i < items.length; i++) {
-			const def = bundleDef(items[i]);
-			if (DEV) accessCheck.assertAdd(def);
-			this._store.addComponentDeferred(e, def, bundleValues(items[i]));
+		const store = this._store;
+		const adds = store.openAdds();
+		let e: EntityID;
+		try {
+			for (let i = 0; i < items.length; i++) {
+				const def = bundleDef(items[i]);
+				if (DEV) accessCheck.assertAdd(def);
+				store.queueSpawnAdd(def, bundleValues(items[i]));
+			}
+			e = store.spawnDeferred(adds);
+		} catch (error) {
+			store.dropAdds(adds);
+			throw error;
+		}
+		if (DEV) {
+			store.trace?.commandQueued("spawn", e, null);
 			// Trace each attach like `add` does, the queued adds are what the
 			// flush drains, so a sink reconstructing the frame sees all of them.
-			if (DEV) this._store.trace?.commandQueued("add", e, def.id);
+			for (let i = 0; i < items.length; i++)
+				store.trace?.commandQueued("add", e, bundleDef(items[i]).id);
 		}
 		return e;
 	}
@@ -210,13 +221,21 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 			if (DEV) this._store.trace?.commandQueued("add", entityId, def.id);
 			return this;
 		}
-		for (let i = 0; i < items.length; i++) {
-			const item = items[i] as BundleOrDef;
-			const def = bundleDef(item);
-			if (DEV) accessCheck.assertAdd(def);
-			this._store.addComponentDeferred(entityId, def, bundleValues(item));
-			if (DEV) this._store.trace?.commandQueued("add", entityId, def.id);
+		const adds = this._store.openAdds();
+		try {
+			for (let i = 0; i < items.length; i++) {
+				const item = items[i] as BundleOrDef;
+				const def = bundleDef(item);
+				if (DEV) accessCheck.assertAdd(def);
+				this._store.addComponentDeferred(entityId, def, bundleValues(item));
+			}
+		} catch (error) {
+			this._store.dropAdds(adds);
+			throw error;
 		}
+		if (DEV)
+			for (let i = 0; i < items.length; i++)
+				this._store.trace?.commandQueued("add", entityId, bundleDef(items[i] as BundleOrDef).id);
 		return this;
 	}
 
@@ -353,7 +372,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		const id = def.id;
 		if (id >= SPARSE_ID_BASE)
 			return this._store.getSparseField(entityId, def as SparseComponentDef, field);
-		const arch = this._store.resolveEntity(entityId);
+		const arch = this._store.resolveLiveEntity("ctx.getField", entityId);
 		const row = this._store.resolvedRow;
 		return arch.readField(row, id, field);
 	}
@@ -367,7 +386,10 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		def: D & DeclaredRead<A, D>,
 		field: string & keyof SchemaOf<D>
 	): number | undefined {
-		if (DEV) accessCheck.assertRead(def);
+		if (DEV) {
+			accessCheck.assertRead(def);
+			if (!this._store.isAlive(entityId)) return undefined;
+		}
 		if (isSparseDef(def))
 			return this._store.hasSparse(entityId, def)
 				? this._store.getSparseField(entityId, def, field)
@@ -393,7 +415,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			this._store.setSparseField(entityId, def, field, value);
 			return;
 		}
-		const arch = this._store.resolveEntity(entityId);
+		const arch = this._store.resolveLiveEntity("ctx.setField", entityId);
 		const row = this._store.resolvedRow;
 		// `getColumnMut` (mutable) invokes `accessCheck.assertWrite` under DEV,
 		// so setField doesn't need a separate check.
@@ -427,7 +449,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			this._store.setSparseField(entityId, def, field, value);
 			return value;
 		}
-		const arch = this._store.resolveEntity(entityId);
+		const arch = this._store.resolveLiveEntity("ctx.updateField", entityId);
 		const row = this._store.resolvedRow;
 		const next = fn(arch.readField(row, def.id, field));
 		const col = arch.getColumnMut(def, field, this._store.changeTick);

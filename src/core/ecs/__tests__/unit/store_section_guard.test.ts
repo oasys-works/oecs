@@ -350,9 +350,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_SAB,
-		fields: ["_columnStore", "_entityIndexCapacity"],
+		fields: ["_columnStore", "_entityLimit"],
 		reason:
-			"snapshotHost hands the live backing and the entity-index capacity to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away."
+			"snapshotHost hands the live backing and the entity limit to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away."
 	},
 	{
 		from: S_SEAMS,
@@ -399,11 +399,13 @@ const ALLOWED: Allowed[] = [
 			"_capContext",
 			"_columnStore",
 			"_deterministic",
-			"_entityIndexCapacity",
+			"_entityLimit",
 			"_initialCapacity",
 			"_onBufferResized",
+			"_onWarn",
 			"_regions",
-			"_storeBase"
+			"_storeBase",
+			"_warnedRetired"
 		],
 		reason:
 			"The section's own state, declared under its one sub-banner. The constructor builds the backing, _growHandler reallocs it, publishRowCounts stamps the descriptors and regionHandle reads the region table."

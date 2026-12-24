@@ -10,7 +10,7 @@ export const HASH_SECONDARY_PRIME = 0x517cc1b7;
 export const DEFAULT_COLUMN_CAPACITY = 1024;
 
 // Entity generation
-export const INITIAL_GENERATION = 0;
+export const INITIAL_GENERATION = 1;
 export const TOTAL_PACKED_BITS = 31; // usable signed-integer bits for JS bitwise ops
 
 // Default ECS fixed-update configuration

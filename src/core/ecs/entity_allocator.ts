@@ -26,8 +26,22 @@
  */
 
 import { ECS_ERROR, ECSError } from "./utils/error";
-import { createEntityId, RETIRED_GENERATION, type EntityID } from "./entity";
+import {
+	createEntityId,
+	MAX_INDEX,
+	MAX_LIVE_GENERATION,
+	RETIRED_GENERATION,
+	type EntityID
+} from "./entity";
 import { INITIAL_GENERATION } from "./utils/constants";
+import { DEV } from "../../dev_flag";
+
+export interface EntityAllocatorHost {
+	/** Make the entity index hold `slots` slots, and call `replantViews`. */
+	readonly grow: (slots: number) => void;
+	/** Dev-only: a slot retired. */
+	readonly onRetired: () => void;
+}
 
 export class EntityAllocator {
 	/** SAB-backed per-slot generation counters, replanted on restore. */
@@ -38,15 +52,23 @@ export class EntityAllocator {
 	private _highWater = 0;
 	private readonly _freeIndices: number[] = [];
 	private _aliveCount = 0;
-	private readonly _capacity: number;
+	/** The most live entities. The slots themselves can go past it. */
+	private readonly _limit: number;
+	private readonly _host: EntityAllocatorHost;
 
 	/** Slot index of the entity allocated by the most recent `alloc` call,
 	 * alloc-free out-param, read immediately after the call (the `_spawnIndex`
 	 * pattern the pre-extraction Store used). */
 	public lastIndex = 0;
 
-	constructor(capacity: number, generations: Int32Array, lengthView: Uint32Array) {
-		this._capacity = capacity;
+	constructor(
+		limit: number,
+		generations: Int32Array,
+		lengthView: Uint32Array,
+		host: EntityAllocatorHost
+	) {
+		this._limit = limit;
+		this._host = host;
 		this._generations = generations;
 		this._lengthView = lengthView;
 	}
@@ -86,18 +108,10 @@ export class EntityAllocator {
 		if (this._freeIndices.length > 0) {
 			// ! safe: length > 0 guarantees pop() returns a value
 			index = this._freeIndices.pop()!;
-			generation = this._generations[index];
+			generation = ~this._generations[index];
+			this._generations[index] = generation;
 		} else {
-			// SAB entity-index capacity caps high-water. The
-			// future capacity-grow path will lift this. For now, exceeding
-			// it surfaces as a clear `EID_MAX_INDEX_OVERFLOW` rather than a
-			// silent typed-array out-of-bounds write.
-			if (this._highWater >= this._capacity) {
-				throw new ECSError(
-					ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
-					`entityIndexCapacity (${this._capacity}) is exhausted. Raise it in ECSOptions.memory, or destroy unused entities`
-				);
-			}
+			if (this._highWater >= this._limit) this._makeRoom(1, 1);
 			index = this._highWater++;
 			this._generations[index] = INITIAL_GENERATION;
 			generation = INITIAL_GENERATION;
@@ -116,34 +130,59 @@ export class EntityAllocator {
 	 * Free-list reuse covers the first `freeCount` slots. Only the remainder
 	 * draws down the high-water headroom. */
 	public assertCapacity(count: number): void {
-		const fromHighWater = count - this._freeIndices.length;
-		if (fromHighWater > 0 && this._highWater + fromHighWater > this._capacity) {
+		const fresh = count - this._freeIndices.length;
+		if (fresh > 0 && this._highWater + fresh > this._limit) this._makeRoom(count, fresh);
+	}
+
+	/** Cold. A free or live slot counts against the limit, and a retired one does
+	 * not, so the slots can go past the limit up to the end of the index bits. */
+	private _makeRoom(count: number, fresh: number): void {
+		const alive = this._aliveCount;
+		if (alive + this._freeIndices.length + fresh > this._limit) {
+			const help =
+				this._limit > MAX_INDEX
+					? "That is the most that entity ids can name. Despawn entities first, or divide them over more worlds"
+					: "Raise memory.entities, or despawn entities first";
 			throw new ECSError(
 				ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
-				`entityIndexCapacity (${this._capacity}) cannot fit ${count} new entities ` +
-					`(${this._freeIndices.length} free, high-water ${this._highWater}). ` +
-					`Raise it in ECSOptions.memory, or destroy unused entities`
+				`Cannot spawn ${count} more, the room is exhausted: ${alive} entities are alive, and this world holds ${this._limit}. ${help}`
 			);
 		}
+		const needed = this._highWater + fresh;
+		if (needed > MAX_INDEX + 1) {
+			throw new ECSError(
+				ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
+				`Cannot spawn ${count} more: of the ${MAX_INDEX + 1} entity slots that ids can name, ${alive} hold an entity and ${this.retiredCount} are retired. ` +
+					`A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them. A despawn does not bring it back. Move the entities to a new world`
+			);
+		}
+		if (needed > this._generations.length) this._host.grow(needed);
+	}
+
+	/** Slots that used up their generations. */
+	public get retiredCount(): number {
+		return this._highWater - this._aliveCount - this._freeIndices.length;
 	}
 
 	/** Release a slot whose entity carried `generation`, for reuse or for
-	 * retirement. Bumps the generation so stale IDs read dead. Once the counter
+	 * retirement. Bumps the generation so stale IDs read dead, and stores
+	 * it as its complement: a negative value, which no id carries. Once the counter
 	 * would reach the reserved tombstone the slot retires instead of returning
 	 * to the free list: stamp
 	 * RETIRED_GENERATION (never issued to a live handle) and skip the
 	 * free-list push, closing the ABA window. Burning one of 2^20 indices
-	 * after 2047 reuses is cheap. The branch is predicted not-taken on
+	 * after 2046 uses is cheap. The branch is predicted not-taken on
 	 * essentially every destroy. */
 	public release(index: number, generation: number): void {
+		this._aliveCount--;
 		const nextGen = generation + 1;
 		if (nextGen < RETIRED_GENERATION) {
-			this._generations[index] = nextGen;
+			this._generations[index] = ~nextGen;
 			this._freeIndices.push(index);
 		} else {
 			this._generations[index] = RETIRED_GENERATION;
+			if (DEV) this._host.onRetired();
 		}
-		this._aliveCount--;
 	}
 
 	/** Allocation-side liveness: the slot is in the issued range and its
@@ -176,7 +215,13 @@ export class EntityAllocator {
 	 * `setHighWater` has taken the high-water. */
 	public restoreHostState(freeIndices: readonly number[], aliveCount: number): void {
 		this._freeIndices.length = 0;
-		for (let i = 0; i < freeIndices.length; i++) this._freeIndices.push(freeIndices[i]);
+		const generations = this._generations;
+		for (let i = 0; i < freeIndices.length; i++) {
+			const index = freeIndices[i];
+			this._freeIndices.push(index);
+			// A save of an older version holds the next generation without the mark.
+			if (generations[index] >= 0) generations[index] = ~generations[index];
+		}
 		this._aliveCount = aliveCount;
 	}
 }

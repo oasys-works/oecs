@@ -36,7 +36,7 @@ import {
 	type FieldValues
 } from "./component";
 import type { ECS } from "./ecs";
-import type { EntityID, StoredEntity } from "./entity";
+import { assertEntityId, type EntityID, type StoredEntity } from "./entity";
 import type { RelationDef, RelationLink } from "./relation";
 import type { Store } from "./store";
 import type { SystemContext } from "./system_context";
@@ -246,6 +246,10 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 		ctx.flush();
 		return undefined;
 	}
+	if (DEV) {
+		assertEntityId(`host ${cmd.kind}`, cmd.eid);
+		if ("target" in cmd) assertEntityId(`host ${cmd.kind} target`, cmd.target);
+	}
 	// The sender cannot know what dies before the drain, so this is no mistake.
 	if (!ctx.isAlive(cmd.eid)) return undefined;
 	switch (cmd.kind) {
@@ -301,6 +305,11 @@ function dropEdits(dropped: readonly (HostCommand | HostEdit)[]): void {
 	for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
 }
 
+type CopyValues = (
+	def: ComponentDef,
+	values: FieldValues<ComponentSchema>
+) => FieldValues<ComponentSchema>;
+
 /**
  * The host-facing write handle. A mutating method enqueues, off-schedule and
  * pure. Nothing reaches the world until the apply system drains it at the next
@@ -312,6 +321,9 @@ export class HostCommandQueue {
 	private _pending: (HostCommand | HostEdit)[] = [];
 	private _batch: (HostCommand | HostEdit)[] = [];
 	private _next = 0;
+	/** Copies the values that a command carries. A caller's object can be a ref
+	 * into a row that moves before the drain. */
+	private _copyValues: CopyValues = (_def, values) => values;
 
 	/** Spawn an entity carrying `components`. `onSpawned` receives the new id
 	 * once the spawn applies. Each entry's `values` is checked against its own
@@ -321,11 +333,12 @@ export class HostCommandQueue {
 		onSpawned?: (entityId: EntityID) => void
 	): this;
 	spawn(components: readonly SpawnEntry[], onSpawned?: (entityId: EntityID) => void): this {
-		this._pending.push({ kind: "spawn", components, onSpawned });
+		this._pending.push({ kind: "spawn", components: this._copyEntries(components), onSpawned });
 		return this;
 	}
 
 	despawn(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.despawn", entityId);
 		this._pending.push({ kind: "despawn", eid: entityId });
 		return this;
 	}
@@ -341,13 +354,21 @@ export class HostCommandQueue {
 		def: ComponentDef<S>,
 		values: CompleteFieldValues<S>
 	): this {
-		this._pending.push({ kind: "add_component", eid: entityId, def: def as ComponentDef, values });
+		if (DEV) assertEntityId("HostCommandQueue.add", entityId);
+		const added = def as ComponentDef;
+		this._pending.push({
+			kind: "add_component",
+			eid: entityId,
+			def: added,
+			values: this._copyValues(added, values)
+		});
 		return this;
 	}
 
 	/** Detach `def` from `entityId` (deferred to the drain). Bare `remove`
 	 * matching `ctx.commands.remove`, see `add`. */
 	remove(entityId: StoredEntity, def: ComponentDef): this {
+		if (DEV) assertEntityId("HostCommandQueue.remove", entityId);
 		this._pending.push({ kind: "remove_component", eid: entityId, def });
 		return this;
 	}
@@ -364,6 +385,7 @@ export class HostCommandQueue {
 		field: string & keyof S,
 		value: number
 	): this {
+		if (DEV) assertEntityId("HostCommandQueue.setField", entityId);
 		this._pending.push({
 			kind: "set_field",
 			eid: entityId,
@@ -375,11 +397,13 @@ export class HostCommandQueue {
 	}
 
 	disable(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.disable", entityId);
 		this._pending.push({ kind: "disable", eid: entityId });
 		return this;
 	}
 
 	enable(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.enable", entityId);
 		this._pending.push({ kind: "enable", eid: entityId });
 		return this;
 	}
@@ -388,8 +412,21 @@ export class HostCommandQueue {
 	 * reified inverse, or a replay log, all of which produce `HostCommand` data
 	 * directly rather than calling the typed sugar above. */
 	push(cmd: HostCommand | HostEdit): this {
-		this._pending.push(cmd);
+		if (cmd.kind === "spawn")
+			this._pending.push({ ...cmd, components: this._copyEntries(cmd.components) });
+		else if (cmd.kind === "add_component")
+			this._pending.push({ ...cmd, values: this._copyValues(cmd.def, cmd.values) });
+		else this._pending.push(cmd);
 		return this;
+	}
+
+	private _copyEntries(entries: readonly SpawnEntry[]): SpawnEntry[] {
+		const copies: SpawnEntry[] = new Array(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			const { def, values } = entries[i];
+			copies[i] = { def, values: this._copyValues(def, values) };
+		}
+		return copies;
 	}
 
 	/** Commands buffered but not yet applied. */
@@ -790,6 +827,12 @@ export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolea
  */
 export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostCommandQueue {
 	const queue = new HostCommandQueue();
+	const store = ecs["_store"];
+	// A spread is the fast copy, and it misses what a prototype holds, as in a ref.
+	queue["_copyValues"] = (def, values) =>
+		!DEV && Object.getPrototypeOf(values) === Object.prototype
+			? { ...values }
+			: store.readValues(def, values);
 	const installed: SystemDescriptor[] = [];
 	seamSystems.set(queue, installed);
 	const name = opts?.name ?? "host_command_apply";

@@ -48,8 +48,10 @@
 import { Brand, type AnyTypedArray, type TypedArrayTag } from "../../type_primitives";
 import { FNV1A_OFFSET_BASIS, fnv1aStep } from "../store/state_hash";
 import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
+import { DEV } from "../../dev_flag";
+import { enterValues, leaveValues } from "./value_read";
 import { MAX_INDEX } from "./entity";
-import { fieldGids, NO_COLUMN, type AccessorColumns } from "./ref";
+import { fieldGids, NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
 import { readElemOf, writeElem } from "./row_kinds";
 // Declared two directories up, so the snapshot plugin's own rollup graph
 // can bind to the same class this module throws instead of copying it.
@@ -126,6 +128,8 @@ export class SparseComponentStore {
 	private readonly _allF64: boolean;
 	/** The global name id of each field, in schema order. */
 	private readonly _gids: Int32Array;
+	/** One row of values, read before the call that takes them changes a row. */
+	private readonly _staged: Float64Array;
 	/** The index capacity of `_cols` and `_pos`. */
 	private _cap: number;
 	/** Entity index → position in `_dense`, or `-1` when not a member. */
@@ -167,6 +171,7 @@ export class SparseComponentStore {
 		}
 		this._kinds = kinds;
 		this._allF64 = allF64;
+		this._staged = new Float64Array(n);
 		this._gids = fieldGids(fieldNames, fieldTypes);
 		let maxGid = -1;
 		for (let i = 0; i < n; i++) if (this._gids[i] > maxGid) maxGid = this._gids[i];
@@ -274,7 +279,25 @@ export class SparseComponentStore {
 	 * Fields absent from `values` default to 0. A tag stores nothing. Each
 	 * value converts to its field's type, as a typed array converts it. */
 	public setRow(index: number, values: Record<string, number | undefined>): void {
+		// A value can read the row that this writes, or throw.
+		if (this._pos[index] >= 0 && this.fieldNames.length > 1) {
+			this.stageValues(values);
+			this.commitStaged(index);
+			return;
+		}
+		if (index >= this._cap) this._growToFit(index);
+		try {
+			if (DEV) enterValues();
+			this._writeValues(index, values);
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			this._writeValues(index, valuesAfterThrow(values, error));
+		}
 		this._join(index);
+	}
+
+	private _writeValues(index: number, values: Record<string, number | undefined>): void {
 		const names = this.fieldNames;
 		const cols = this._cols;
 		if (this._allF64) {
@@ -286,6 +309,43 @@ export class SparseComponentStore {
 		const kinds = this._kinds;
 		for (let f = 0; f < names.length; f++)
 			writeElem(kinds[f], cols[f], index, values[names[f]] ?? 0);
+	}
+
+	/** Read the fields of `values` for `commitStaged`. */
+	public stageValues(values: Readonly<Record<string, number | undefined>>): void {
+		const names = this.fieldNames;
+		try {
+			if (DEV) enterValues();
+			for (let f = 0; f < names.length; f++) this._staged[f] = values[names[f]] ?? 0;
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			this.stageValues(valuesAfterThrow(values, error));
+		}
+	}
+
+	public stageRow(row: readonly number[]): void {
+		for (let f = 0; f < row.length; f++) this._staged[f] = row[f];
+	}
+
+	public stageField(fieldIdx: number, value: number): void {
+		this._staged[fieldIdx] = value;
+	}
+
+	public commitStaged(index: number): void {
+		this.setRowFrom(index, this._staged, 0);
+	}
+
+	/** Insert or overwrite the row for `index` with the values of `source` from `at` on. */
+	public setRowFrom(index: number, source: Float64Array, at: number): void {
+		this._join(index);
+		const cols = this._cols;
+		if (this._allF64) {
+			for (let f = 0; f < cols.length; f++) (cols[f] as Float64Array)[index] = source[at + f];
+			return;
+		}
+		const kinds = this._kinds;
+		for (let f = 0; f < cols.length; f++) writeElem(kinds[f], cols[f], index, source[at + f]);
 	}
 
 	/** Drop `index`'s membership. Returns whether it was present. The data at

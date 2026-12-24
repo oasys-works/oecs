@@ -8,6 +8,8 @@
  * Cold per call, and proportional to the live rows.
  ***/
 
+import { DEV } from "../../dev_flag";
+import { accessCheck } from "../../core/ecs/access_check";
 import { createEntityId, type EntityID } from "../../core/ecs/entity";
 import type { EntityAllocator } from "../../core/ecs/entity_allocator";
 import type { SavedRows } from "../../core/ecs/archetype";
@@ -33,6 +35,7 @@ export class Transaction {
 	) {}
 
 	public run(frame: () => void): void {
+		if (DEV) accessCheck.assertNoValueRead("transact");
 		if (this._active) {
 			throw new ECSError(
 				ECS_ERROR.TRANSACTION_REFUSED,

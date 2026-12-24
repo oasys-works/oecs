@@ -110,7 +110,6 @@ export class ArchetypeGraph {
 	public readonly componentIndex: ArchetypeID[][] = [];
 	// Hash-bucketed lookup: BitSet.hash() → ArchetypeID[] for deduplication
 	private readonly _archetypeMap: Map<number, ArchetypeID[]> = new Map();
-	private _nextArchetypeId = 0;
 
 	private readonly _host: ArchetypeGraphHost;
 
@@ -140,7 +139,7 @@ export class ArchetypeGraph {
 		const existingId = this._lookup(mask, hash);
 		if (existingId !== null) return existingId;
 
-		const id = asArchetypeId(this._nextArchetypeId++);
+		const id = asArchetypeId(this.archetypes.length);
 		const layouts = this._createLayouts(mask);
 
 		// Extend the SAB to carry the new archetype's column region (Store-side
@@ -197,7 +196,7 @@ export class ArchetypeGraph {
 			}
 			if (dup) continue;
 
-			const id = asArchetypeId(this._nextArchetypeId++);
+			const id = asArchetypeId(this.archetypes.length + newMasks.length);
 			newMasks.push(mask);
 			newHashes.push(hash);
 			newLayouts.push(this._createLayouts(mask));
@@ -225,6 +224,10 @@ export class ArchetypeGraph {
 			this._install(newIds[i], newMasks[i], newLayouts[i], newHashes[i]);
 		}
 		return out;
+	}
+
+	public has(mask: BitSet): boolean {
+		return this._lookup(mask, mask.hash()) !== null;
 	}
 
 	/** Hash-bucketed mask → ArchetypeID lookup. Null when the mask isn't planted. */
@@ -298,7 +301,7 @@ export class ArchetypeGraph {
 		//   2. `_install` is the sole writer of `componentIndex`, and runs
 		//      exactly once per archetype id: its only callers
 		//      (`getOrCreateFromMask` and `getOrCreateFromMasks`)
-		//      mint a fresh monotonic `_nextArchetypeId` and pre-check
+		//      mint the next id and pre-check
 		//      `_lookup`, so an id is never re-installed.
 		//   3. The multiplicity that does exist in the data model, a source with
 		//      many relation targets, is held out of the mask, on the

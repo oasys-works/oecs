@@ -18,7 +18,10 @@
  *     exclusive relation.
  *   - the dispatch of a structural observer.
  *
- * What "caught" means. A mutant is caught when the oracle run gives a nonzero exit,
+ * What "caught" means. A mutant is caught when the oracle run gives a nonzero exit
+ * by itself. A run that hits the time limit is no catch, because a busy machine can
+ * cause it.
+ * A nonzero exit is the whole test,
  * and that alone does not say which mechanism found the bug. This program therefore
  * puts each catch into one of two classes, and it reports both counts:
  *
@@ -38,6 +41,9 @@
  * is the honest result. `--prod` skips those. It counts them in neither the
  * catches nor the escapes.
  *
+ * A mutant with `prodOnly` is the reverse. A development build has its own guard
+ * before the mutated check, so the mutant changes nothing there and is skipped.
+ *
  * An engine error catches some of the mutants. Some of those are on the path that
  * makes a row plane larger. Some are in the sparse store, where the relations share
  * the store class and throw first. `README.md` holds the table of both builds.
@@ -52,6 +58,8 @@
  * about the rest. `--all` runs each case against each mutant, and names every case
  * that catches it. Without it a mutant stops at its first catch. `--jobs=N` runs N
  * mutants at a time. The default is half of the cores.
+ * `--from=DIR` reads the engine from another directory with a `src/`. Use it when the
+ * battery needs a fix that this tree does not have.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -79,7 +87,9 @@ const JOBS =
 		: Number(jobsArg.slice("--jobs=".length));
 if (!Number.isInteger(JOBS) || JOBS < 1) throw new Error("--jobs needs a positive integer");
 const base = path.join(outDir, PROD ? "base.prod.mjs" : "base.mjs");
-await buildLib(base, { dev: !PROD, from: root });
+const fromArg = process.argv.find((a) => a.startsWith("--from="));
+const from = fromArg === undefined ? root : path.resolve(fromArg.slice("--from=".length));
+await buildLib(base, { dev: !PROD, from });
 const baseSrc = fs.readFileSync(base, "utf8");
 
 // ── the mutants ─────────────────────────────────────────────────────────────
@@ -1705,6 +1715,213 @@ const MUTANTS = [
 		first: "queries",
 		find: `if ((mask & include[w]) >>> 0 !== include[w]) {`,
 		to: `if ((mask & include[w]) !== include[w]) {`
+	},
+	{
+		id: "spawn-many-misses-the-last-override",
+		what: "`spawnMany` writes an override to every entity but the last",
+		first: "entities",
+		find: `else arch.flatColumns[idx].buf.fill(v, start, start + count);`,
+		to: `else arch.flatColumns[idx].buf.fill(v, start, start + count - 1);`
+	},
+	{
+		id: "a-sparse-override-stays-in-the-template",
+		what: "an override of a sparse field changes the template, so later spawns get it",
+		first: "entities",
+		find: `if (f >= 0 && f < row.length) store.stageField(f, v);`,
+		to: `if (f >= 0 && f < row.length) store.stageField(f, (row[f] = v));`
+	},
+	{
+		id: "spawn-many-beside-a-disabled-row-drops-the-overrides",
+		what: "`spawnMany` ignores the overrides when the archetype holds a disabled entity",
+		first: "entities",
+		find: `if (placed && overrides !== void 0) this._applyOverrides(`,
+		to: `if (placed && arch.disabledCount === 0 && overrides !== void 0) this._applyOverrides(`
+	},
+	{
+		id: "a-composite-add-writes-the-old-row",
+		what: "`addComponents` also writes to the first row of the archetype it moves to",
+		first: "entities",
+		find: `    if (!placed) {
+      const disabled`,
+		to: `    if (placed)
+      for (const { def, values } of entries) targetArch.stageFields(0, def.id, values ?? EMPTY_VALUES);
+    if (!placed) {
+      const disabled`
+	},
+	{
+		id: "a-batch-add-drops-its-values",
+		what: "`batchAddComponent` leaves the fields at 0 when the target already holds entities",
+		first: "entities",
+		find: `if (meta.fieldNames.length > 0 && values) {`,
+		to: `if (meta.fieldNames.length > 0 && values && dstStart === 0) {`
+	},
+	{
+		id: "a-batch-remove-keeps-the-old-rows",
+		what: "`batchRemoveComponent` leaves each entity at its old row",
+		first: "entities",
+		find: `edge.removeMap, this.changeTick);
+    for (let i = 0; i < count; i++) {
+      const idx = getEntityIndex(tgt.entityIds[dstStart + i]);
+      entArch[idx] = tgtId;
+      entRow[idx] = dstStart + i;`,
+		to: `edge.removeMap, this.changeTick);
+    for (let i = 0; i < count; i++) {
+      const idx = getEntityIndex(tgt.entityIds[dstStart + i]);
+      entArch[idx] = tgtId;
+      entRow[idx] = i;`
+	},
+	{
+		id: "a-batch-remove-of-the-last-component-keeps-a-row",
+		what: "`batchRemoveComponent` of the last component leaves each entity in its old archetype",
+		first: "entities",
+		find: `        const idx = getEntityIndex(eids[i]);
+        entArch[idx] = tgtId;`,
+		to: `        const idx = getEntityIndex(eids[i]);
+        entArch[idx] = srcArch.id;`
+	},
+	{
+		id: "a-tag-move-enables-the-entity",
+		what: "adding a tag to a disabled entity that holds tags alone enables it",
+		first: "entities",
+		find: `    this.length++;
+    const dstRow = wasDisabled ? tail : this._placeTail(tail, entityRows);
+    src.removeRow(srcRow, entityRows);
+    _moveResult[0] = dstRow;
+    _moveResult[1] = NO_SWAP2;
+  }
+  /**
+   * Bulk-move`,
+		to: `    this.length++;
+    const dstRow = this._placeTail(tail, entityRows);
+    src.removeRow(srcRow, entityRows);
+    _moveResult[0] = dstRow;
+    _moveResult[1] = NO_SWAP2;
+  }
+  /**
+   * Bulk-move`
+	},
+	{
+		id: "a-deferred-re-add-keeps-the-old-values",
+		what: "`ctx.commands.add` of a component that the entity holds writes nothing",
+		first: "entities",
+		find: `src.writeFieldsFrom(entRow[idx], compId, vals, valueAt[i], tick);`,
+		to: ``
+	},
+	{
+		id: "the-first-entity-has-id-zero",
+		what: "the first generation is 0, so an entity field that nobody set names the first entity",
+		first: "entities",
+		find: `var INITIAL_GENERATION = 1;`,
+		to: `var INITIAL_GENERATION = 0;`
+	},
+	{
+		id: "a-value-that-is-no-id-names-slot-zero",
+		what: "`undefined`, `null` and a fraction pass the check of the id",
+		first: "entities",
+		find: `    if (raw !== id) return -1;
+`,
+		to: ``
+	},
+	{
+		id: "a-retired-slot-counts-as-room",
+		what: "a slot that used up its generations still counts against `memory.entities`",
+		first: "entities",
+		find: `if (alive + this._freeIndices.length + fresh > this._limit) {`,
+		to: `if (this._highWater + fresh > this._limit) {`
+	},
+	{
+		id: "a-free-slot-looks-alive-after-a-load",
+		what: "a load takes the mark off each free slot, so an id that never existed is alive",
+		first: "entities",
+		find: `if (generations[index] >= 0) generations[index] = ~generations[index];`,
+		to: `if (generations[index] < 0) generations[index] = ~generations[index];`
+	},
+	{
+		id: "values-are-read-after-the-move",
+		what: "an add moves the entity first and reads the values of the caller afterwards",
+		first: "entities",
+		find: `    _moveResult[0] = this.commitMove(src, srcRow, tail, entityId, tick, entityRows);`,
+		to: `    _moveResult[0] = this.commitMove(src, srcRow, tail, entityId, tick, entityRows);
+    if (values !== void 0) this.stageFields(_moveResult[0], added, values);`
+	},
+	{
+		id: "a-hash-misses-the-disabled-state-without-a-row",
+		what: "`stateHash` does not see that an entity with no component is disabled",
+		first: "entities",
+		find: `    h = this._foldUnplacedDisabled(h);
+`,
+		to: ``
+	},
+	{
+		id: "a-disable-without-a-component-does-nothing",
+		what: "`disable` ignores an entity that has no component",
+		first: "entities",
+		find: `      this._emptyArchetype().holdsUnplacedDisabled = true;
+      return;`,
+		to: `      this._entityRows[index] = row;
+      return;`
+	},
+	{
+		id: "the-host-queue-keeps-the-object-of-the-caller",
+		what: "a host command reads its values at the drain, when a ref can be over another entity",
+		first: "entities",
+		find: `queue["_copyValues"] = (def, values) =>`,
+		to: `queue["_copyValues"] = (def, values) => true ? values :`
+	},
+	{
+		id: "the-allocator-reuses-a-retired-slot",
+		what: "a slot goes back to the free list after its last generation, so ids repeat",
+		first: "entities",
+		find: `      this._generations[index] = RETIRED_GENERATION;
+`,
+		to: `      this._generations[index] = 1;
+      this._freeIndices.push(index);
+`
+	},
+	{
+		id: "field-access-skips-the-id-check",
+		first: "entities",
+		prodOnly: true,
+		what: "getField and setField of a dense component take an id that is not alive",
+		find: `    const index = this._liveIndex(entityId);
+    if (index < 0) throw entityNotAliveError(op, entityId);`,
+		to: `    const index = entityId & (1 << 20) - 1;`
+	},
+	{
+		id: "sparse-get-skips-the-id-check",
+		first: "entities",
+		prodOnly: true,
+		what: "getField of a sparse component takes an id that is not alive",
+		find: `    const index = this._liveIndex(entityId);
+    if (index < 0)
+      throw entityNotAliveError(
+        "getField",`,
+		to: `    const index = entityId & (1 << 20) - 1;
+    if (index < 0)
+      throw entityNotAliveError(
+        "getField",`
+	},
+	{
+		id: "sparse-set-skips-the-id-check",
+		first: "entities",
+		prodOnly: true,
+		what: "setField of a sparse component takes an id that is not alive",
+		find: `    const index = this._liveIndex(entityId);
+    if (index < 0)
+      throw entityNotAliveError(
+        "setField",`,
+		to: `    const index = entityId & (1 << 20) - 1;
+    if (index < 0)
+      throw entityNotAliveError(
+        "setField",`
+	},
+	{
+		id: "ctx-update-skips-the-id-check",
+		first: "entities",
+		prodOnly: true,
+		what: "ctx.updateField takes an id that is not alive",
+		find: `this._store.resolveLiveEntity("ctx.updateField", entityId)`,
+		to: `this._store.resolveEntity(entityId)`
 	}
 ];
 
@@ -1758,6 +1975,9 @@ const BATTERY = [
 	{ name: "histories", args: ["--histories"] },
 	// random queries. The net composes each query one time, over the shapes it needs.
 	{ name: "queries", args: PROD ? ["--queries", "--prod"] : ["--queries"] },
+	// random histories of one small world. The net spawns from templates and gives
+	// plain values, so it never reads a source that its own call moves.
+	{ name: "entities", args: PROD ? ["--entities", "--prod"] : ["--entities"] },
 	// the probes of the API surface. This case is last for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore
@@ -1776,7 +1996,9 @@ function runOracle(libPath, args) {
 		let out = "";
 		child.stdout.on("data", (chunk) => (out += chunk));
 		child.stderr.on("data", (chunk) => (out += chunk));
-		child.on("close", (status) => resolve({ ok: status === 0, out, status }));
+		child.on("close", (status, signal) =>
+			resolve({ ok: status === 0, out, status, timedOut: signal === "SIGTERM" })
+		);
 	});
 }
 
@@ -1859,6 +2081,11 @@ async function runMutant(m) {
 		console.log(`  skipped  ${m.id.padEnd(28)} names a guard that a production build does not run`);
 		return;
 	}
+	if (!PROD && m.prodOnly === true) {
+		skipped.push(m.id);
+		console.log(`  skipped  ${m.id.padEnd(28)} a guard of the development build stands before it`);
+		return;
+	}
 	const hits = baseSrc.split(m.find).length - 1;
 	if (hits !== 1) {
 		console.error(
@@ -1867,16 +2094,21 @@ async function runMutant(m) {
 		escaped.push({ ...m, why: `pattern matched ${hits}x` });
 		return;
 	}
-	const file = path.join(outDir, `${m.id}.mjs`);
+	const file = path.join(outDir, `${m.id}${PROD ? ".prod" : ""}.mjs`);
 	fs.writeFileSync(file, baseSrc.replace(m.find, m.to));
 
 	let caughtBy = null;
 	const catchers = [];
+	const slow = [];
 	// `first` names the case that should catch this mutant. The rest still run when it
 	// does not, so the hint saves time and cannot hide an escape.
 	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
 	for (const c of cases) {
 		const r = await runOracle(file, c.args);
+		if (r.timedOut) {
+			slow.push(c.name);
+			continue;
+		}
 		if (!r.ok) {
 			caughtBy ??= { case: c.name, ...reason(r.out) };
 			catchers.push(c.name);
@@ -1884,8 +2116,10 @@ async function runMutant(m) {
 		}
 	}
 	if (caughtBy === null) {
+		const why =
+			slow.length > 0 ? `no catch, and a timeout in ${slow.join(", ")}` : "survived every case";
 		console.log(`  ESCAPED  ${m.id.padEnd(28)} ${m.what}`);
-		escaped.push({ ...m, why: "survived every case" });
+		escaped.push({ ...m, why });
 	} else {
 		byMechanism[caughtBy.by].push(m.id);
 		console.log(
@@ -1915,7 +2149,11 @@ console.log(
 );
 if (skipped.length > 0) {
 	console.log(`  skipped: ${skipped.join(", ")}`);
-	console.log(`  Each one names a guard that a production build does not run.`);
+	console.log(
+		PROD
+			? `  Each one names a guard that a production build does not run.`
+			: `  A guard of the development build stands before each one.`
+	);
 }
 if (byMechanism.engine.length > 0) {
 	console.log(`  engine-caught: ${byMechanism.engine.join(", ")}`);

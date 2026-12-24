@@ -51,27 +51,30 @@ describe("SAFE-47 a command that fails in the flush", () => {
 	it.each([
 		["a phase flush", false],
 		["a flush with an observer", true]
-	])("a disable of an entity that lost its last component is dropped, in %s", (_, observed) => {
-		const { ecs, P, on } = build();
-		if (observed) ecs.observe(P, { onDisable: () => {}, access: { reads: [P] } });
-		const e = ecs.spawn(ecs.template(P({ x: 1 })));
-		const control = ecs.spawn(ecs.template(P({ x: 2 })));
-		let first = true;
-		let after = 0;
-		on(SCHEDULE.UPDATE, (ctx) => {
-			if (first) ctx.commands.remove(e, P).disable(e).disable(control);
-			first = false;
-		});
-		on(SCHEDULE.POST_UPDATE, () => void after++);
-		ecs.startup();
-		for (let i = 0; i < 3; i++) ecs.update(STEP);
-		expect(after).toBe(3);
-		expect([ecs.isAlive(e), ecs.isDisabled(e), ecs.isDisabled(control)]).toEqual([
-			true,
-			false,
-			true
-		]);
-	});
+	])(
+		"a disable of an entity that lost its last component keeps it disabled, in %s",
+		(_, observed) => {
+			const { ecs, P, on } = build();
+			if (observed) ecs.observe(P, { onDisable: () => {}, access: { reads: [P] } });
+			const e = ecs.spawn(ecs.template(P({ x: 1 })));
+			const control = ecs.spawn(ecs.template(P({ x: 2 })));
+			let first = true;
+			let after = 0;
+			on(SCHEDULE.UPDATE, (ctx) => {
+				if (first) ctx.commands.remove(e, P).disable(e).disable(control);
+				first = false;
+			});
+			on(SCHEDULE.POST_UPDATE, () => void after++);
+			ecs.startup();
+			for (let i = 0; i < 3; i++) ecs.update(STEP);
+			expect(after).toBe(3);
+			expect([ecs.isAlive(e), ecs.isDisabled(e), ecs.isDisabled(control)]).toEqual([
+				true,
+				true,
+				true
+			]);
+		}
+	);
 
 	it.each([
 		["with no observer", false],

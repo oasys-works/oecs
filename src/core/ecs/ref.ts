@@ -224,6 +224,8 @@ const fieldNameIds = new Map<string, number>();
 /** The type a name's accessor was installed for, or `null` once the name has
  * been registered with two different types and carries the mixed accessor. */
 const fieldNameKinds = new Map<string, TypedArrayTag | null>();
+/** The name of each global id. */
+const fieldNamesById: string[] = [];
 const ACCESSOR_PROTO: object = Object.create(null);
 
 /**
@@ -237,6 +239,7 @@ export function internFieldName(name: string, kind: TypedArrayTag): number {
 	let id = fieldNameIds.get(name);
 	if (id === undefined) {
 		id = fieldNameIds.size;
+		fieldNamesById.push(name);
 		fieldNameIds.set(name, id);
 		fieldNameKinds.set(name, kind);
 		Object.defineProperty(ACCESSOR_PROTO, name, ACCESSORS[kind](id, name));
@@ -270,6 +273,14 @@ export function fieldGids(
  * read had before, and DEV names the mistake through `checkedCol`. */
 export const NO_COLUMN: AnyTypedArray = new Float64Array(0);
 
+function unpointedError(name: string): ECSError {
+	return new ECSError(
+		ECS_ERROR.FIELD_NOT_REGISTERED,
+		`Field "${name}" was read from a cursor before its first at(entity). Point the cursor at an entity first`,
+		{ field: name }
+	);
+}
+
 /** DEV-only: the column at `gid`, or a named error when the component has no
  * such field, when the accessor is a cursor that no `at()` has pointed yet, or
  * when the entity left the row.
@@ -277,11 +288,7 @@ export const NO_COLUMN: AnyTypedArray = new Float64Array(0);
 function checkedCol(accessor: Accessor, gid: number, name: string): AnyTypedArray {
 	const cols = accessor.__cols;
 	if (cols === EMPTY_COLS) {
-		throw new ECSError(
-			ECS_ERROR.FIELD_NOT_REGISTERED,
-			`Field "${name}" was read from a cursor before its first at(entity). Point the cursor at an entity first`,
-			{ field: name }
-		);
+		throw unpointedError(name);
 	}
 	const c = cols[gid];
 	if (c === undefined || c === NO_COLUMN) {
@@ -418,6 +425,28 @@ const mixedAccessor: AccessorFactory = (gid, name) => ({
 	enumerable: true,
 	configurable: true
 });
+
+/** The fields of a ref or a cursor as a plain object. */
+export function plainValues(accessor: object): Record<string, number> {
+	const cols = (accessor as Accessor).__cols;
+	if (cols === EMPTY_COLS) throw unpointedError("*");
+	const plain: Record<string, number> = {};
+	for (let gid = 0; gid < cols.length; gid++) {
+		if (cols[gid] === NO_COLUMN) continue;
+		const name = fieldNamesById[gid];
+		plain[name] = (accessor as Record<string, number>)[name];
+	}
+	return plain;
+}
+
+/** What to read in place of `values` after a read of them threw `error`. An
+ * accessor throws for a field that its component lacks, and a plain object gives
+ * nothing. The caller finds that out here, so plain values pay no test for it. */
+export function valuesAfterThrow(values: object, error: unknown): Record<string, number> {
+	const cols = (values as Accessor).__cols;
+	if (cols === undefined || cols === EMPTY_COLS) throw error;
+	return plainValues(values);
+}
 
 // ── Construction ──────────────────────────────────────────────────────────
 

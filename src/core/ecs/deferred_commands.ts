@@ -21,8 +21,11 @@
  *    to the OBSERVER_MAX_ROUNDS runaway guard.
  */
 
+import { DEV } from "../../dev_flag";
+import { enterValues, leaveValues } from "./value_read";
 import type { ComponentDef } from "./component";
 import type { EntityID } from "./entity";
+import { valuesAfterThrow } from "./ref";
 import type { StructuralObserverEvents } from "./store_types";
 import { MAX_KEPT_ENTRIES } from "./utils/arrays";
 import { ECS_ERROR, ECSError } from "./utils/error";
@@ -33,7 +36,8 @@ import { ECS_ERROR, ECSError } from "./utils/error";
  * A). Throws `OBSERVER_NON_CONVERGENT`. */
 const OBSERVER_MAX_ROUNDS = 1 << 16;
 
-const NO_VALUES: Record<string, number> = Object.freeze({});
+const MAX_KEPT_VALUES = 8 * MAX_KEPT_ENTRIES;
+const NO_VALUES = new Float64Array(0);
 
 // V8 frees the elements of an array on `length = 0`, and the next frame pays to grow them.
 function release(queue: unknown[]): void {
@@ -73,7 +77,12 @@ export class DeferredCommandBuffer {
 	public readonly destroyIds: EntityID[] = [];
 	public readonly addIds: EntityID[] = [];
 	public readonly addDefs: ComponentDef[] = [];
-	public readonly addValues: Record<string, number>[] = [];
+	/** Where the values of each add start in `values`. */
+	public readonly addValues: number[] = [];
+	/** The field values of the adds, read when the add was queued. A caller's
+	 * object can be a ref into a row that moves before the flush. */
+	public values = NO_VALUES;
+	private _valueLen = 0;
 	public readonly removeIds: EntityID[] = [];
 	public readonly removeDefs: ComponentDef[] = [];
 	// How many adds were pending when remove i was queued.
@@ -94,7 +103,15 @@ export class DeferredCommandBuffer {
 	public spawnLen = 0;
 
 	private _flushes = 0;
-	private readonly _mark = { flushes: 0, adds: 0, removes: 0, destroys: 0, toggles: 0, spawns: 0 };
+	private readonly _mark = {
+		flushes: 0,
+		adds: 0,
+		values: 0,
+		removes: 0,
+		destroys: 0,
+		toggles: 0,
+		spawns: 0
+	};
 
 	/** Re-entrancy guard for the observed fixed-point loop. An observer
 	 * callback must enqueue and let the loop settle it, a nested
@@ -112,7 +129,10 @@ export class DeferredCommandBuffer {
 		this._observerEvents = obsEvents;
 	}
 
+	// The flush unpacks an id with bit operations, so a fraction or an id above
+	// 2^32 would name the entity of another id there.
 	public queueDestroy(id: EntityID): void {
+		if ((id | 0) !== id) return;
 		this.destroyIds[this.destroyLen++] = id;
 	}
 
@@ -120,11 +140,52 @@ export class DeferredCommandBuffer {
 		this.spawnIds[this.spawnLen++] = id;
 	}
 
-	public queueAdd(id: EntityID, def: ComponentDef, values: Record<string, number>): void {
+	/** `fields` names the fields of `def`, in schema order. */
+	public queueAdd(
+		id: EntityID,
+		def: ComponentDef,
+		fields: readonly string[],
+		values: Readonly<Record<string, number>>
+	): void {
+		if ((id | 0) !== id) return;
+		const at = this._valueLen;
+		const end = at + fields.length;
+		if (end > this.values.length) this._growValues(end);
+		const pool = this.values;
+		// A getter can queue an add, so take the range before the read.
+		this._valueLen = end;
+		try {
+			if (DEV) enterValues();
+			for (let f = 0; f < fields.length; f++) pool[at + f] = values[fields[f]] ?? 0;
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			if (this._valueLen === end) this._valueLen = at;
+			this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+			return;
+		}
 		const i = this.addLen++;
 		this.addIds[i] = id;
 		this.addDefs[i] = def;
-		this.addValues[i] = values;
+		this.addValues[i] = at;
+	}
+
+	private _growValues(length: number): void {
+		const grown = new Float64Array(Math.max(64, length, this.values.length * 2));
+		grown.set(this.values);
+		this.values = grown;
+	}
+
+	/** Take back the adds queued since `addLen` was `from`. */
+	public dropAdds(from: number): void {
+		if (from >= this.addLen) return;
+		this._valueLen = this.addValues[from];
+		this.addLen = from;
+	}
+
+	/** Give `id` to the adds queued since `addLen` was `from`. */
+	public nameAdds(from: number, id: EntityID): void {
+		for (let i = from; i < this.addLen; i++) this.addIds[i] = id;
 	}
 
 	public hasAdd(id: EntityID, def: ComponentDef): boolean {
@@ -135,6 +196,7 @@ export class DeferredCommandBuffer {
 	}
 
 	public queueRemove(id: EntityID, def: ComponentDef): void {
+		if ((id | 0) !== id) return;
 		const i = this.removeLen++;
 		this.removeIds[i] = id;
 		this.removeDefs[i] = def;
@@ -142,6 +204,7 @@ export class DeferredCommandBuffer {
 	}
 
 	public queueToggle(id: EntityID, disable: boolean): void {
+		if ((id | 0) !== id) return;
 		const i = this.toggleLen++;
 		this.toggleIds[i] = id;
 		this.toggleDisable[i] = disable;
@@ -163,13 +226,11 @@ export class DeferredCommandBuffer {
 		return this.addRemoveCount + this.destroyCount + this.toggleCount;
 	}
 
-	public truncateAdds(length: number): void {
-		this.addValues.fill(NO_VALUES, length, this.addLen);
-		this.addLen = length;
-	}
-
 	public clearAdds(): void {
-		this.truncateAdds(0);
+		this.addLen = 0;
+		this._valueLen = 0;
+		if (this.addIds.length > MAX_KEPT_ENTRIES || this.values.length > MAX_KEPT_VALUES)
+			this.values = NO_VALUES;
 		release(this.addIds);
 		release(this.addDefs);
 		release(this.addValues);
@@ -211,6 +272,7 @@ export class DeferredCommandBuffer {
 		const mark = this._mark;
 		mark.flushes = this._flushes;
 		mark.adds = this.addLen;
+		mark.values = this._valueLen;
 		mark.removes = this.removeLen;
 		mark.destroys = this.destroyLen;
 		mark.toggles = this.toggleLen;
@@ -227,7 +289,8 @@ export class DeferredCommandBuffer {
 		if (flushed) {
 			this.clear();
 		} else {
-			this.truncateAdds(mark.adds);
+			this.addLen = mark.adds;
+			this._valueLen = mark.values;
 			this.removeLen = mark.removes;
 			this.destroyLen = mark.destroys;
 			this.toggleLen = mark.toggles;
@@ -238,6 +301,7 @@ export class DeferredCommandBuffer {
 
 	public save(): () => void {
 		const { addLen, removeLen, destroyLen, toggleLen, spawnLen } = this;
+		const values = this.values.slice(0, this._valueLen);
 		const queues: [unknown[], number][] = [
 			[this.addIds, addLen],
 			[this.addDefs, addLen],
@@ -257,6 +321,8 @@ export class DeferredCommandBuffer {
 				const queue = queues[q][0];
 				for (let i = 0; i < saved[q].length; i++) queue[i] = saved[q][i];
 			}
+			this.values = values;
+			this._valueLen = values.length;
 			this.addLen = addLen;
 			this.removeLen = removeLen;
 			this.destroyLen = destroyLen;

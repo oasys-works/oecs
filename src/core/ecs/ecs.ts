@@ -424,7 +424,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			},
 			regions: options?.regions,
 			bindingsRegionBytes: options?.bindingsRegionBytes,
-			deterministic: options?.deterministic
+			deterministic: options?.deterministic,
+			onWarn: options?.onWarn
 		});
 		this._schedule = new Schedule(options?.onWarn);
 		this.resources = new ECSResources(this._store);
@@ -678,9 +679,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * grammar as `addComponents` and `template`. `ecs.spawnBundle(Pos({x,y}),
 	 * Vel({vx:1}), IsEnemy)` collapses the attach shapes into one. Each item is
 	 * checked against its own def's schema (`StrictBundles`). Bundles are applied
-	 * immediately. A single combined-archetype insertion (one transition instead
-	 * of one-per-component) is a later optimization, for now this mirrors the
-	 * per-component `addComponent` path (unlike `addComponents`, which batches).
+	 * immediately, in one insertion into the last archetype.
 	 *
 	 * Immediate, inside a system use the deferred `ctx.commands.spawn(...)`
 	 * (calling this from a system body throws in DEV). Note the redirect trades
@@ -693,13 +692,33 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	): EntityID {
 		if (DEV)
 			this._assertOutsideSystem("spawnBundle", "ctx.commands.spawn (deferred to the phase flush)");
-		const e = this._store.createEntity();
+		if (DEV)
+			for (let i = 0; i < items.length; i++)
+				accessCheck.assertAdd(bundleDef(items[i] as BundleOrDef));
+		const store = this._store;
+		let arch: Archetype | null = null;
+		for (let i = 0; i < items.length; i++) {
+			arch = store.nextArchetype(arch, bundleDef(items[i] as BundleOrDef));
+			if (arch !== null) continue;
+			// A value that throws must leave no new archetype, so read them all first.
+			const plain: BundleOrDef[] = [];
+			for (let n = 0; n < items.length; n++) {
+				const item = items[n] as BundleOrDef;
+				const def = bundleDef(item);
+				plain.push({ def, values: store.readValues(def, bundleValues(item)) });
+			}
+			store.plantBundle(plain);
+			return this.spawnBundle(...plain);
+		}
+		const staged = store.stageBundle(arch);
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i] as BundleOrDef;
-			const def = bundleDef(item);
-			if (DEV) accessCheck.assertAdd(def);
-			if (isSparseDef(def)) this._store.addSparse(e, def, bundleValues(item));
-			else this._store.addComponent(e, def, bundleValues(item));
+			store.stageBundleValues(arch, staged, bundleDef(item), bundleValues(item));
+		}
+		const e = store.commitBundle(arch, staged);
+		for (let i = 0; i < items.length; i++) {
+			const def = bundleDef(items[i] as BundleOrDef);
+			if (isSparseDef(def)) store.commitSparse(e, def);
 		}
 		return e;
 	}
@@ -783,9 +802,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	// transition. Toggling is a single row swap. Host-side calls are immediate
 	// (mirrors `addComponent`). The deferred in-system path is
 	// `ctx.commands.disable` and `ctx.commands.enable`, because a row swap would
-	// corrupt an in-flight `forEachArchetype` over that archetype. An entity must hold at
-	// least one component (a component-less entity has no archetype row to
-	// partition).
+	// corrupt an in-flight `forEachArchetype` over that archetype. An entity with no
+	// component has no row, and it keeps the state on its own.
 
 	/** Disable `entityId` (idempotent). Excluded from default queries until re-enabled. */
 	public disable(entityId: EntityID): this {
@@ -949,7 +967,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const id = def.id;
 		if (id >= SPARSE_ID_BASE)
 			return this._store.getSparseField(entityId, def as SparseComponentDef, field);
-		const arch = this._store.resolveEntity(entityId);
+		const arch = this._store.resolveLiveEntity("getField", entityId);
 		return arch.readField(this._store.resolvedRow, id, field);
 	}
 
@@ -1052,7 +1070,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		def: ComponentDef<S>,
 		field: string & keyof S
 	): number | undefined {
-		if (DEV) accessCheck.assertRead(def);
+		if (DEV) {
+			accessCheck.assertRead(def);
+			if (!this._store.isAlive(entityId)) return undefined;
+		}
 		if (isSparseDef(def))
 			return this._store.hasSparse(entityId, def)
 				? this._store.getSparseField(entityId, def, field)
@@ -1077,7 +1098,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.setSparseField(entityId, def, field, value);
 			return;
 		}
-		const arch = this._store.resolveEntity(entityId);
+		const arch = this._store.resolveLiveEntity("setField", entityId);
 		const row = this._store.resolvedRow;
 		const col = arch.getColumnMut(def, field, this._store.changeTick);
 		col[row] = value;

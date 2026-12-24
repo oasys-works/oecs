@@ -19,8 +19,18 @@ const project = (name: string, dev: boolean) => ({
 		include: [
 			"bench/api-audit/*.test.ts",
 			"src/core/ecs/__tests__/integration/after_error.test.ts",
+			"src/core/ecs/__tests__/integration/entity_id_values.test.ts",
+			"src/core/ecs/__tests__/integration/field_calls_check_the_id.test.ts",
+			"src/core/ecs/__tests__/integration/disabled_without_components.test.ts",
 			"src/core/ecs/__tests__/integration/nested_disabled_walks.test.ts",
 			"src/core/ecs/__tests__/integration/query_filter_and_identity.test.ts",
+			"src/core/ecs/__tests__/integration/slot_retirement.test.ts",
+			"src/core/ecs/__tests__/integration/refused_archetype.test.ts",
+			"src/core/ecs/__tests__/integration/free_slot_ids.test.ts",
+			"src/core/ecs/__tests__/integration/host_queue_copies_values.test.ts",
+			"src/core/ecs/__tests__/integration/values_read_before_move.test.ts",
+			"src/core/ecs/__tests__/integration/values_getter_changes_world.test.ts",
+			"src/core/ecs/__tests__/integration/values_from_another_component.test.ts",
 			"src/plugins/editor/__tests__/undo_restores.test.ts",
 			"src/plugins/snapshots/__tests__/restore_live_world.test.ts",
 			"src/plugins/workers/__tests__/parallel_query_terms.test.ts"

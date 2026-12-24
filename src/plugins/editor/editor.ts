@@ -31,6 +31,7 @@
  *
  * See `docs/api/editor.md`.
  */
+import { DEV } from "../../dev_flag";
 import type {
 	ComponentDef,
 	ComponentHandle,
@@ -121,6 +122,11 @@ class EntityRefs {
 	}
 
 	of(id: StoredEntity): EntityRef {
+		if (DEV && ((id | 0) !== id || id < 0)) {
+			throw new TypeError(
+				`editor: ${String(id)} is not an entity id. A read past the end of an array and a call that found nothing both give such a value. Pass an id that spawn returned`
+			);
+		}
 		const known = this._byId.get(id);
 		if (known !== undefined) return known;
 		const ref = this.create();
@@ -309,9 +315,7 @@ class EditStep {
 				const { def } = op;
 				const values = world.valuesOf(eid, def);
 				if (values === undefined) return [];
-				const add: Op = { kind: "add_component", ref, def, values };
-				// An entity without its last component loses the disabled state too.
-				return world.isDisabled(eid) ? [add, { kind: "disable", ref }] : [add];
+				return [{ kind: "add_component", ref, def, values }];
 			}
 			case "disable":
 				return world.isDisabled(eid) ? [] : [{ kind: "enable", ref }];
@@ -407,7 +411,8 @@ export class TransactionBuilder {
 			def: ComponentHandle,
 			field: string
 		) => number | undefined,
-		private readonly _onDone: (step: EditStep, stored: number | undefined) => void
+		private readonly _onDone: (step: EditStep, stored: number | undefined) => void,
+		private readonly _copyValues: HostCommandQueue["_copyValues"]
 	) {
 		txns.set(this, new EditTxn());
 	}
@@ -427,7 +432,11 @@ export class TransactionBuilder {
 		onSpawned?: (entityId: EntityID) => void
 	): this;
 	spawn(components: readonly SpawnEntry[], onSpawned?: (entityId: EntityID) => void): this {
-		this._push({ kind: "spawn", ref: this._refs.create(), components, onSpawned });
+		const copies = components.map(({ def, values }) => ({
+			def,
+			values: this._copyValues(def, values)
+		}));
+		this._push({ kind: "spawn", ref: this._refs.create(), components: copies, onSpawned });
 		return this;
 	}
 
@@ -478,7 +487,7 @@ export class TransactionBuilder {
 			kind: "add_component",
 			ref: this._refs.of(entityId),
 			def: def as ComponentDef,
-			values
+			values: this._copyValues(def as ComponentDef, values)
 		});
 		return this;
 	}
@@ -548,7 +557,8 @@ export class Editor {
 		const builder = new TransactionBuilder(
 			this._refs,
 			(entityId, def, field) => this.pendingField(entityId, def, field),
-			(step, stored) => this._land(step, stored)
+			(step, stored) => this._land(step, stored),
+			this._queue["_copyValues"]
 		);
 		build(builder);
 		return this._commit(txns.get(builder)!);

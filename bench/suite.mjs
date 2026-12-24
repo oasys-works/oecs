@@ -184,7 +184,7 @@ export function makeSuite(lib, filter = "") {
 				for (let r = 0; r < 20; r++) {
 					let s = 0;
 					q.forEachEntity((e) => {
-						s += e;
+						s += lib.getEntityIndex(e);
 					});
 					sink = s;
 				}
@@ -505,6 +505,55 @@ export function makeSuite(lib, filter = "") {
 				return { ecs, ids, Vel };
 			}
 		}
+	);
+
+	const valued = (entries) => () => {
+		const ecs = new ECS(PRESIZED_BULK);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" });
+		const body = ecs.template(Pos({ x: 1, y: 1 }), Vel({ vx: 1, vy: 1 }));
+		const ids = ecs.spawnMany(body, entries);
+		for (const e of [ecs.spawnBundle(Pos, Vel), ecs.spawn(body)]) ecs.despawn(e);
+		return { ecs, Pos, Vel, body, ids };
+	};
+	add(
+		"struct/overwrite_valued",
+		({ ecs, ids, Vel }) => {
+			for (let r = 0; r < 5; r++)
+				for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Vel, { vx: i, vy: 2 });
+		},
+		{ iters: 5 * N, setup: valued(N) }
+	);
+	add(
+		"struct/addComponents_2",
+		({ ecs, ids, Pos, Vel }) => {
+			for (let i = 0; i < ids.length; i++)
+				ecs.addComponents(ids[i], Pos({ x: i, y: 2 }), Vel({ vx: 3, vy: 4 }));
+		},
+		{
+			iters: 3 * N,
+			setup: () => {
+				const s = valued(0)();
+				const ids = Array.from({ length: 3 * N }, () => s.ecs.spawn());
+				s.ecs.addComponents(ids[0], s.Pos, s.Vel);
+				s.ecs.removeComponents(ids[0], s.Pos, s.Vel);
+				return { ...s, ids };
+			}
+		}
+	);
+	add(
+		"struct/spawn_overrides",
+		({ ecs, body }) => {
+			for (let i = 0; i < 3 * N; i++) ecs.spawn(body, { x: i });
+		},
+		{ iters: 3 * N, setup: valued(0) }
+	);
+	add(
+		"struct/spawnBundle_2",
+		({ ecs, Pos, Vel }) => {
+			for (let i = 0; i < 3 * N; i++) ecs.spawnBundle(Pos({ x: i, y: 2 }), Vel({ vx: 3, vy: 4 }));
+		},
+		{ iters: 3 * N, setup: valued(0) }
 	);
 
 	// Archetype registration ramp-up, the O(N²) extend cascade, where creating a

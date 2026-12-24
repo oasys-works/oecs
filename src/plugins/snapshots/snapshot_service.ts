@@ -307,7 +307,7 @@ export class SnapshotService implements SnapshotHooks {
 	public restore(bytes: Uint8Array): void {
 		const sections = unframeWorldSnapshot(bytes);
 		const host = parseHostState(sections.host, sections.hasClock);
-		const saved = readSavedRows(sections.dense, host, this._host.entityIndexCapacity(), this._host);
+		const saved = readSavedRows(sections.dense, host, this._host.entityLimit(), this._host);
 		const regions = this._matchRegions(saved.regions);
 		const sparse = this._checkSparse(sections.sparse);
 		const order =
@@ -318,6 +318,7 @@ export class SnapshotService implements SnapshotHooks {
 		// that throws here leaves the world as it was.
 		const ids = this._host.archetypesFor(saved.archetypes.map((a) => a.mask)) as number[];
 		const archs = this._host.archetypes();
+		this._host.reserveSlots(saved.generations.length);
 		for (let i = 0; i < ids.length; i++) {
 			const arch = archs[ids[i]];
 			arch.reserveRows(Math.max(0, saved.archetypes[i].ids.length - arch.length));

@@ -37,6 +37,7 @@
 import { batch, createSignal, type Accessor } from "solid-js";
 import { createStore, type Store } from "solid-js/store";
 import type { DenseOnly, SPARSE_ID_BASE, StorageKind } from "../../core/ecs/component";
+import { DEV } from "../../dev_flag";
 import type {
 	ArchetypeView,
 	Plugin,
@@ -297,6 +298,8 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	}
 
 	cell(id: EntityID): Accessor<V | undefined> {
+		// The call refuses a value that is no id.
+		if (DEV) this._changes.hasComponent(id, this._def);
 		let get = this._cellGet.get(id);
 		if (get === undefined) {
 			const seed = this._values.get(id);

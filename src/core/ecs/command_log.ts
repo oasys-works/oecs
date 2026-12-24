@@ -38,6 +38,8 @@
  * See `docs/api/host-write-seam.md`.
  */
 import { asComponentId, createComponentDef, type ComponentDef } from "./component";
+import { getEntityGeneration } from "./entity";
+import { INITIAL_GENERATION } from "./utils/constants";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import type { ECS } from "./ecs";
 import type { HostCommand, HostCommandQueue, HostCommandSink } from "./host_commands";
@@ -263,6 +265,14 @@ export function replayCommandLog(
 	log: CommandLog,
 	opts?: ReplayOptions
 ): ReplayResult {
+	for (const cmd of [log.startup, ...log.ticks.map((t) => t.commands)].flat()) {
+		if (!("eid" in cmd) || getEntityGeneration(cmd.eid) >= INITIAL_GENERATION) continue;
+		throw new ECSError(
+			ECS_ERROR.ENTITY_NOT_ALIVE,
+			`replayCommandLog: the ${cmd.kind} command names entity ${cmd.eid}, an id that this version never gives out. The log was recorded by an older version of oecs, and its commands would not find their entities. Record the session again, or replay it with the version that recorded it`,
+			{ entity: cmd.eid }
+		);
+	}
 	// Seed-time edits drain at PRE_STARTUP, enqueue them before startup so the
 	// PRE_STARTUP apply-system head drains them, exactly as the original did.
 	for (const cmd of log.startup) queue.push(cmd);

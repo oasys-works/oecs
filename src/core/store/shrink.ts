@@ -8,9 +8,11 @@ import {
 	createArchetypeViews,
 	isColumnStoreInternal,
 	type ColumnStore,
+	alignUp,
 	type ColumnStoreInternal
 } from "./column_store";
 import { writeArchetypeDescriptor } from "./descriptor";
+import { entityIndexCapacity, entityIndexRegionBytes } from "./entity_index";
 import { STORE_HEADER_OFFSETS } from "./header";
 import { layoutColumnsAtTail, type TailArchetypeLayout } from "./layout_ops";
 
@@ -40,11 +42,22 @@ export function shrinkColumnStore(
 	const regionOff = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
 	const columnsOff = regionOff + old._regionBytes;
 	const oldCapacity = view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
-	const { descriptors, newTotal } = layoutColumnsAtTail(columnsOff, layouts);
+	// An entity index that grew sits among the columns, so it goes first here.
+	const indexFrom = view.getUint32(STORE_HEADER_OFFSETS.entity_index_off, true);
+	const indexMoves = indexFrom >= columnsOff;
+	const indexOff = indexMoves ? alignUp(columnsOff, 16) : indexFrom;
+	const indexBytes = indexMoves ? entityIndexRegionBytes(entityIndexCapacity(view, indexFrom)) : 0;
+	const { descriptors, newTotal } = layoutColumnsAtTail(
+		indexMoves ? indexOff + indexBytes : columnsOff,
+		layouts
+	);
 	if (newTotal >= oldCapacity) return null;
+	const index = new Uint8Array(old.buffer, storeBase + indexFrom, indexBytes).slice();
 
 	// A later column expects zeroed bytes, so the freed span is cleared as well.
 	new Uint8Array(old.buffer, storeBase + columnsOff, oldCapacity - columnsOff).fill(0);
+	new Uint8Array(old.buffer, storeBase + indexOff, indexBytes).set(index);
+	view.setUint32(STORE_HEADER_OFFSETS.entity_index_off, indexOff, true);
 	let off = regionOff;
 	for (let i = 0; i < descriptors.length; i++)
 		off = writeArchetypeDescriptor(view, off, descriptors[i]);
@@ -55,7 +68,7 @@ export function shrinkColumnStore(
 
 	const store: ColumnStoreInternal = {
 		...old,
-		header: { ...old.header, viewStamp, capacity: newTotal },
+		header: { ...old.header, entityIndexOff: indexOff, viewStamp, capacity: newTotal },
 		archetypes: createArchetypeViews(old.buffer, storeBase, descriptors),
 		_shrunk: true
 	};

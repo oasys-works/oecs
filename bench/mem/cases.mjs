@@ -190,6 +190,66 @@ export function hot(lib) {
 		const values = { hp: 1 };
 		return each(ids, (e) => ecs.addComponent(e, Hp, values).removeComponent(e, Hp));
 	});
+	const copying = () => {
+		const { ecs, Pos, Vel, body, ids } = base();
+		const Prev = ecs.registerComponent({ x: "f64", y: "f64" });
+		return { ecs, Pos, Vel, Prev, body, ids, from: ecs.cursor(Pos) };
+	};
+	add("struct/add_from_cursor", () => {
+		const { ecs, Prev, ids, from } = copying();
+		return each(ids, (e) => {
+			ecs.addComponent(e, Prev, from.at(e));
+			ecs.removeComponent(e, Prev);
+		});
+	});
+	add(
+		"struct/add_two",
+		() => {
+			const { ecs, Prev, ids } = copying();
+			const Hp = ecs.registerComponent({ hp: "f64" });
+			const items = [Prev({ x: 1, y: 2 }), Hp({ hp: 1 })];
+			return each(ids, (e) => {
+				ecs.addComponents(e, items[0], items[1]);
+				ecs.removeComponents(e, Prev, Hp);
+			});
+		},
+		{ bytes: 340, accepted: "the entry list of each addComponents and removeComponents call" }
+	);
+	add("struct/overwrite", () => {
+		const { ecs, Pos, ids } = copying();
+		const values = { x: 1, y: 2 };
+		return each(ids, (e) => ecs.addComponent(e, Pos, values));
+	});
+	add("struct/toggle_no_component", () => {
+		const { ecs } = base();
+		const bare = Array.from({ length: N }, () => ecs.spawn());
+		return each(bare, (e) => ecs.disable(e).enable(e));
+	});
+	add("struct/spawn_override", () => {
+		const { ecs, body } = copying();
+		const overrides = { x: 3 };
+		return loop(N, () => ecs.despawn(ecs.spawn(body, overrides)));
+	});
+	add("struct/spawnBundle", () => {
+		const { ecs, Pos, Vel } = copying();
+		const items = [Pos({ x: 1, y: 2 }), Vel({ vx: 3, vy: 4 })];
+		return loop(N, () => ecs.despawn(ecs.spawnBundle(items[0], items[1])));
+	});
+	add("frame/deferred_add_from_cursor", () => {
+		const { ecs, Prev, ids, from } = copying();
+		const fn = (ctx) => {
+			for (let i = 0; i < N; i++) {
+				const e = ids[i];
+				from.at(e);
+				ctx.commands.add(e, copy);
+				ctx.commands.remove(e, Prev);
+			}
+		};
+		const copy = Prev(from);
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ exclusive: true, fn }));
+		ecs.startup();
+		return { ops: 5 * N, run: () => loop(5, () => ecs.update(0.016)).run() };
+	});
 	add(
 		"struct/spawnMany",
 		() => {
@@ -277,6 +337,12 @@ export function hot(lib) {
 			spark.at(e);
 			spark.v = i;
 		});
+	});
+	add("sparse/overwrite", () => {
+		const { ecs, ids } = base();
+		const Hp = ecs.registerComponent({ now: "f64", max: "f64" }, { storage: "sparse" });
+		const values = { now: 1, max: 2 };
+		return each(ids, (e) => ecs.addComponent(e, Hp, values));
 	});
 	add("sparse/add_remove", () => {
 		const { ecs, ids } = base();
@@ -445,6 +511,29 @@ export function leaks(lib) {
 		const { ecs, body, arena } = world();
 		return { arena, cycle: () => drop(ecs, batch(ecs, body)) };
 	});
+	/** Each cycle takes 20 slots through their last use, so a slot retires for each
+	 * spawn, and the entity index must grow. */
+	add(
+		"leak/retired_slots",
+		() => {
+			const ecs = ECS.create({ memory: { entities: 1, maxBytes: 64 * 1024 * 1024 } });
+			const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+			const body = ecs.template(Pos({ x: 1, y: 1 }));
+			const wear = (ids) => {
+				const { buffer, storeBase, header } = ecs.columnStore;
+				const generations = new Int32Array(buffer, storeBase + header.entityIndexOff + 16);
+				for (const e of ids) generations[lib.getEntityIndex(e)] = ~2046;
+			};
+			const cycle = () => {
+				const ids = batch(ecs, body);
+				drop(ecs, ids);
+				wear(ids);
+				drop(ecs, batch(ecs, body));
+			};
+			return { arena: () => arenaSpan(ecs), cycle };
+		},
+		"the index doubles, and a retired slot keeps its row in it"
+	);
 	add("leak/add_remove", () => {
 		const { ecs, body, Tag, arena } = world();
 		const ids = batch(ecs, body);

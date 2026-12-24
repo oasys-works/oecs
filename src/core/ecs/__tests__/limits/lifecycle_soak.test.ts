@@ -27,6 +27,7 @@ import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { Store } from "../../store";
 import { getEntityIndex, MAX_LIVE_GENERATION, type EntityID } from "../../entity";
+import { INITIAL_GENERATION } from "../../utils/constants";
 import { entityIndexLength } from "../../../store";
 
 const Position = ["x", "y"] as const;
@@ -138,7 +139,7 @@ describe("Lifecycle and duration soak", () => {
 
 		// Cycle slot 0 through every live generation. Each destroy+recreate reuses
 		// the freed index, so the high-water never moves.
-		for (let g = 0; g < MAX_LIVE_GENERATION; g++) {
+		for (let g = INITIAL_GENERATION; g < MAX_LIVE_GENERATION; g++) {
 			store.destroyEntity(id);
 			id = store.createEntity();
 			expect(getEntityIndex(id)).toBe(0);

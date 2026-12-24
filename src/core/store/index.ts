@@ -103,6 +103,7 @@ export {
 	createEntityIndexViews,
 	entityIndexCapacity,
 	entityIndexLength,
+	entityIndexLimit,
 	entityIndexRegionBytes,
 	initEntityIndexRegion,
 	setEntityIndexLength
@@ -141,6 +142,7 @@ export {
 	growColumnStore
 } from "./grow";
 export { shrinkColumnStore } from "./shrink";
+export { growEntityIndex, grownIndexSpan } from "./grow_index";
 
 export { type ExtendPlan, type ExtendResult, StoreExtendError, extendColumnStore } from "./extend";
 

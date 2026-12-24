@@ -59,6 +59,7 @@ node bench/net-oracle/run.mjs --workers  # one system of the net across a pool, 
 node bench/net-oracle/run.mjs --transact # each tick fails, goes back and is retried, and no suite
 node bench/net-oracle/run.mjs --histories # a late load, a frame that throws and an undo, and no suite
 node bench/net-oracle/run.mjs --queries  # random queries against a plain model, and no suite
+node bench/net-oracle/run.mjs --entities # random entity histories against plain data, and no suite
 node bench/net-oracle/mutants.mjs        # show that the oracle finds a bug
 node bench/net-oracle/mutants.mjs --only=split-end-short-by-one   # one mutant, while you write it
 
@@ -626,11 +627,77 @@ docs forbid:
 - `archetypes` on a query with a sparse or relation term, `forEachRelatedTo` on a `hierarchy` with a
   depth, and an `or()` with no component (SAFE-28).
 - A walk whose callback changes the world (SAFE-31).
-- A disabled entity that loses its last dense component (SAFE-17).
+- A disabled entity that loses its last dense component (SAFE-17). The random entity histories hold
+  it.
 - `changed()` on the host after a system ran (SAFE-34), and on a tag (SAFE-35).
 - A write to an entity that is enabled again only after the reader ran (SAFE-32).
 - A query that requires nothing, in a world with an entity that has no dense component (SMALL-4).
 - A cycle in the relation of a `hierarchy`. The probe for the traversal guards holds it.
+
+## The random entity histories
+
+`entities.mjs` runs long random histories of the calls that change an entity, and compares the world
+with a model of plain data after each few calls. The net spawns from templates, gives plain values,
+and keeps each agent whole, so it never reaches the states below.
+
+For example, this run repeats one case. It prints the calls, the first difference, and a smaller case
+with the same difference:
+
+```
+node bench/net-oracle/run.mjs --entities --family=states --seed=1
+```
+
+Each family runs to its first difference, and the run then reports all of them.
+
+| Family | What it runs | The fault that it holds |
+| --- | --- | --- |
+| `plain` | every call, with plain values | - |
+| `moves` | host calls that take their values from a ref or a cursor. The call often moves the row that it reads, and despawns happen beside that row | SAFE-16 |
+| `deferred` | the same values through `ctx.commands` | SAFE-16 |
+| `states` | disabled entities that lose their last dense component, and slots that are used again after that | SAFE-17 |
+| `unset` | entity fields that the caller left out | SAFE-18 |
+| `forged` | each call with `undefined`, `null`, `NaN`, a fraction, a negative number, a large number, and the id of a dead entity | SAFE-14 |
+| `unborn` | ids that the engine could give out later, and ids that a load or a rollback took back | no finding of the audit yet |
+| `saves` | saves, loads into the same world and into a new one, and `ecs.transact` that fails | - |
+| `mixed` | the sources, the lost components, the unset fields, the bad ids and the saves in one history | all of them |
+| `life` | a world with a small `memory.entities` that spawns until its slots retire, with few entities alive | SAFE-25 |
+
+- **The model:** `entity_model.mjs` imports nothing from the engine. An entity is a record of plain
+  values, with a flag for the disabled state. A call that the docs forbid never reaches
+  the engine, except for the bad ids.
+- **The paths:** host calls, `ctx.commands` and the host queue run the same history, and each must
+  give the model.
+- **What it compares:** alive, disabled, the components, each field, the links, the counts, and the
+  entities of a few queries with and without `includeDisabled`.
+- **The twin:** some families run a second world with the other memory backing and with no load or
+  rollback. Its ids and its `stateHash` must be the same.
+- **Ids:** the layer assumes no first id and no layout. It keeps each id that the world gave out, and
+  no id may come twice.
+- **Bad ids:** a call must refuse them with a named error in development, and change nothing in
+  production. `isAlive`, `hasComponent`, `hasSparse`, `tryGetField` and `relations.has` must answer
+  in both builds.
+- **Options:** `--family`, `--seed` and `--soak` work as they do for the random queries.
+  `--entities=0` leaves the layer out of the suite.
+- **Floors:** a family fails if its histories never met the state that it is for.
+
+The layer leaves out what an open finding of `docs/API_AUDIT.md` already describes, and what the docs
+forbid:
+
+- `disable` on an entity with no dense component (SMALL-4 and ERR-4).
+- A ref or a cursor whose component has more fields than the target (SAFE-22), or fewer. With fewer,
+  the call throws in both builds.
+- A ref or a cursor as the overrides of a template. The call throws in both builds, although it
+  compiles.
+- An override of a field that two components of the template have (SAFE-24 and SAFE-94).
+- The batch calls on disabled entities, or with a component that the entities hold (SAFE-95).
+- A cycle in a relation (SAFE-78).
+- An id that the caller keeps from after a save, once the engine gives it out again (SAFE-40).
+- A write to a component whose add still waits, and an immediate write beside a waiting command
+  (SAFE-51 and COPY-4).
+- The value that `updateField` returns (RES-5).
+- `getField`, `setField` and `updateField` with a bad id in production (SAFE-10).
+- A stale sparse cursor (SAFE-19), a handle from another world (SAFE-15), and a bad count or a
+  missing template in a spawn (SAFE-21).
 
 ## The probes for the API surface
 
@@ -839,6 +906,21 @@ The mutants below break the query code, and each one names the family that finds
 | the archetype of an `includeDisabled` walk counts enabled rows | the random queries, `terms` | oracle |
 | `cols.arch` counts enabled rows in an `includeDisabled` walk | the random queries, `terms` | oracle |
 
+The mutants below break a call that changes entities.
+
+| Mutant | Caught by | Kind |
+| --- | --- | --- |
+| `spawnMany` writes an override to every entity but the last | the random entity histories, `plain` | oracle |
+| an override of a sparse field changes the template, so later spawns get it | the random entity histories, `unset` | oracle |
+| `spawnMany` ignores the overrides when the archetype holds a disabled entity | the random entity histories, `plain` | oracle |
+| `addComponents` writes to the row that the entity had before the move | the random entity histories, `plain` | oracle |
+| `batchAddComponent` leaves the fields at 0 when the target already holds entities | the random entity histories, `plain` | oracle |
+| `batchRemoveComponent` leaves each entity at its old row | the random entity histories, `plain` | oracle |
+| `batchRemoveComponent` of the last component leaves each entity in its old archetype | the random entity histories, `plain` | oracle |
+| adding a tag to a disabled entity that holds tags alone enables it | the random entity histories, `moves` | oracle |
+| `ctx.commands.add` of a component that the entity holds writes nothing | the random entity histories, `plain` | oracle |
+| a slot goes back to the free list after its last generation, so ids repeat | the random entity histories, `life` | oracle |
+
 ### The build that the battery uses
 
 The battery uses a development build by default. The guards of that build give more
@@ -849,6 +931,9 @@ escaped. No mutant may escape in either build.
 
 `--only=id[,id]` runs the named mutants and no others. Use it while you write one. A gate runs the
 whole list, because a run that names a subset says nothing about the rest.
+
+`--from=DIR` reads the engine from another directory with a `src/`. Use it when the battery needs a
+fix that this tree does not have, because the program stops if the engine without a mutant fails.
 
 The two builds agree on the mechanism for each mutant that both run. So the choice of the default
 costs no coverage. An engine error finds some of them, and they come from these places:
@@ -979,6 +1064,8 @@ more meaning to a successful run than it has:
   engine. The layer that a model could check is the lifecycle. `surface.mjs` checks that.
 - **`configureSet` with an ordering across sets.** `surface.mjs` uses a set with a shared run
   condition, and it does not order one set against another.
+- **A ref or a cursor that the caller keeps.** The random entity histories make each view inside the
+  call that reads it.
 - **Two `ECS` instances that change at one time.** The random queries walk one world inside a walk of
   another, and change neither. `multi_world_isolation.test.ts` holds the rest.
 - **`registerTag` and `registerSparseTag`.** A tag that wants a name for the debug output goes
@@ -1099,6 +1186,8 @@ this harness covers:
 | `histories.mjs` | the random histories: a load into a later world, a frame that throws, and an undo |
 | `query_model.mjs` | the model of the random queries, their generators, and their text form. It imports nothing from the engine |
 | `queries.mjs` | the random queries: the reads, the families, the smaller case, and the floors |
+| `entity_model.mjs` | the model of the random entity histories, their generator, and their text form. It imports nothing from the engine |
+| `entities.mjs` | the random entity histories: the three paths, the comparison, the families, the smaller case, and the floors |
 | `run.mjs` | the CLI: the selected suite, `--soak`, and one case |
 | `mutants.mjs` | injection of a bug, it proves that the oracle fails when it must. Its battery holds one case for the probes of the API surface, and that case is last. |
 | `oracle.test.mjs` | the same layers against the live TypeScript sources, through vitest |

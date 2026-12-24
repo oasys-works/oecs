@@ -138,6 +138,7 @@
  *   node bench/net-oracle/run.mjs --transact           # each tick fails, goes back, and is retried
  *   node bench/net-oracle/run.mjs --queries            # random queries against a plain model
  *   node bench/net-oracle/run.mjs --queries --family=where --seed=3   # one case of one family
+ *   node bench/net-oracle/run.mjs --entities           # random entity histories against plain data
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -190,7 +191,12 @@
  *                  terms, where, nested, mixed, changed, ids and workers. An explicit
  *                  `--seed` runs that one seed. With `--soak` it runs more seeds.
  *   --queries=0    omit the random queries from the suite and from the soak
- *   --quiet        less per-case detail. The random queries then stop at the first
+ *   --entities     run the random entity histories alone. `--family=name[,name]` picks from
+ *                  plain, moves, deferred, states, unset, forged, unborn, saves, mixed
+ *                  and life.
+ *                  `--seed` and `--soak` work as they do for the random queries.
+ *   --entities=0   omit the random entity histories from the suite and from the soak
+ *   --quiet        less per-case detail. The random layers then stop at the first
  *                  difference, and make no smaller case of it
  *
  * The default build is a development build, and the released package is not. A
@@ -217,6 +223,7 @@ import {
 	transactArms,
 	workersArm
 } from "./driver.mjs";
+import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { runSurface } from "./surface.mjs";
 
@@ -268,7 +275,7 @@ let outfile;
 if (preBuilt !== null) {
 	outfile = path.resolve(preBuilt);
 } else {
-	outfile = path.join(here, "../.out/oecs.net-oracle.mjs");
+	outfile = path.join(here, `../.out/oecs.net-oracle.${OPT.prod ? "prod" : "dev"}.mjs`);
 	await buildLib(outfile, { dev: !OPT.prod, from: path.join(here, "../..") });
 }
 const libUrl = url.pathToFileURL(outfile).href;
@@ -402,17 +409,23 @@ function runHistoryArms(lib) {
 	return { cases: r.seeds * 3 };
 }
 
+/** What `--family` picks from the families of one random layer. */
+function pickedFamilies(all) {
+	const picked = flag("family", null);
+	const families = picked === null ? Object.keys(all) : picked.split(",");
+	const unknown = families.filter((family) => all[family] === undefined);
+	if (unknown.length > 0) {
+		throw new Error(
+			`--family names no family: ${unknown.join(", ")}. Pick from ${Object.keys(all).join(", ")}`
+		);
+	}
+	return families;
+}
+
 /** The random queries of `queries.mjs`. Each family runs to its first difference, and
  * then the run fails with all of them. */
 async function runQueryArms(lib) {
-	const picked = flag("family", null);
-	const families = picked === null ? Object.keys(FAMILIES) : picked.split(",");
-	const unknown = families.filter((family) => FAMILIES[family] === undefined);
-	if (unknown.length > 0) {
-		throw new Error(
-			`--family names no family: ${unknown.join(", ")}. Pick from ${Object.keys(FAMILIES).join(", ")}`
-		);
-	}
+	const families = pickedFamilies(FAMILIES);
 	const one = argv.includes("--queries") && argv.some((a) => a.startsWith("--seed="));
 	const { cases, failures } = await queryArms(lib, {
 		families,
@@ -436,6 +449,34 @@ async function runQueryArms(lib) {
 	return { cases };
 }
 const WITH_QUERIES = flag("queries", "1") !== "0";
+
+/** The random entity histories of `entities.mjs`, with the same rule. */
+function runEntityArms(lib) {
+	const one = argv.includes("--entities") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = entityArms(lib, {
+		families: pickedFamilies(ENTITY_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			const did =
+				stats.spawns > 0
+					? `${stats.spawns} spawns`
+					: `${stats.ops} operations and ${stats.checks} comparisons`;
+			console.log(
+				`  ${`${family} histories`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${did}, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeEntityFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_ENTITIES = flag("entities", "1") !== "0";
 
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
@@ -471,6 +512,9 @@ try {
 	} else if (argv.includes("--queries")) {
 		console.log(`net-oracle queries (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runQueryArms(lib)).cases;
+	} else if (argv.includes("--entities")) {
+		console.log(`net-oracle entities (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runEntityArms(lib).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -617,6 +661,7 @@ try {
 			cases++;
 		}
 		if (WITH_QUERIES) cases += (await runQueryArms(lib)).cases;
+		if (WITH_ENTITIES) cases += runEntityArms(lib).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -906,6 +951,10 @@ try {
 		if (WITH_QUERIES) {
 			console.log(`\n[7] random queries, against a model of plain sets`);
 			cases += (await runQueryArms(lib)).cases;
+		}
+		if (WITH_ENTITIES) {
+			console.log(`\n[8] random entity histories, against a model of plain data`);
+			cases += runEntityArms(lib).cases;
 		}
 	}
 

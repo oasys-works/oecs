@@ -66,14 +66,14 @@ describe("stateHash of sparse and relation data", () => {
 	it("keeps the digest and the snapshot bytes of a sparse world", () => {
 		const { world } = sparseWorld();
 		expect([world.snapshots.stateHash(), fnv1a32(world.snapshots.captureSparse())]).toEqual([
-			1209845995, 1272286377
+			1209845995, 1848564537
 		]);
 	});
 
 	it("keeps the digest and the snapshot bytes of a world with relations", () => {
 		const { world } = multiWorld();
 		expect([world.snapshots.stateHash(), fnv1a32(world.snapshots.captureSparse())]).toEqual([
-			3784623796, 1916602424
+			1152546344, 4149039955
 		]);
 	});
 

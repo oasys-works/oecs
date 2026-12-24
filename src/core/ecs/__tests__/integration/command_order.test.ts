@@ -108,7 +108,7 @@ describe("commands on one component apply in call order", () => {
 					label,
 					p.has ? p.value : null,
 					q.has,
-					off && (p.has || q.has),
+					off,
 					observed ? [...p.events, ...q.events].sort() : []
 				]);
 				got.push([

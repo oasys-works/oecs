@@ -34,6 +34,7 @@ import type { AccessDomain } from "./access_domain_types";
 import type { SystemDescriptor } from "./system";
 import { ECSError, ECS_ERROR } from "./utils/error";
 import { componentLabel } from "./debug_names";
+import { assertNoValueRead } from "./value_read";
 
 interface AccessSets {
 	reads: Set<number>;
@@ -273,6 +274,11 @@ class AccessCheck {
 	/** Current system descriptor, if any. Null during a run-condition span. */
 	current(): SystemDescriptor | null {
 		return this._activeSystem;
+	}
+
+	/** A plugin asks the core through this instance, because the count is there. */
+	assertNoValueRead(op: string): void {
+		assertNoValueRead(op);
 	}
 
 	assertRead(def: ComponentHandle): void {

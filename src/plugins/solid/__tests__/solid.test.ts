@@ -23,6 +23,8 @@ import { observers } from "../../../plugins/observers";
 import { openAccess } from "../../../core/ecs/__tests__/test_helpers";
 import { solid } from "../index";
 import type { ComponentDef, EntityID, Query, SystemContext } from "../../../core/ecs";
+import { createEntityId } from "../../../core/ecs/entity";
+import { INITIAL_GENERATION } from "../../../core/ecs/utils/constants";
 
 // `batch` is the one call the plugin makes once per tick, whatever the
 // number of views. Counting it needs the real implementation behind a spy, so
@@ -133,8 +135,9 @@ describe("a cell", () => {
 		const view = world.solid.component(Pos, (row) => row.field("x"));
 
 		// Asked for before the row exists, so it starts absent.
+		const first = createEntityId(0, INITIAL_GENERATION);
 		let born = 0 as EntityID;
-		const held = view.cell(0 as EntityID);
+		const held = view.cell(first);
 		expect(held()).toBeUndefined();
 
 		run((ctx) => {
@@ -143,13 +146,21 @@ describe("a cell", () => {
 		});
 		// The spawn reuses index 0, so the accessor asked for above is this
 		// row's accessor, and `cell` hands back the same one.
-		expect(born as number).toBe(0);
+		expect(born).toBe(first);
 		expect(view.cell(born)).toBe(held);
 		expect(held()).toBe(4);
 
 		run((ctx) => ctx.commands.despawn(born));
 		expect(held()).toBeUndefined();
 		expect(view.cell(born)).toBe(held);
+	});
+
+	it("refuses a value that is no id", () => {
+		const { world, Pos } = makeWorld();
+		const view = world.solid.component(Pos, (row) => row.field("x"));
+		expect(() => view.cell(undefined as unknown as EntityID)).toThrow(
+			"undefined is not an entity id"
+		);
 	});
 
 	it("hands its eq to the signal, and keeps an absent row away from it", () => {

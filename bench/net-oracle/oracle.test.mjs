@@ -54,6 +54,7 @@ import {
 import { FAULT_SITES, WORKER_URL } from "./world.mjs";
 import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
+import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { PROBES } from "./surface.mjs";
 
@@ -513,6 +514,14 @@ describe("the random queries", () => {
 			workerUrl: WORKER_URL
 		});
 		expect(failures.map((failure) => describeFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random entity histories", () => {
+	it.each(Object.keys(ENTITY_FAMILIES))("%s: each comparison equals the model", (family) => {
+		const { cases, failures } = entityArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeEntityFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
 });

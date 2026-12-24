@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
-import type { EntityID } from "../../../core/ecs/entity";
+import { getEntityIndex, type EntityID } from "../../../core/ecs/entity";
 import { SCHEDULE } from "../../../core/ecs/phase";
 import type { SystemContext } from "../../../core/ecs/system_context";
 import { ECSError } from "../../../core/ecs/utils/error";
@@ -93,7 +93,7 @@ describe.each([
 		for (const src of srcs) world.relations.add(src, R, tgt);
 		let sum = 0;
 		const visit = (src: EntityID): void => {
-			sum += src as number;
+			sum += getEntityIndex(src);
 		};
 		for (let i = 0; i < 500; i++) world.relations.forEachSource(tgt, R, visit);
 		const calls = 500;

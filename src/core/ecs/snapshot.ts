@@ -76,7 +76,10 @@ export interface SnapshotHost {
 	readonly generations: () => Int32Array;
 	readonly archetypes: () => readonly Archetype[];
 	readonly columnStore: () => ColumnStore;
-	readonly entityIndexCapacity: () => number;
+	/** The most live entities, see `Store._entityLimit`. */
+	readonly entityLimit: () => number;
+	/** Make the entity index hold at least `slots` slots, or throw. */
+	readonly reserveSlots: (slots: number) => void;
 	readonly tick: () => number;
 	readonly setTick: (tick: number) => void;
 	readonly frameClock: () => FrameClock;

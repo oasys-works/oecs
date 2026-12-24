@@ -84,6 +84,9 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 	"core/ecs/system.ts":
 		"system ids and the empty access record, which is spread and never compared",
 	"core/ecs/utils/constants.ts": "numeric limits",
+	"core/ecs/utils/unplaced.ts": "one row marker, a number",
+	"core/ecs/value_read.ts":
+		"a counter that only the core raises, and a plugin asks for it through the access check, which is single",
 	"core/store/allocator.ts":
 		"allocator factories, and a plugin uses the allocator the store hands it, so the copy builds none",
 	"core/store/column_store.ts": "column views, plain records the store discriminates structurally",

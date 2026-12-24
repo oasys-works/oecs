@@ -11,11 +11,14 @@
 import { BitSet } from "../../type_primitives";
 import type { ArchetypeColumnLayout } from "../../core/ecs/archetype";
 import type { HostState, SnapshotHost } from "../../core/ecs/snapshot";
-import { createEntityId } from "../../core/ecs/entity";
+import { createEntityId, MAX_INDEX, MAX_LIVE_GENERATION } from "../../core/ecs/entity";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
+import { UNPLACED_DISABLED } from "../../core/ecs/utils/unplaced";
 import {
 	ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
 	COMPONENT_MASK_WORDS,
+	entityIndexCapacity,
+	entityIndexLimit,
 	entityIndexRegionBytes,
 	ENTITY_INDEX_HEADER_BYTES,
 	ENTITY_INDEX_HEADER_OFFSETS,
@@ -160,7 +163,12 @@ function readColumns(
 	return columns;
 }
 
-function checkFreeList(host: HostState, archetypes: Int32Array): void {
+function checkGeneration(index: number, generation: number): void {
+	if (generation < 0 || generation > MAX_LIVE_GENERATION)
+		refuse(`slot ${index} holds generation ${generation}, which no entity can have`);
+}
+
+function checkFreeList(host: HostState, archetypes: Int32Array, generations: Int32Array): void {
 	let alive = 0;
 	for (let i = 0; i < archetypes.length; i++) if (archetypes[i] !== UNASSIGNED) alive++;
 	if (alive !== host.entityAliveCount) {
@@ -173,24 +181,24 @@ function checkFreeList(host: HostState, archetypes: Int32Array): void {
 		if (index >= archetypes.length || archetypes[index] !== UNASSIGNED || seen[index] === 1)
 			refuse(`the free list names slot ${index}, which is not free`);
 		seen[index] = 1;
+		// The complement marks a free slot. An older version saved none.
+		checkGeneration(index, generations[index] < 0 ? ~generations[index] : generations[index]);
 	}
 }
 
 export function readSavedRows(
 	dense: Uint8Array,
 	host: HostState,
-	capacity: number,
+	limit: number,
 	live: Pick<SnapshotHost, "layoutsFor" | "regionBytes">
 ): SavedRows {
 	try {
 		const { view, entityIndexOff, descriptors } = readDescriptors(dense);
-		const savedCapacity = view.getUint32(
-			entityIndexOff + ENTITY_INDEX_HEADER_OFFSETS.capacity,
-			true
-		);
-		if (savedCapacity !== capacity) {
+		const capacity = entityIndexCapacity(view, entityIndexOff);
+		const savedLimit = entityIndexLimit(view, entityIndexOff);
+		if (savedLimit !== limit || capacity > MAX_INDEX + 1) {
 			refuse(
-				`entity-index capacity mismatch: live=${capacity}, snapshot=${savedCapacity}. ` +
+				`entity-index capacity mismatch: live=${limit}, snapshot=${savedLimit}. ` +
 					`Create this world with the memory.entities of the saved one`
 			);
 		}
@@ -245,10 +253,14 @@ export function readSavedRows(
 			const at = positions.get(entityArchetypes[i]);
 			const row = entityRows[i];
 			const ids = at === undefined ? undefined : archetypes[at].ids;
-			const rowless = at !== undefined && row === UNASSIGNED && archetypes[at].mask.isEmpty();
+			const rowless =
+				at !== undefined &&
+				(row === UNASSIGNED || row === UNPLACED_DISABLED) &&
+				archetypes[at].mask.isEmpty();
 			if (ids === undefined || (!rowless && ids[row] !== UNASSIGNED)) {
 				refuse(`entity slot ${i} names row ${row} of archetype ${entityArchetypes[i]}`);
 			}
+			checkGeneration(i, generations[i]);
 			entityArchetypes[i] = at!;
 			if (rowless) continue;
 			ids![row] = createEntityId(i, generations[i]) as number;
@@ -256,7 +268,7 @@ export function readSavedRows(
 		}
 		const rows = archetypes.reduce((sum, a) => sum + a.ids.length, 0);
 		if (placed !== rows) refuse(`the snapshot has ${rows} rows and ${placed} entities in them`);
-		checkFreeList(host, entityArchetypes);
+		checkFreeList(host, entityArchetypes, generations);
 
 		const regions = live.regionBytes({ buffer: dense.buffer, view, storeBase: dense.byteOffset });
 		return { archetypes, generations, entityArchetypes, entityRows, regions };
