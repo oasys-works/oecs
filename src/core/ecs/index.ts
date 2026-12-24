@@ -161,6 +161,8 @@ export {
 } from "./host_commands";
 export type {
 	HostCommand,
+	HostEdit,
+	HostEditWorld,
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,

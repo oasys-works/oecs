@@ -34,6 +34,7 @@ import {
 	type RelationDef,
 	type RelationHooks,
 	type RelationID,
+	type RelationLink,
 	type RelationOptions,
 	type RelationServiceHost
 } from "../../core/ecs/relation";
@@ -274,6 +275,30 @@ export class RelationService implements RelationHooks {
 			for (let i = 0; i < sources.length; i++) out.push([def, sources[i]]);
 		}
 		return out;
+	}
+
+	public linksOf(id: EntityID): RelationLink[] {
+		const out: RelationLink[] = [];
+		for (let r = 0; r < this._relations.length; r++) {
+			const relation = unsafeCast<RelationDef>(r);
+			const { exclusive } = this._relations[r];
+			for (const target of this.targetsOf(id, relation))
+				out.push({ relation, exclusive, source: id, target });
+			for (const source of this._relations[r].sourcesOf(id))
+				if (source !== id) out.push({ relation, exclusive, source, target: id });
+		}
+		return out;
+	}
+
+	public doomedWith(root: EntityID): EntityID[] {
+		const doomed = new Set<EntityID>([root]);
+		for (const id of doomed) {
+			for (const rs of this._relations) {
+				if (rs.onDeleteTarget !== "delete") continue;
+				for (const source of rs.sourcesOf(id)) doomed.add(source);
+			}
+		}
+		return [...doomed];
 	}
 
 	// --- Wildcard query terms ---

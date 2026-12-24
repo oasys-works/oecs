@@ -2435,9 +2435,6 @@ export function faultTick(where, world, rand, stats) {
 		} catch (err) {
 			fail(w, `the world cannot be read after the rollback: ${err.message}`);
 		}
-		// `stateHash` folds an empty archetype too, and a rollback keeps one that the
-		// failed tick made. The lists below still hold every row of the world.
-		if (ecs.archetypeCount !== archetypes) after["state hash"] = before["state hash"];
 		for (const name of Object.keys(before)) {
 			const want = before[name];
 			const got = after[name];
@@ -2469,12 +2466,13 @@ export function faultTick(where, world, rand, stats) {
 /** What one tick reported as changed, as text. The model bounds these sets from
  * below, and two runs of one net must agree on them exactly. */
 function changeReport(world) {
+	const names = (ids) => new Set([...ids].map((id) => world.archNames.get(id)));
 	return [
 		world.setArchSigs,
-		world.setAgeArchIds,
+		names(world.setAgeArchIds),
 		world.changedTouchSigs,
 		world.changedTouchAllSigs,
-		world.changedAgeArchIds
+		names(world.changedAgeArchIds)
 	]
 		.map((set) => [...set].sort().join(","))
 		.join(" / ");
@@ -2505,7 +2503,7 @@ export async function transactArm(
 			allocator: allocator?.(),
 			parallel: pool !== null
 		});
-		if (faultCap) world.prepareCapFault(faultEvery > 0);
+		world.faultCap = faultCap && faultEvery > 0;
 		world.faultKernel = pool !== null;
 		const attached = pool === null ? null : await world.ecs.workers.attach(pool);
 		try {

@@ -551,6 +551,27 @@ export function leaks(lib) {
 		ecs.startup();
 		return { arena, cycles: 100, cycle: () => ecs.transact(0.016) };
 	});
+	add("leak/undo_redo", () => {
+		const { ecs, Pos, body, arena } = world();
+		const R = ecs.relations.register({ onDeleteTarget: "delete" });
+		const editor = new lib.Editor(lib.installHostCommands(ecs), (e, def, f) =>
+			ecs.tryGetField(e, def, f)
+		);
+		const [e, kid] = [ecs.spawn(body), ecs.spawn(body)];
+		ecs.relations.add(kid, R, e);
+		ecs.startup();
+		editor.setField(e, Pos, "x", 2);
+		editor.despawn(e);
+		const cycle = () => {
+			ecs.update(0.016);
+			editor.undo();
+			editor.undo();
+			ecs.update(0.016);
+			editor.redo();
+			editor.redo();
+		};
+		return { arena, cycle };
+	});
 	add("leak/world_dispose", () => {
 		const cycle = () => {
 			const { ecs, body } = world();

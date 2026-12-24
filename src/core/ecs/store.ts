@@ -84,6 +84,7 @@ import {
 import type {
 	RelationDef,
 	RelationHooks,
+	RelationLink,
 	RelationServiceHost,
 	RelationStoreView
 } from "./relation";
@@ -2513,6 +2514,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// Deferred structural changes
 	// =======================================================
 
+	public get hasPendingCommands(): boolean {
+		return this._deferred.pendingCount > 0;
+	}
+
 	public hasPendingAdd(entityId: EntityID, def: ComponentDef): boolean {
 		return this._deferred.hasAdd(entityId, def);
 	}
@@ -3646,6 +3651,31 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// These delegations keep the Store surface stable for ecs.ts and the query
 	// internals.
 
+	/** Every component of a live entity, without the ones that back a relation. */
+	public componentsOf(entityId: EntityID): { def: ComponentDef; values: Record<string, number> }[] {
+		const ids: number[] = [];
+		this.resolveEntity(entityId).mask.forEach((id) => ids.push(id));
+		const index = getEntityIndex(entityId);
+		const backing = new Set<number>();
+		const relations = this._relations;
+		for (let r = 0; relations !== null && r < relations.count; r++)
+			backing.add(relations.relationBackingSparseId(unsafeCast<RelationDef>(r)));
+		for (let s = 0; s < this._sparseStores.length; s++)
+			if (!backing.has(s) && this._sparseStores[s].has(index)) ids.push(SPARSE_ID_BASE + s);
+		return ids.map((id) => {
+			const def: ComponentDef = createComponentDef(asComponentId(id));
+			return { def, values: this.componentValues(entityId, def)! };
+		});
+	}
+
+	public linksOf(entityId: EntityID): RelationLink[] {
+		return this._relations === null ? [] : this._relations.linksOf(entityId);
+	}
+
+	public doomedWith(entityId: EntityID): EntityID[] {
+		return this._relations === null ? [entityId] : this._relations.doomedWith(entityId);
+	}
+
 	/** Second query-match path: iterate entities matching a
 	 * dense mask **and** sparse-membership terms, invoking `cb` per entity.
 	 * Yields `EntityID`s, not archetype spans, sparse members are scattered
@@ -4715,6 +4745,26 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 	// Direct data access (used by SystemContext)
 	// =======================================================
+
+	public componentValues(
+		entityId: EntityID,
+		def: ComponentDef
+	): Record<string, number> | undefined {
+		const values: Record<string, number> = {};
+		if (isSparseDef(def)) {
+			if (!this.hasSparse(entityId, def)) return undefined;
+			const store = this._sparseStoreOf(def);
+			const row = store.getRow(getEntityIndex(entityId))!;
+			for (let f = 0; f < row.length; f++) values[store.fieldNames[f]] = row[f];
+			return values;
+		}
+		if (!this.hasComponent(entityId, def)) return undefined;
+		const arch = this.resolveEntity(entityId);
+		const row = this.resolvedRow;
+		for (const name of this._componentMetas[def.id as number].fieldNames)
+			values[name] = arch.readField(row, def.id, name);
+		return values;
+	}
 
 	public getEntityArchetype(entityId: EntityID): Archetype {
 		return this._archGet(this._entityArchetypes[getEntityIndex(entityId)] as ArchetypeID);

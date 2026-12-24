@@ -57,6 +57,7 @@ node bench/net-oracle/run.mjs --surface  # the probes for the API surface, and n
 node bench/net-oracle/run.mjs --memory   # the store base, the cap and the fixed buffer, and no suite
 node bench/net-oracle/run.mjs --workers  # one system of the net across a pool, and no suite
 node bench/net-oracle/run.mjs --transact # each tick fails, goes back and is retried, and no suite
+node bench/net-oracle/run.mjs --histories # a late load, a frame that throws and an undo, and no suite
 node bench/net-oracle/mutants.mjs        # show that the oracle finds a bug
 node bench/net-oracle/mutants.mjs --only=split-end-short-by-one   # one mutant, while you write it
 
@@ -122,7 +123,7 @@ We divide each wire across a *relation*, which says which agent, and a *column*,
 port. That division is deliberate: it records one fact two times, through two subsystems that have
 no link. So a bug in either subsystem is a disagreement that we can detect.
 
-The suite reaches 26 different archetypes.
+The suite prints how many different archetypes it reached.
 
 ### The layer for provenance
 
@@ -510,14 +511,14 @@ prefix give two different nets, which is correct behaviour that looks like a fau
       lost is then a divergence.
     - A failed tick also writes junk that the retried tick never writes. Without it, a change mark
       left behind by the failed tick looks correct, because the retry makes the same mark.
-    - `stateHash` counts an empty archetype, and a rollback keeps one that the failed tick made. So
-      the imprint leaves the hash out for such a tick. The two runs must still end with one hash.
+    - The imprint holds `stateHash` too, also for a tick that made a new archetype. A rollback keeps
+      that archetype, and `stateHash` must not see it.
     - A rollback builds the reverse index again, as a restore does. So each key that `compact()`
       reclaimed comes back.
 
 ## The arms for the profile
 
-The same layers run over three different worlds. Each arm is a case of the suite. So the arm gets the
+The same layers run over different worlds. Each arm is a case of the suite. So the arm gets the
 complete oracle, and not one call of one function.
 
 | Arm | The world | Why |
@@ -530,14 +531,14 @@ complete oracle, and not one call of one function.
 | a fixed buffer | `memory: { backing: { allocator: fixedSabAllocator(bytes) }, maxBytes: bytes }` | The fixed allocator reserves the whole cap at construction and never grows. The growable one starts small and grows into the cap. A store relocates a column to the tail of the buffer, and the tail comes from the header capacity here rather than from the byte length. Therefore the two allocators take different paths to one world, and this arm requires them to agree on `stateHash`, on the normal form and on the count of the rewrites. A load that does not fit must give the same refusal at the same live count. |
 | the pool | the shared backing, with `workers()` installed and a pool of two | The age bump of the net carries a `parallel` config, so it runs as a `js` kernel across the pool. Its own body and the kernel are one export of `kernels.mjs`, so a difference between the two runs comes from the split. The step is an integer step, so the world stays deterministic. The pooled world gets the complete oracle, and `Age.ticks` is compared exactly against the reference at each verification tick. A row that a worker missed is then a divergence that names the agent. The two runs must also agree on `stateHash`, on the normal form and on the count of the rewrites, and the sequential body must not run in the pooled world. |
 
-`node bench/net-oracle/run.mjs --memory` runs the four arms and the two refusals alone. It runs no
+`node bench/net-oracle/run.mjs --memory` runs the arms for the memory and the refusals alone. It runs no
 suite. `mutants.mjs` names that arm. Each other case of its battery runs at a base of 0, and under
 the default ceiling. A fault in either one is inert there.
 
 `node bench/net-oracle/run.mjs --workers` runs the pair for the pool alone. `mutants.mjs` names it
 for the same reason.
 
-`node bench/net-oracle/run.mjs --transact` runs layer 25 alone, on six worlds: the default, `f64`,
+`node bench/net-oracle/run.mjs --transact` runs layer 25 alone, on these worlds: the default, `f64`,
 the shared backing, a byte cap, a fixed buffer and a pool of two workers. No other case calls `ecs.transact`.
 
 The worker thread runs the bundle, and not the sources. `src/worker.ts` is the entry the package
@@ -550,9 +551,31 @@ function for this reason. `run.mjs` names the entry, and it puts the path of the
 string on the worker URL does not survive. Node resolves the specifier to a path, and it drops the
 search. `oracle.test.mjs` reads the sources through vitest, so it keeps `src/worker.ts`.
 
+## The random histories
+
+`histories.mjs` holds the histories that the net never makes. The net replays one correct program,
+so its layers see only the states that this program reaches. Each arm runs on many seeds.
+
+For example, the first arm saves at one tick, spawns many entities, and loads the save into that
+same world. It then runs the ticks after the save again. Each tick must equal the first run.
+
+| Arm | What it does | The expected value |
+| --- | --- | --- |
+| a load into a later world | It loads one save into the same world after it grew, into a new world, and into a world with another past. | the first run: `stateHash`, each row, the order of each loop, `changed()` and `onSet` |
+| a frame that throws | It throws in a plain `update()`. The places are each phase, an observer callback and a host command. | a second world that never throws. Its plan leaves out what the failed frame must drop |
+| an undo | It makes random edits with `Editor`, undoes them all, redoes them all, and undoes them again. It also replays the recorded session. | the start of the run, and then its end. The replay must give the `stateHash` of each frame |
+
+- `node bench/net-oracle/run.mjs --histories` runs these arms alone. The suite and the vitest layer
+  run them too.
+- The undo arm runs one time for each entry of `UNDO_CASES`. An entry has the name of the finding of
+  `docs/API_AUDIT.md` that it holds, and the edits that once broke the undo.
+- The run fails if no undo had a disabled, a linked or a cascaded despawn, or an edit of a spawned
+  entity.
+- A bug that both runs share stays hidden here, because no arm has a model of the ECS.
+
 ## The probes for the API surface
 
-`surface.mjs` holds 21 probes. Each one is small, and each one has an exact expected value. A probe
+`surface.mjs` holds the probes. Each one is small, and each one has an exact expected value. A probe
 that only asked "did this throw" would pass against an ECS that gave the wrong answer. That is
 the failure mode of this whole tool.
 
@@ -708,6 +731,14 @@ nonzero exit as a catch by the oracle.
 | a rollback leaves the resources that the failed frame wrote | the imprint | oracle |
 | a transact that rolled back does not throw | the check that the caller gets the injected error | oracle |
 | a rollback does not return the events that the host queued before the frame | the host events of the retried tick | oracle |
+| `stateHash` counts an archetype that holds no entity | the imprint after a rollback | oracle |
+| a query puts a new archetype behind the others | the world with another past, after a load | oracle |
+| `stateHash` folds the id of an archetype | the same world | oracle |
+| a frame that throws leaves its commands for the next frame | the world that never throws | oracle |
+| a host command that throws drops the ones behind it | the same world | oracle |
+| a load leaves the queued host commands | the first run, after a late load | oracle |
+| a load gives the sources of a relation in id order | the same run | oracle |
+| an `onSet` observer hears each row that a load wrote | the same run | oracle |
 | an event that a rollback returned stays for the next frame as well | the same check | oracle |
 | a kernel that throws in a worker does not fail the frame | the check that the caller gets the error | oracle |
 | a rollback leaves the high-water mark of the entity indices | `stateHash` at the end, against the run with no fault | oracle |
@@ -720,38 +751,34 @@ nonzero exit as a catch by the oracle.
 
 The battery uses a development build by default. The guards of that build give more
 mechanisms a chance to fire. The released package is a production build, so
-`node bench/net-oracle/mutants.mjs --prod` runs the same battery against `__DEV__ = false`. Both
-builds were measured, and this is the result:
-
-| build | mutants run | caught by an oracle layer | caught by an engine error | escaped | skipped |
-| --- | --- | --- | --- | --- | --- |
-| development | 127 | 118 | 9 | 0 | 0 |
-| production | 115 | 107 | 8 | 0 | 12 |
+`node bench/net-oracle/mutants.mjs --prod` runs the same battery against `__DEV__ = false`. Each run
+prints how many mutants an oracle layer caught, how many an engine error caught, and each one that
+escaped. No mutant may escape in either build.
 
 `--only=id[,id]` runs the named mutants and no others. Use it while you write one. A gate runs the
 whole list, because a run that names a subset says nothing about the rest.
 
 The two builds agree on the mechanism for each mutant that both run. So the choice of the default
-costs no coverage. An engine error finds nine of them, and they come from five places:
+costs no coverage. An engine error finds some of them, and they come from these places:
 
-- three on the growth path of the row plane
-- three in the sparse store, where the relations share the store class and throw first
-- one on the store base, where a view that drops the base reads the header of another region.
+- the growth path of the row plane
+- the sparse store, where the relations share the store class and throw first
+- the store base, where a view that drops the base reads the header of another region.
   The check on the order of the descriptors fires before a layer looks
-- one on the fixed buffer, where the allocator refuses the grow itself
-- one on the domain access check, in a development build only, where the check refuses the read
+- the fixed buffer, where the allocator refuses the grow itself
+- the domain access check, in a development build only, where the check refuses the read
 
-Read those nine rows as "this bug is fatal", and not as "the oracle finds this bug". Unit tests
-(`archetype_row_plane.test.ts` and `sparse_id_indexed.test.ts`) hold the first six paths instead.
+Read those rows as "this bug is fatal", and not as "the oracle finds this bug". Unit tests
+(`archetype_row_plane.test.ts` and `sparse_id_indexed.test.ts`) hold the first two paths instead.
 
-Twelve mutants carry `devOnly`, and a production build skips them. Each one names a guard that a
+Some mutants carry `devOnly`, and a production build skips them. Each one names a guard that a
 production build does not run:
 
 - `assertTemplate`, and the array shape of a template
 - the refusal of a dense reader on a query that carries an archetype term
 - the same refusal for a sparse term
 - the surface guard of a plugin
-- the access check on a domain, which seven of them patch
+- the access check on a domain
 
 There the flag is false, so the branch and the mutation are both inert. A skip is the honest
 result, and an escape would be a false report.
@@ -759,7 +786,7 @@ result, and an escape would be a false report.
 The mutants on the growth path **escaped** the first set of mutants. A small net does not
 use more than the prepared capacity of its archetype. Therefore the set now includes `erase:14` and a
 case for growth. This result also shows most clearly why the floors for non-vacuity are a part of the
-harness. They are not an addition of no value. `erase:14` alone still catches all three of these mutants.
+harness. They are not an addition of no value. `erase:14` alone still catches these mutants.
 Each other mutant fails on `erase:8`.
 
 A mutant is a patch of text against the bundle that the build makes. Therefore **a change to the
@@ -777,10 +804,10 @@ matches is not the same as a pattern that names code the harness runs.** The mut
 The probe for the cursors and the refs closes that gap. The mutant `changed-tick-not-set-by-ref` now
 holds the `ctx.ref` line, and the probe catches it.
 
-A third way found two more. The rewrite of the row plane and of the accessors changed the text that
-two mutants named. So both went stale at one time. They are the swap-remove fill and the `ctx.ref`
-stamp. The battery reported both as out of date, which is the behaviour that the paragraph above
-asks for. Both now name the new code. The fourth way is a path that no case reaches. The first form
+There is a third way. The rewrite of the row plane and of the accessors changed the text that
+some mutants named. So they went stale at one time. They are the swap-remove fill and the `ctx.ref`
+stamp. The battery reported them as out of date, which is the behaviour that the paragraph above
+asks for. They now name the new code. The fourth way is a path that no case reaches. The first form
 of the `f32` mutant escaped on a float case that had the column. The initial net went through
 `spawnMany` alone. That path fills each column through the true view. The single `spawn` is the
 path that copies the bits of the template. `load()` now spawns half of each group one at a time. So
@@ -849,12 +876,14 @@ more meaning to a successful run than it has:
   thread into the same `applyHostCommand`. The harness drives the typed queue, which is the
   in-process transport. The ring needs a producer on a second thread, so it stays with the unit
   tests.
-- **`FIXED_UPDATE`, and `FrameStepper`.** The harness calls `ecs.update(1)` and reads a variable
-  timestep. The fixed-step accumulator is a separate path. So is the limit on the count of the
-  sub-steps, and so is the stepper for a frame.
+- **The sub-steps of `FIXED_UPDATE`, and `FrameStepper`.** The histories run one fixed step in each
+  frame. A frame with more steps, the limit on their count, and the stepper have no cover here.
 - **The Solid read path**, at `@oasys/oecs/solid` and `plugins/solid`. That is a separate entry
   with its own tests, and it is not the core.
-- **The editor plugin**, at `plugins/editor`. Same reason.
+- **`fieldHandle`**, at `plugins/editor`. The histories cover the undo of `Editor`, and that
+  `pendingField` ends with the frame of the edit, for a channel that reads the world.
+  They do not write to the world between an edit and its undo, or roll back a frame that holds an
+  edit. `undo_restores.test.ts` holds those.
 - **A resource that holds a value with a deep shape.** The resources here hold a number or a small
   record. A resource is out of `stateHash` and out of the snapshot. So its value is opaque to the
   engine. The layer that a model could check is the lifecycle. `surface.mjs` checks that.
@@ -887,7 +916,7 @@ more meaning to a successful run than it has:
   builds, and layer 2 runs in both builds. A fault that a production build alone shows gets the
   tick, and not the phase.
 
-This list included eight more gaps before an earlier pass. The layers above closed them:
+This list included more gaps before an earlier pass. The layers above closed them:
 
 - the `onDisable` and `onEnable` observers
 - the `onSet` observers
@@ -898,7 +927,7 @@ This list included eight more gaps before an earlier pass. The layers above clos
 - the sparse components with the events and the resources and the host write path
 - the `SharedArrayBuffer` profile
 
-A later pass closed four more: `relations.remove`, the family of the cursors and the refs, the
+A later pass closed more: `relations.remove`, the family of the cursors and the refs, the
 immediate toggle from the host, and `entityIdAtRow`. The same pass made a row that is both `Fresh`
 and disabled reachable. Before that change, no run reached that state, and the rule about it had no
 test.
@@ -912,17 +941,17 @@ A later pass closed the 0.6.0 features that the layers above now hold:
 - `memory.storeBase`, a declared byte ceiling with its refusal, and `fixedSabAllocator`
 - one system of the net across a pool of workers
 
-The same pass put six more into `surface.mjs`:
+The same pass put more into `surface.mjs`:
 
 - the refusal of a value that is not a template
 - the dense-path refusals of a query
-- the plugin host, with its three faults
-- the two faults of the phase set
+- the plugin host, with its faults
+- the faults of the phase set
 - the write seam at a phase the caller added
 - the category of `ECSRestoreError`
 
-An earlier pass closed nine more. Six of them went into the simulation, because the net gives
-each one an exact model. They are:
+An earlier pass closed more. Some went into the simulation, because the net gives each one an
+exact model. They are:
 
 - `andRelation` and `notRelation`, through the arity of the ports
 - `optional`, through the agents that have no `Age` yet
@@ -931,10 +960,10 @@ each one an exact model. They are:
 - `some`
 - the pair `ctx.getResource` and `ctx.hasResource`
 
-Two more went into the simulation with a model of their own: `ctx.markChanged`, and the pair
+These went into the simulation with a model of their own: `ctx.markChanged`, and the pair
 `ctx.removeRelation` and `ctx.hasRelation` over a `Produced` set.
 
-The last two went into `surface.mjs`. A net that must keep its meaning cannot hold them. They are
+The last ones went into `surface.mjs`. A net that must keep its meaning cannot hold them. They are
 the refusal of a damaged snapshot, and the immediate component writes of the host, which call no
 observer.
 
@@ -978,6 +1007,7 @@ this harness covers:
 | `kernels.mjs` | the kernel bodies of the workers arm. A worker loads it by URL, and the system body imports it, so one source serves both paths |
 | `worker-entry.mjs` | the worker entry of the oracle. It starts the loop from the bundle the host loaded, so a mutant reaches the worker half of the pool |
 | `surface.mjs` | the probes for the parts of the API that the simulation cannot reach, with a floor on the count of the assertions of each one |
+| `histories.mjs` | the random histories: a load into a later world, a frame that throws, and an undo |
 | `run.mjs` | the CLI: the selected suite, `--soak`, and one case |
 | `mutants.mjs` | injection of a bug, it proves that the oracle fails when it must. Its battery holds one case for the probes of the API surface, and that case is last. |
 | `oracle.test.mjs` | the same layers against the live TypeScript sources, through vitest |

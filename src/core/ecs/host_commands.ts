@@ -37,6 +37,8 @@ import {
 } from "./component";
 import type { ECS } from "./ecs";
 import type { EntityID, StoredEntity } from "./entity";
+import type { RelationDef, RelationLink } from "./relation";
+import type { Store } from "./store";
 import type { SystemContext } from "./system_context";
 import type { SystemDescriptor } from "./system";
 import { SCHEDULE, phaseLoopOf, phaseNameOf } from "./phase";
@@ -129,7 +131,89 @@ export type HostCommand =
 			readonly value: number;
 	  }
 	| { readonly kind: "disable"; readonly eid: StoredEntity }
-	| { readonly kind: "enable"; readonly eid: StoredEntity };
+	| { readonly kind: "enable"; readonly eid: StoredEntity }
+	| {
+			readonly kind: "add_relation" | "remove_relation";
+			readonly eid: StoredEntity;
+			readonly relation: RelationDef;
+			readonly target: StoredEntity;
+	  }
+	/** Apply what is deferred, so the next command sees it. */
+	| { readonly kind: "flush" };
+
+/** The world as a {@link HostEdit} sees it when it applies. */
+export class HostEditWorld {
+	private readonly _store: Store;
+
+	/** @internal */
+	constructor(
+		private readonly _ctx: SystemContext,
+		private readonly _tap: ((cmd: HostCommand) => void) | undefined
+	) {
+		this._store = _ctx["_store"];
+	}
+
+	/** Apply one plain command, and record it when the queue has a recorder. */
+	apply(cmd: HostCommand): void {
+		this._tap?.(cmd);
+		applyHostCommand(this._ctx, cmd);
+	}
+
+	/** @internal */
+	settle(): void {
+		if (this._store.hasPendingCommands) this.apply({ kind: "flush" });
+	}
+
+	isAlive(id: StoredEntity): id is EntityID {
+		return this._store.isAlive(id);
+	}
+
+	isDisabled(id: EntityID): boolean {
+		return this._store.isDisabled(id);
+	}
+
+	fieldOf(id: EntityID, def: ComponentDef, field: string): number | undefined {
+		return this._ctx.tryGetField(id, def, field);
+	}
+
+	valuesOf(id: EntityID, def: ComponentDef): FieldValues<ComponentSchema> | undefined {
+		return this._store.componentValues(id, def);
+	}
+
+	componentsOf(id: EntityID): SpawnEntry[] {
+		return this._store.componentsOf(id);
+	}
+
+	linksOf(id: EntityID): RelationLink[] {
+		return this._store.linksOf(id);
+	}
+
+	targetsOf(id: EntityID, relation: RelationDef): StoredEntity[] {
+		return this._ctx.targetsOf(id, relation);
+	}
+
+	/** `id`, then every entity that a despawn of `id` destroys with it. */
+	doomedWith(id: EntityID): EntityID[] {
+		return this._store.doomedWith(id);
+	}
+}
+
+/**
+ * A queued write that reads the world when it applies, and then sends plain
+ * commands through {@link HostEditWorld.apply}. A recorder logs those commands,
+ * so a replay needs no `HostEdit`.
+ */
+export interface HostEdit {
+	readonly kind: "edit";
+	/** Whether the commands before this one must apply first. */
+	readonly settled: boolean;
+	run(world: HostEditWorld): void;
+	/** Save what `run` changes. The function that it returns puts it back, for a
+	 * frame that is rolled back. */
+	save(): () => void;
+	/** The queue dropped this edit, so `run` will not be called for it. */
+	drop(): void;
+}
 
 /**
  * The one apply dispatch. Maps a `HostCommand` onto `SystemContext` ops. Only
@@ -157,6 +241,10 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 		}
 		cmd.onSpawned?.(eid);
 		return eid;
+	}
+	if (cmd.kind === "flush") {
+		ctx.flush();
+		return undefined;
 	}
 	// The sender cannot know what dies before the drain, so this is no mistake.
 	if (!ctx.isAlive(cmd.eid)) return undefined;
@@ -195,12 +283,22 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 		case "enable":
 			ctx.commands.enable(cmd.eid);
 			return undefined;
+		case "add_relation":
+			if (ctx.isAlive(cmd.target)) ctx.addRelation(cmd.eid, cmd.relation, cmd.target);
+			return undefined;
+		case "remove_relation":
+			ctx.removeRelation(cmd.eid, cmd.relation, cmd.target);
+			return undefined;
 		default:
 			// Exhaustiveness: a new HostCommand kind that misses a case here is a
 			// compile error (and a hard throw for a foreign or deserialized value),
 			// without this, an unhandled kind silently returned `undefined`.
 			return assertNever(cmd, "HostCommand kind");
 	}
+}
+
+function dropEdits(dropped: readonly (HostCommand | HostEdit)[]): void {
+	for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
 }
 
 /**
@@ -211,8 +309,8 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
  * write counterpart to a read view the Solid plugin returns.
  */
 export class HostCommandQueue {
-	private _pending: HostCommand[] = [];
-	private _batch: HostCommand[] = [];
+	private _pending: (HostCommand | HostEdit)[] = [];
+	private _batch: (HostCommand | HostEdit)[] = [];
 	private _next = 0;
 
 	/** Spawn an entity carrying `components`. `onSpawned` receives the new id
@@ -289,7 +387,7 @@ export class HostCommandQueue {
 	/** Enqueue a pre-built command. The path for a SAB-ring codec, an editor's
 	 * reified inverse, or a replay log, all of which produce `HostCommand` data
 	 * directly rather than calling the typed sugar above. */
-	push(cmd: HostCommand): this {
+	push(cmd: HostCommand | HostEdit): this {
 		this._pending.push(cmd);
 		return this;
 	}
@@ -301,9 +399,14 @@ export class HostCommandQueue {
 
 	save(): () => void {
 		const saved = this._pending.slice();
+		const edits = saved.flatMap((cmd) => (cmd.kind === "edit" ? cmd.save() : []));
 		return () => {
+			const kept = new Set(saved);
+			const dropped = this._pending.filter((cmd) => !kept.has(cmd));
+			for (const restore of edits) restore();
 			this._pending.length = 0;
 			for (const cmd of saved) this._pending.push(cmd);
+			dropEdits(dropped);
 		};
 	}
 
@@ -311,10 +414,11 @@ export class HostCommandQueue {
 	 * queued edits on a scene unload. Returns how many were dropped. Does not
 	 * touch commands already drained into the world. */
 	clear(): number {
-		const n = this.pendingCount;
+		const dropped = this._batch.slice(this._next).concat(this._pending);
 		this._pending.length = 0;
 		this._batch.length = this._next;
-		return n;
+		dropEdits(dropped);
+		return dropped.length;
 	}
 
 	/**
@@ -335,10 +439,21 @@ export class HostCommandQueue {
 		const batch = this._pending;
 		this._pending = this._batch;
 		this._batch = batch;
+		let world: HostEditWorld | undefined;
 		try {
 			// `clear()` in a callback cuts the batch, so read the length each time.
 			while (this._next < batch.length) {
-				const cmd = batch[this._next++];
+				const cmd = batch[this._next];
+				if (cmd.kind === "edit") {
+					world ??= new HostEditWorld(ctx, tap);
+					// An observer can throw here, and the edit must still be in the queue.
+					if (cmd.settled) world.settle();
+					if (this._next >= batch.length) break;
+					this._next++;
+					cmd.run(world);
+					continue;
+				}
+				this._next++;
 				if (tap !== undefined) tap(cmd);
 				applyHostCommand(ctx, cmd);
 			}

@@ -159,6 +159,8 @@ export {
 } from "./core/ecs";
 export type {
 	HostCommand,
+	HostEdit,
+	HostEditWorld,
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,

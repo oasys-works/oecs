@@ -35,7 +35,8 @@ export async function loadLib() {
 		"plugins/snapshots.js",
 		"plugins/events.js",
 		"plugins/relations.js",
-		"plugins/observers.js"
+		"plugins/observers.js",
+		"plugins/editor.js"
 	]) {
 		Object.assign(lib, await import(url.pathToFileURL(path.join(DIST, file)).href));
 	}

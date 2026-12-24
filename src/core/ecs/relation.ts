@@ -156,6 +156,14 @@ export interface SourceOrder {
 	readonly ids: Uint32Array;
 }
 
+/** One pair as an undo needs it. */
+export interface RelationLink {
+	readonly relation: RelationDef;
+	readonly exclusive: boolean;
+	readonly source: EntityID;
+	readonly target: StoredEntity;
+}
+
 export interface RelationStoreView {
 	/** `true` → one target per source, and the target rides the backing sparse
 	 * field. `false` → a target set per source, held beside the sparse tag. */
@@ -256,6 +264,10 @@ export interface RelationHooks {
 	cascadeOf(root: EntityID, def: RelationDef): EntityID[];
 	/** Drop every reverse entry whose target died, and report the count. */
 	compactRelations(): number;
+	/** Every pair that has `id` as its source or its target. */
+	linksOf(id: EntityID): RelationLink[];
+	/** `root`, then every entity that a despawn of `root` destroys with it. */
+	doomedWith(root: EntityID): EntityID[];
 	/** The backing sparse component of a relation, which the query terms
 	 * compose against. */
 	relationBackingSparseId(def: RelationDef): SparseComponentID;

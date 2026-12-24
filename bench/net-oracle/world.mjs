@@ -583,12 +583,14 @@ export class EcsNet {
 		// set of archetypes that `ageTick` visited, and the harness records that set
 		// itself. The comparison is exact in both directions.
 		this.setAgeArchIds = new Set();
+		this.archNames = new Map();
 		this.ageArchObserver = ecs.observe(this.Age, {
 			name: "age-arch",
 			granularity: "archetype",
 			access: { reads: [], writes: [] },
 			onSet: (arch) => {
 				this.setAgeArchIds.add(arch.id);
+				this.archNames.set(arch.id, this._archSignature(arch));
 				this._point("archetype-set");
 			}
 		});
@@ -1114,6 +1116,7 @@ export class EcsNet {
 				this.changedAgeEnts.clear();
 				this.qAgeChanged.forEachArchetype((arch) => {
 					this.changedAgeArchIds.add(arch.id);
+					this.archNames.set(arch.id, this._archSignature(arch));
 					const ids = arch.entityIds;
 					for (let i = 0; i < arch.entityCount; i++) this.changedAgeEnts.add(ids[i]);
 				});
@@ -1786,22 +1789,6 @@ export class EcsNet {
 	}
 
 	// ── the faults ──────────────────────────────────────────────────────────
-	/** Turn the fault at the byte cap on. It makes the archetypes of `_exceedCap` now,
-	 * because `stateHash` folds an empty one, and a run with no fault never makes them. */
-	prepareCapFault(armed) {
-		const { ecs } = this;
-		const e = ecs.spawn();
-		ecs.addComponent(e, this.TAG[ROOT]);
-		ecs.addComponent(e, this.Slot, { s0: NO_SLOT, s1: NO_SLOT, s2: NO_SLOT });
-		ecs.addComponent(e, this.Touch, { seq: 0 });
-		ecs.addComponent(e, this.Seen, { n: 0 });
-		ecs.addComponent(e, this.Quar, { count: 0 });
-		ecs.addComponent(e, this.Mix, this._mixDefaults);
-		ecs.addComponent(e, this.Fresh);
-		ecs.despawn(e);
-		this.faultCap = armed;
-	}
-
 	/** Spawn until the store refuses to grow. The caller must have declared a cap. */
 	_exceedCap(ctx) {
 		for (let batch = 0; batch < 64; batch++) {

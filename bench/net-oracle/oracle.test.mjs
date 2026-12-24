@@ -39,6 +39,7 @@ import { events } from "../../src/plugins/events";
 import { relations, registerIsA, registerChildOf } from "../../src/plugins/relations";
 import { observers } from "../../src/plugins/observers";
 import { workers } from "../../src/plugins/workers";
+import { Editor } from "../../src/plugins/editor";
 import { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
 import {
@@ -51,6 +52,7 @@ import {
 	workersArm
 } from "./driver.mjs";
 import { FAULT_SITES } from "./world.mjs";
+import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import { PROBES } from "./surface.mjs";
 
@@ -63,6 +65,7 @@ const lib = {
 	relations,
 	observers,
 	workers,
+	Editor,
 	registerIsA,
 	registerChildOf,
 	fixedSabAllocator,
@@ -488,6 +491,15 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 			expect(faulty.finalHash).toBe(clean.finalHash);
 			expect(faulty.faults.get("settle")).toBe(faulty.ticks);
 		}
+	});
+});
+
+describe("the random histories", () => {
+	it("a load, a frame that throws and an undo each equal their control", () => {
+		const r = historyArms(lib, { seeds: 12 });
+		expect(r.faults.size).toBe(FRAME_FAULTS.length);
+		expect(r.rewind.ticks).toBeGreaterThan(0);
+		expect(r.undone).toBeGreaterThan(0);
 	});
 });
 

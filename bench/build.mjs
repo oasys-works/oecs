@@ -74,6 +74,7 @@ export { observers } from "./src/plugins/observers/index.ts";
 export { workers } from "./src/plugins/workers/index.ts";
 export { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "./src/shared.ts";
 export { createWorkerRuntime } from "./src/plugins/workers/worker_loop.ts";
+export { Editor } from "./src/plugins/editor/index.ts";
 `;
 
 export async function buildLib(outfile, { dev = false, from = root } = {}) {

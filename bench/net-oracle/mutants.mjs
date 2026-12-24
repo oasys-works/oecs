@@ -1340,6 +1340,147 @@ const MUTANTS = [
 		first: "transact",
 		find: `  if (old._shrunk === true || `,
 		to: `  if (`
+	},
+	{
+		id: "the-hash-folds-an-empty-archetype",
+		what: "`stateHash` counts an archetype that holds no entity",
+		first: "transact",
+		find: `      if (len === 0) continue;`,
+		to: `      void 0;`
+	},
+	{
+		id: "a-query-holds-archetypes-by-birth",
+		what: "a query puts a new archetype behind the others, and not in canonical order",
+		first: "histories",
+		find: `insertCanonical(rq.result, archetype);`,
+		to: `rq.result.push(archetype);`
+	},
+	{
+		id: "the-hash-folds-the-archetype-id",
+		what: "`stateHash` folds the id of an archetype, and not its components",
+		first: "histories",
+		find: `h = fnv1aStepWord(h, arch.mask.hash());`,
+		to: `h = fnv1aStepWord(h, arch.id);`
+	},
+	{
+		id: "a-thrown-flush-keeps-its-commands",
+		what: "a frame that throws leaves its commands for the next frame",
+		first: "histories",
+		find: `  abandonFrame() {
+    this._deferred.abandon();`,
+		to: `  abandonFrame() {`
+	},
+	{
+		id: "a-thrown-host-command-drops-the-rest",
+		what: "a host command that throws drops the ones behind it",
+		first: "histories",
+		find: `      if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);`,
+		to: `      void 0;`
+	},
+	{
+		id: "a-load-keeps-the-host-queue",
+		what: "a load leaves the queued host commands",
+		first: "histories",
+		find: `ecs.onRestore(() => queue.clear())`,
+		to: `ecs.onRestore(() => void 0)`
+	},
+	{
+		id: "a-load-loses-the-source-order",
+		what: "a load gives the sources of a relation in id order",
+		first: "histories",
+		find: `      if (order !== null) rels[r].applySourceOrder(order.sources[r]);`,
+		to: `      void 0;`
+	},
+	{
+		id: "a-load-reaches-onset",
+		what: "an onSet observer hears each row that a load wrote",
+		first: "histories",
+		find: `registry.skipTo(host.store.changeTick - 1)`,
+		to: `void 0`
+	},
+	{
+		id: "an-undo-of-a-cleared-spawn-despawns",
+		what: "the undo of a spawn that never applied despawns entity 0",
+		first: "histories",
+		find: `    if (inverse === null) return;`,
+		to: `    if (inverse === null) return this.forward.kind === "spawn" && world.apply({ kind: "despawn", eid: 0 });`
+	},
+	{
+		id: "a-respawn-leaves-the-old-id",
+		what: "the other steps of an entity keep its id from before the respawn",
+		first: "histories",
+		find: `        this._refs.bind(op.ref, id);`,
+		to: `        if (op.ref.id === void 0) this._refs.bind(op.ref, id);`
+	},
+	{
+		id: "an-edit-skips-the-flush",
+		what: "an edit does not see the deferred commands of the edit before it",
+		first: "histories",
+		find: `          if (cmd.settled) world.settle();`,
+		to: `          void 0;`
+	},
+	{
+		id: "a-replay-misses-the-flush",
+		what: "the recorder does not log the flush between two edits",
+		first: "histories",
+		find: `    if (this._store.hasPendingCommands) this.apply({ kind: "flush" });`,
+		to: `    if (this._store.hasPendingCommands) this._ctx.flush();`
+	},
+	{
+		id: "an-undo-of-a-set-keeps-the-new-value",
+		what: "the undo of a set writes the value of the edit",
+		first: "histories",
+		find: `        return value === void 0 ? [] : [{ ...op, value }];`,
+		to: `        return value === void 0 ? [] : [op];`
+	},
+	{
+		id: "an-undo-of-a-redundant-disable-enables",
+		what: "the undo of a disable enables an entity that was disabled before",
+		first: "histories",
+		find: `        return world.isDisabled(eid) ? [] : [{ kind: "enable", ref }];`,
+		to: `        return [{ kind: "enable", ref }];`
+	},
+	{
+		id: "an-undo-of-an-add-always-removes",
+		what: "the undo of an add removes a component that was there before",
+		first: "histories",
+		find: `          values === void 0 ? { kind: "remove_component", ref, def }`,
+		to: `          true ? { kind: "remove_component", ref, def }`
+	},
+	{
+		id: "an-undone-despawn-loses-its-links",
+		what: "the undo of a despawn does not link the entity again",
+		first: "histories",
+		find: `    return [...spawns, ...links, ...toggles];`,
+		to: `    return [...spawns, ...toggles];`
+	},
+	{
+		id: "an-undone-despawn-is-enabled",
+		what: "the undo of a despawn loses the disabled state",
+		first: "histories",
+		find: `    return [...spawns, ...links, ...toggles];`,
+		to: `    return [...spawns, ...links];`
+	},
+	{
+		id: "an-undone-despawn-loses-its-children",
+		what: "the undo of a despawn leaves out the entities that the cascade destroyed",
+		first: "histories",
+		find: `    const doomed = world.doomedWith(root);`,
+		to: `    const doomed = [root];`
+	},
+	{
+		id: "a-rounded-edit-stays-pending",
+		what: "the pending value of an edit does not take the value that the field stored",
+		first: "histories",
+		find: `    if (this._shadow.get(key)?.step !== step) return;`,
+		to: `    return;`
+	},
+	{
+		id: "a-cleared-edit-stays-pending",
+		what: "`queue.clear()` does not tell an edit that it was dropped",
+		first: "histories",
+		find: `if (cmd.kind === "edit") cmd.drop();`,
+		to: `void 0;`
 	}
 ];
 
@@ -1389,6 +1530,8 @@ const BATTERY = [
 	{ name: "workers", args: ["--workers"] },
 	// each tick fails and is retried. No other case calls `ecs.transact`.
 	{ name: "transact", args: ["--transact"] },
+	// a load into a later world, and a frame that throws with no rollback.
+	{ name: "histories", args: ["--histories"] },
 	// the probes of the API surface. This case is last for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore

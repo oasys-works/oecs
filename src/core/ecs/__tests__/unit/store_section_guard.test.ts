@@ -695,6 +695,13 @@ const ALLOWED: Allowed[] = [
 	},
 	{
 		from: S_RELATIONS,
+		to: O_RELATIONS,
+		fields: ["_relations"],
+		reason:
+			"componentsOf, linksOf and doomedWith answer for a world without the relations plugin, and the accessor throws there."
+	},
+	{
+		from: S_RELATIONS,
 		to: O_SPARSE,
 		fields: ["_sparseStores"],
 		reason:

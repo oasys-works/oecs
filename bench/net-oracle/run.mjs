@@ -182,6 +182,8 @@
  *                  `js` kernel across two workers, against the same run with no pool
  *   --transact     run the arms for `ecs.transact` alone: each tick fails two times
  *                  and is retried, against the same run with no fault
+ *   --histories    run the random histories alone: a load into a later world, a frame
+ *                  that throws outside `transact`, and an undo of a chain of edits
  *   --quiet        less per-case detail
  *
  * The default build is a development build, and the released package is not. A
@@ -194,6 +196,7 @@
 import path from "node:path";
 import url from "node:url";
 import { buildLib } from "../build.mjs";
+import { historyArms } from "./histories.mjs";
 import { netFromArg, assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import {
 	Divergence,
@@ -376,6 +379,21 @@ async function runTransactArms(lib, pressure) {
 	return { cases: r.arms.length * 2 };
 }
 
+/** The random histories of `histories.mjs`. */
+function runHistoryArms(lib) {
+	const r = historyArms(lib);
+	const threw = [...r.faults].map(([site, n]) => `${site} ${n}`).join(", ");
+	console.log(
+		`  ${"rewind".padEnd(26)} ${r.rewind.ticks} ticks replayed after a load, past ` +
+			`${r.rewind.grownRows} new rows and ${r.rewind.archetypes} new archetypes`
+	);
+	console.log(`  ${"a frame that throws".padEnd(26)} ${threw}`);
+	console.log(`  ${"undo".padEnd(26)} ${r.undone} edits undone and redone`);
+	const met = Object.entries(r.met).map(([k, n]) => `${k} ${n}`);
+	console.log(`  ${"".padEnd(26)} ${met.join(", ")}`);
+	return { cases: r.seeds * 3 };
+}
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -404,6 +422,9 @@ try {
 	} else if (argv.includes("--transact")) {
 		console.log(`net-oracle transact arms (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runTransactArms(lib, null)).cases;
+	} else if (argv.includes("--histories")) {
+		console.log(`net-oracle histories (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runHistoryArms(lib).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -821,6 +842,7 @@ try {
 		const par = await runWorkersArm(lib, pressure);
 		cases += par.cases;
 		cases += (await runTransactArms(lib, pressure)).cases;
+		cases += runHistoryArms(lib).cases;
 
 		// 6. The probes for the API surface. Each one is small, and each one has an
 		//    exact expected value. They cover the parts of the API that a net which
