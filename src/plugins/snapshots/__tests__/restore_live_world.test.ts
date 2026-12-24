@@ -348,6 +348,72 @@ describe("SAFE-43 a failed transact leaves no trace of a new combination", () =>
 		expect(hashOf(w)).toBe(hash);
 	});
 
+	const attempts: [string, (w: World, e: EntityID) => void][] = [
+		["nothing (control)", () => {}],
+		[
+			"a rewind",
+			(w, e) => {
+				const save = w.ecs.snapshots.capture();
+				w.ecs.addComponent(e, w.Q({ q: 1, r: 1 }));
+				w.ecs.snapshots.restore(save);
+			}
+		],
+		[
+			"a failed transact",
+			(w, e) => {
+				const off = w.ecs.registerSystem({
+					reads: [],
+					writes: [],
+					exclusive: true,
+					fn: (ctx) => {
+						ctx.commands.add(e, w.Q({ q: 1, r: 1 }));
+						ctx.flush();
+						throw new Error("boom");
+					}
+				});
+				w.ecs.addSystems(SCHEDULE.UPDATE, off);
+				expect(() => w.ecs.transact(0)).toThrow("boom");
+				w.ecs.removeSystem(off);
+			}
+		]
+	];
+	it.each(attempts)("later combinations hash and loop the same after %s", (_, attempt) => {
+		const run = (disturb: (w: World, e: EntityID) => void) => {
+			const w = build();
+			const e = w.ecs.spawnBundle(w.P({ x: 1 }));
+			const f = w.ecs.spawnBundle(w.P({ x: 2 }));
+			const live = w.ecs.query(w.P);
+			live.forEachEntity(() => {});
+			w.ecs.startup();
+			disturb(w, e);
+			w.ecs.addComponent(f, w.T);
+			w.ecs.addComponent(e, w.Q({ q: 3, r: 4 }));
+			const seen: EntityID[] = [];
+			live.forEachEntity((id) => void seen.push(id));
+			w.ecs.query(w.P).forEachArchetype((arch) => void seen.push(arch.entityCount as EntityID));
+			return { hash: hashOf(w), seen };
+		};
+		expect(run(attempt)).toEqual(run(() => {}));
+	});
+
+	it("one save gives one hash and one loop order in worlds with different pasts", () => {
+		const a = build();
+		const p = a.ecs.spawnBundle(a.P({ x: 1 }));
+		a.ecs.addComponent(p, a.Q({ q: 1, r: 1 }));
+		a.ecs.addComponent(a.ecs.spawnBundle(a.P({ x: 2 })), a.T);
+		const b = build();
+		b.ecs.addComponent(b.ecs.spawnBundle(b.P({ x: 9 })), b.T);
+		b.ecs.query(b.P).forEachEntity(() => {});
+		b.ecs.snapshots.restore(a.ecs.snapshots.capture());
+		const loop = (w: World) => {
+			const out: EntityID[] = [];
+			w.ecs.query(w.P).forEachEntity((e) => void out.push(e));
+			return out;
+		};
+		expect(loop(b)).toEqual(loop(a));
+		expect(hashOf(b)).toBe(hashOf(a));
+	});
+
 	it("control: the hash still sees an entity in the new combination", () => {
 		const w = build();
 		const e = w.ecs.spawnBundle(w.P({ x: 1 }));

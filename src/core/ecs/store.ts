@@ -1094,7 +1094,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// other late. The registry's closures do, which keeps the graph's
 		// `fanIntoQueries` a direct call on the creation path.
 		this._queries = new QueryRegistry({
-			archetypes: () => this._archGraph.archetypes,
+			archetypes: () => this._archGraph.ordered,
 			componentIndex: () => this._archGraph.componentIndex,
 			archetypeAt: (id) => this._archGraph.get(id)
 		});
@@ -1333,7 +1333,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * per-byte loop it replaces. Trailing 0 to 3 tail bytes (only possible for
 	 * u8 or u16 columns at odd row counts) are folded together as a single
 	 * little-endian word so the algorithm stays branch-free in the inner
-	 * loop. The 4-byte `id` and `len` headers are folded as words for the
+	 * loop. The 4-byte mask and `len` headers are folded as words for the
 	 * same reason. Byte order is little-endian to match the platform's
 	 * native TypedArray layout. The digest is opaque (no consumer compares
 	 * against a literal value), so endianness is an implementation detail
@@ -1350,15 +1350,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public stateHash(): number {
 		this._assertDeterministic("stateHash()");
 		let h = FNV1A_OFFSET_BASIS;
-		const archs = this._archGraph.archetypes;
+		const archs = this._archGraph.ordered;
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
-			const id = arch.id as number;
 			const len = arch.length;
 			// An archetype outlives its last entity, a failed transact and a
 			// restore, so an empty one is history and not state.
 			if (len === 0) continue;
-			h = fnv1aStepWord(h, id);
+			h = fnv1aStepWord(h, arch.mask.hash());
 			// Fold live row count as one word, so removed rows show up even
 			// when their bytes happen to remain in trailing slots.
 			h = fnv1aStepWord(h, len);
@@ -3251,7 +3250,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	/** Visit every non-empty archetype containing `cid` whose component-column
-	 * changed after `baseline`, in canonical (ascending archetype-id) order,
+	 * changed after `baseline`, in canonical (component mask) order,
 	 * the archetype-granular onSet detection point. Reuses the existing
 	 * per-archetype change tick (free, no write-path cost). `baseline` is the
 	 * change tick of the consumer's previous visit, so a stamp equal to it was
@@ -3263,11 +3262,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		const bucket = this._archGraph.componentIndex[cid];
 		if (bucket === undefined) return;
-		// `bucket` is already ascending by archetype id (ArchetypeGraph.install pushes ids in
-		// monotonic creation order, guarded in DEV), which is the canonical
-		// order this visit promises. The previous Map<Set> form had to copy the set
-		// into a fresh array and `sort()` it here every call. The ordered list drops
-		// both the allocation and the sort.
+		// `bucket` is in canonical order by construction, see `ArchetypeGraph`.
 		const archs = this._archGraph.archetypes;
 		for (let i = 0; i < bucket.length; i++) {
 			const arch = archs[bucket[i] as number];

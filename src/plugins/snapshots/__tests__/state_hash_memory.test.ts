@@ -136,7 +136,7 @@ describe("stateHash of sparse and relation data", () => {
 				Wide({ a: -i, b: i, c: -i * 100, d: i * 300, e: -i * 1_000_003, f: i * 20_000_003 })
 			);
 		}
-		expect(world.snapshots.stateHash()).toBe(107628490);
+		expect(world.snapshots.stateHash()).toBe(518448725);
 	});
 
 	const FOLDS = [

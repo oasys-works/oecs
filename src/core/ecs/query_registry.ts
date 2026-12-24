@@ -25,6 +25,7 @@
 import type { BitSet } from "../../type_primitives";
 import { BITS_PER_WORD_MASK, BITS_PER_WORD_SHIFT } from "../../type_primitives";
 import type { Archetype, ArchetypeID } from "./archetype";
+import { insertCanonical } from "./archetype_graph";
 import type { Query } from "./query";
 
 /** What the registry needs from the archetype topology, closure-injected.
@@ -162,7 +163,7 @@ export class QueryRegistry {
 		}
 	}
 
-	/** Push a newly-installed archetype into every registered query whose
+	/** Put a newly-installed archetype into every registered query whose
 	 * masks it satisfies. No epoch bump, see the note in
 	 * `ArchetypeGraph._install`. Once per archetype creation. */
 	public fanIn(archetype: Archetype): void {
@@ -174,7 +175,7 @@ export class QueryRegistry {
 				(!rq.excludeMask || !archetype.mask.overlaps(rq.excludeMask)) &&
 				(!rq.anyOfMask || archetype.mask.overlaps(rq.anyOfMask))
 			) {
-				rq.result.push(archetype);
+				insertCanonical(rq.result, archetype);
 			}
 		}
 	}

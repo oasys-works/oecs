@@ -66,21 +66,47 @@ export interface ArchetypeGraphHost {
 	readonly fanIntoQueries: (archetype: Archetype) => void;
 }
 
+function canonicalPosition(
+	length: number,
+	at: (index: number) => Archetype,
+	archetype: Archetype
+): number {
+	let low = 0;
+	let high = length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		const order = at(middle).mask.compare(archetype.mask);
+		if (DEV && order === 0) {
+			throw new ECSError(
+				ECS_ERROR.COMPONENT_INDEX_INVARIANT,
+				`archetype ${archetype.id as number} holds the same components as archetype ${at(middle).id as number}`
+			);
+		}
+		if (order < 0) low = middle + 1;
+		else high = middle;
+	}
+	return low;
+}
+
+export function insertCanonical(list: Archetype[], archetype: Archetype): void {
+	list.splice(
+		canonicalPosition(list.length, (i) => list[i], archetype),
+		0,
+		archetype
+	);
+}
+
 export class ArchetypeGraph {
 	/** All archetypes, indexed by `ArchetypeID` (ids are minted monotonically
 	 * and never removed). Store's flush loops hoist this array to a local. */
 	public readonly archetypes: Archetype[] = [];
-	/** Inverted index: ComponentID → ascending list of ArchetypeIDs that contain
-	 * that component. Indexed positionally by component id (a small, dense id
-	 * space, 0..STORE_DESCRIPTOR_COMPONENT_LIMIT-1), so a lookup is an array
-	 * index, not a Map hash. Used by `getMatchingArchetypes` to start the
-	 * superset scan from the smallest bucket. Each bucket is a plain push-only
-	 * array. Not a Set, and deliberately does not dedup: a (component,
-	 * archetype) pair can be inserted here at most once (see the "no duplicate
-	 * pair" invariant on `_install`), so there is nothing for a Set
-	 * to collapse. Archetypes are never removed from a Store, so buckets only
-	 * grow, in ascending archetype-id order, which is canonical order,
-	 * exploited by `forEachChangedArchetype` to skip a sort. */
+	/** The same archetypes in canonical order, by component mask. An id records
+	 * when an archetype appeared, and a rewind does not undo that, so everything
+	 * a user can see follows this order. */
+	public readonly ordered: Archetype[] = [];
+	/** Inverted index: ComponentID → the ids of the archetypes that hold it, in
+	 * canonical order. Indexed by component id. A new archetype replaces the
+	 * bucket and never edits it, so a walk over one stays valid. */
 	public readonly componentIndex: ArchetypeID[][] = [];
 	// Hash-bucketed lookup: BitSet.hash() → ArchetypeID[] for deduplication
 	private readonly _archetypeMap: Map<number, ArchetypeID[]> = new Map();
@@ -278,27 +304,14 @@ export class ArchetypeGraph {
 		//      many relation targets, is held out of the mask, on the
 		//      sparse and relation id spaces, precisely because a 128-bit
 		//      mask cannot express a duplicate. So it never reaches this index.
-		// Ids are minted monotonically and installed in order, so each bucket stays
-		// sorted ascending by construction, i.e. canonical archetype order, which
-		// lets `forEachChangedArchetype` iterate without re-sorting. The
-		// `DEV` guard collapses all three points into one loud check: a push
-		// that isn't strictly ascending means the invariant broke (a second writer,
-		// or a re-installed id).
 		mask.forEach((bit) => {
-			const componentId = bit as number;
-			let bucket = this.componentIndex[componentId];
-			if (bucket === undefined) {
-				bucket = [];
-				this.componentIndex[componentId] = bucket;
-			}
-			if (DEV && bucket.length > 0 && (id as number) <= (bucket[bucket.length - 1] as number)) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_INDEX_INVARIANT,
-					`componentIndex bucket for component ${componentId} received archetype ${id as number} out of ascending order (last = ${bucket[bucket.length - 1] as number}). Buckets are duplicate-free and ascending by construction (see install). This means install ran twice for an id, or a second writer of componentIndex was introduced.`
-				);
-			}
-			bucket.push(id);
+			const bucket = this.componentIndex[bit as number] ?? [];
+			const at = canonicalPosition(bucket.length, (i) => this.archetypes[bucket[i]], archetype);
+			const next = bucket.slice();
+			next.splice(at, 0, id);
+			this.componentIndex[bit as number] = next;
 		});
+		insertCanonical(this.ordered, archetype);
 
 		// Push new archetype into any registered query whose masks it satisfies
 		// (a host seam, the store routes it to `QueryRegistry`). No epoch bump.
