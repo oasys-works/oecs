@@ -1022,7 +1022,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				applyToggles: () => this._flushToggles(),
 				structuralObserverCount: () => this._structuralObserverCount,
 				toggleObserverCount: () => this._toggleObserverCount,
-				structuralHooks: () => this._structuralHooks
+				structuralHooks: () => this._structuralHooks,
+				unfinishedSpawns: (from) => this._unfinishedSpawns(from),
+				destroyNow: (id) => {
+					if (this.isAlive(id)) this.destroyEntity(id);
+				}
 			},
 			this._obsEvents
 		);
@@ -2296,6 +2300,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._deferred.queueToggle(id, false);
 	}
 
+	private _hasRow(id: EntityID): boolean {
+		return this.isAlive(id) && this._entityRows[getEntityIndex(id)] !== UNASSIGNED;
+	}
+
 	/** Drain buffered enable and disable toggles, applying each in operation order via
 	 * the immediate path (which is idempotent and updates dirty flags). Called at
 	 * the flush boundary after structural adds and removes settle, so a toggle sees the
@@ -2316,8 +2324,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			for (let i = 0; i < n; i++) {
 				const id = ids[i];
 				// A stale (already destroyed or recycled) handle is skipped, same liveness
-				// guard the other flush paths use.
-				if (!this.isAlive(id)) continue;
+				// guard the other flush paths use. So is an entity that lost its last
+				// component in this flush, because it has no row to disable.
+				if (!this._hasRow(id)) continue;
 				if (dis[i]) this.disableEntity(id);
 				else this.enableEntity(id);
 			}
@@ -2333,12 +2342,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		init.clear();
 		for (let i = 0; i < n; i++) {
 			const id = ids[i];
-			if (!this.isAlive(id)) continue;
+			if (!this._hasRow(id)) continue;
 			if (!init.has(id)) init.set(id, this.isDisabled(id));
 		}
 		for (let i = 0; i < n; i++) {
 			const id = ids[i];
-			if (!this.isAlive(id)) continue;
+			if (!this._hasRow(id)) continue;
 			if (dis[i]) this.disableEntity(id);
 			else this.enableEntity(id);
 		}
@@ -2529,6 +2538,48 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (DEV && !this.isAlive(entityId))
 			throw entityNotAliveError("removeComponentDeferred", entityId, this.componentLabel(def.id));
 		this._deferred.queueRemove(entityId, def);
+	}
+
+	/** `createEntity` for a system. The entity goes again if the frame throws
+	 * before its components land. */
+	public spawnDeferred(): EntityID {
+		const id = this.createEntity();
+		this._deferred.queueSpawn(id);
+		return id;
+	}
+
+	private _unfinishedSpawns(from: number): EntityID[] {
+		const { spawnIds, spawnLen, addIds, addDefs, addLen } = this._deferred;
+		if (from >= spawnLen) return [];
+		const finished = new Map<EntityID, boolean>();
+		for (let i = from; i < spawnLen; i++) finished.set(spawnIds[i], false);
+		for (let i = addLen - 1; i >= 0; i--)
+			if (finished.has(addIds[i])) finished.set(addIds[i], true);
+		for (let i = 0; i < addLen; i++) {
+			const id = addIds[i];
+			if (finished.get(id) === true && !this._holds(id, addDefs[i])) finished.set(id, false);
+		}
+		const out: EntityID[] = [];
+		for (const [id, done] of finished) if (!done && this.isAlive(id)) out.push(id);
+		return out;
+	}
+
+	private _holds(id: EntityID, def: ComponentDef): boolean {
+		if (!this.isAlive(id)) return false;
+		// A definition of another world has no store here.
+		if (isSparseDef(def)) return this._sparseStoreOf(def)?.has(getEntityIndex(id)) === true;
+		return this.hasComponent(id, def);
+	}
+
+	/** Open a frame. A throw before `abandonFrame` leaves nothing of it queued. */
+	public beginFrame(): void {
+		this._deferred.begin();
+	}
+
+	public abandonFrame(): void {
+		this._deferred.abandon();
+		// A host write from here on is above the last run of each system.
+		this.advanceChangeTick();
 	}
 
 	/** Phase-boundary structural flush. The drain policy, no-observer fast

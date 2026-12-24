@@ -317,6 +317,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private _started = false;
 	private _disposed = false;
 
+	private readonly _onAddedDone = new Set<SystemDescriptor>();
+
 	// Fixed timestep accumulator
 	private _fixedTimestep: number;
 	private _maxFixedSteps: number;
@@ -1326,6 +1328,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * `POST_STARTUP` schedule. Events emitted during startup are drained at
 	 * its tail. They do not leak into frame 1.
 	 *
+	 * If it throws, you can call it again. The second call skips each `onAdded`
+	 * and each phase that ended.
+	 *
 	 * @example
 	 * ecs.addSystems(SCHEDULE.UPDATE, move);
 	 * ecs.startup();
@@ -1351,19 +1356,30 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._prewarmArchetypes();
 
 		if (DEV) this._updating = true;
+		let done = false;
+		this._store.beginFrame();
 		try {
 			for (const descriptor of this._systems.values()) {
-				if (descriptor.onAdded === undefined) continue;
+				if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
 				if (DEV) accessCheck.enter(descriptor);
 				try {
 					descriptor.onAdded(this._ctx);
 				} finally {
 					if (DEV) accessCheck.leave();
 				}
+				this._onAddedDone.add(descriptor);
+				// A retry skips this hook, so what it queued must stay.
+				this._store.beginFrame();
 			}
 			this._schedule.runStartup(this._ctx);
+			this._onAddedDone.clear();
+			done = true;
 			if (DEV) this._started = true;
 		} finally {
+			if (!done) {
+				this._store.abandonFrame();
+				if (this._store.hasEvents) this._store.events.clear();
+			}
 			if (DEV) this._updating = false;
 		}
 
@@ -1411,6 +1427,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * commands at each phase boundary. Events emitted this tick are readable
 	 * for the rest of the tick and cleared at the tail. `dt` is in seconds.
 	 *
+	 * If a system throws, the frame ends there. The phases that ended and the
+	 * writes stay, and the commands and events of the phase that threw are
+	 * dropped. `ecs.transact` undoes the whole frame instead.
+	 *
 	 * @example
 	 * let last = performance.now();
 	 * function frame(now: number) {
@@ -1441,6 +1461,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// null on the normal host-driven (non-nested) path, so the restore is a
 		// no-op there. This keeps each world isolated.
 		const prevAccessSpan = DEV ? accessCheck.current() : null;
+		this._store.beginFrame();
 		try {
 			if (DEV) this._updating = true;
 			this._store.tick = clock.nextTick;
@@ -1461,8 +1482,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 					clock.accumulator = maxAcc;
 				}
 				while (clock.accumulator >= this._fixedTimestep) {
-					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
 					clock.accumulator -= this._fixedTimestep;
+					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
 				}
 			}
 
@@ -1484,7 +1505,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			// installed no plugin. Only the dispatch is conditional.
 			const setTick = this._store.advanceChangeTick();
 			const settle = this._settleHooks;
-			for (let i = 0; i < settle.length; i++) settle[i](setTick);
+			let fault: { error: unknown } | null = null;
+			for (let i = 0; i < settle.length; i++) {
+				try {
+					settle[i](setTick);
+				} catch (error) {
+					fault ??= { error };
+				}
+			}
+			if (fault !== null) throw fault.error;
 			if (DEV && this._store.hasEvents && this._store.events.devBufferedCount() !== evBefore) {
 				// An onSet observer emitted: `events.clear()` below would wipe it before
 				// any reader, so it is silently dropped, and it would break snapshot
@@ -1504,7 +1533,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.advanceChangeTick();
 			settled = true;
 		} finally {
-			if (!settled && this._store.hasEvents) this._store.events.clear();
+			if (!settled) {
+				this._store.abandonFrame();
+				if (this._store.hasEvents) this._store.events.clear();
+			}
 			if (DEV) this._updating = false;
 			// Restore the outer world's access span (no-op when not nested).
 			if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);

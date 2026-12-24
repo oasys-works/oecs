@@ -334,10 +334,10 @@ const MUTANTS = [
 		// the reported entities with an exact expected set, so nothing else sees it.
 		id: "onset-entity-reports-disabled",
 		what: "the per-entity onSet reports a disabled entity, which a default query hides",
-		find: `          if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def) || this._store.isDisabled(eid))
-            continue;`,
-		to: `          if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def))
-            continue;`
+		find: `              if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def) || this._store.isDisabled(eid))
+                continue;`,
+		to: `              if (!this._store.isAlive(eid) || !this._store.hasComponent(eid, def))
+                continue;`
 	},
 	{
 		// `cols.mut(def)` must set the tick for the change at the moment of the call,
@@ -1256,12 +1256,15 @@ const MUTANTS = [
 		to: `      void baselines;`
 	},
 	{
-		id: "the-rollback-keeps-the-observer-batches",
-		what: "a rollback leaves the observer calls that the failed flush had queued",
+		id: "a-fault-keeps-the-observer-batches",
+		what: "an observer that throws leaves its batch for the next round",
 		first: "transact",
-		find: `      this._clearBuckets(this._remBuckets);
-      this._clearBuckets(this._disBuckets);`,
-		to: `      void 0;`
+		find: `    this._clearBuckets(this._addBuckets);
+    this._clearBuckets(this._remBuckets);`,
+		to: `    if (this._fault === null) {
+      this._clearBuckets(this._addBuckets);
+      this._clearBuckets(this._remBuckets);
+    }`
 	},
 	{
 		id: "the-rollback-drops-the-host-commands",

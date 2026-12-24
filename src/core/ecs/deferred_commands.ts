@@ -59,6 +59,9 @@ export interface DeferredCommandHost {
 	 * until one arrives (a plugin installs after construction, so the list
 	 * is re-read per flush). */
 	readonly structuralHooks: () => readonly ((ev: StructuralObserverEvents) => void)[];
+	/** The entities of `spawnIds`, from an index on, that lack a queued component. */
+	readonly unfinishedSpawns: (from: number) => EntityID[];
+	readonly destroyNow: (id: EntityID) => void;
 }
 
 export class DeferredCommandBuffer {
@@ -80,12 +83,18 @@ export class DeferredCommandBuffer {
 	// redundant), so last write per entity wins.
 	public readonly toggleIds: EntityID[] = [];
 	public readonly toggleDisable: boolean[] = [];
+	/** The entities that a deferred spawn made since the last flush. */
+	public readonly spawnIds: EntityID[] = [];
 
 	// The live entries of each queue. Slots past the count are stale.
 	public addLen = 0;
 	public removeLen = 0;
 	public destroyLen = 0;
 	public toggleLen = 0;
+	public spawnLen = 0;
+
+	private _flushes = 0;
+	private readonly _mark = { flushes: 0, adds: 0, removes: 0, destroys: 0, toggles: 0, spawns: 0 };
 
 	/** Re-entrancy guard for the observed fixed-point loop. An observer
 	 * callback must enqueue and let the loop settle it, a nested
@@ -105,6 +114,10 @@ export class DeferredCommandBuffer {
 
 	public queueDestroy(id: EntityID): void {
 		this.destroyIds[this.destroyLen++] = id;
+	}
+
+	public queueSpawn(id: EntityID): void {
+		this.spawnIds[this.spawnLen++] = id;
 	}
 
 	public queueAdd(id: EntityID, def: ComponentDef, values: Record<string, number>): void {
@@ -180,15 +193,51 @@ export class DeferredCommandBuffer {
 		release(this.toggleDisable);
 	}
 
+	public clearSpawns(): void {
+		this.spawnLen = 0;
+		release(this.spawnIds);
+	}
+
 	public clear(): void {
 		this.clearAdds();
 		this.clearRemoves();
 		this.clearDestroys();
 		this.clearToggles();
+		this.clearSpawns();
+	}
+
+	/** Open a frame. `abandon` drops what is queued from here on. */
+	public begin(): void {
+		const mark = this._mark;
+		mark.flushes = this._flushes;
+		mark.adds = this.addLen;
+		mark.removes = this.removeLen;
+		mark.destroys = this.destroyLen;
+		mark.toggles = this.toggleLen;
+		mark.spawns = this.spawnLen;
+	}
+
+	/** Drop the commands of a frame that threw, with the entities it spawned
+	 * and never finished. */
+	public abandon(): void {
+		const mark = this._mark;
+		// A flush in the frame has already applied what was queued before it.
+		const flushed = mark.flushes !== this._flushes;
+		const unfinished = this._host.unfinishedSpawns(flushed ? 0 : mark.spawns);
+		if (flushed) {
+			this.clear();
+		} else {
+			this.truncateAdds(mark.adds);
+			this.removeLen = mark.removes;
+			this.destroyLen = mark.destroys;
+			this.toggleLen = mark.toggles;
+			this.spawnLen = mark.spawns;
+		}
+		for (let i = 0; i < unfinished.length; i++) this._host.destroyNow(unfinished[i]);
 	}
 
 	public save(): () => void {
-		const { addLen, removeLen, destroyLen, toggleLen } = this;
+		const { addLen, removeLen, destroyLen, toggleLen, spawnLen } = this;
 		const queues: [unknown[], number][] = [
 			[this.addIds, addLen],
 			[this.addDefs, addLen],
@@ -198,7 +247,8 @@ export class DeferredCommandBuffer {
 			[this.removeAt, removeLen],
 			[this.destroyIds, destroyLen],
 			[this.toggleIds, toggleLen],
-			[this.toggleDisable, toggleLen]
+			[this.toggleDisable, toggleLen],
+			[this.spawnIds, spawnLen]
 		];
 		const saved = queues.map(([queue, length]) => queue.slice(0, length));
 		return () => {
@@ -211,6 +261,7 @@ export class DeferredCommandBuffer {
 			this.removeLen = removeLen;
 			this.destroyLen = destroyLen;
 			this.toggleLen = toggleLen;
+			this.spawnLen = spawnLen;
 		};
 	}
 
@@ -220,10 +271,45 @@ export class DeferredCommandBuffer {
 	 * mid-dispatch and corrupt it (mirrors the `flushStructural` guard). */
 	public flushDestroys(): void {
 		if (this._flushing) return;
-		this._host.applyDestroys();
+		try {
+			this._host.applyDestroys();
+		} catch (error) {
+			this._recover();
+			throw error;
+		}
 	}
 
+	/** A flush that throws drops the rest of its commands, so the next flush does
+	 * not meet the same error again. */
 	public flushStructural(): void {
+		// Re-entrant `ctx.flush()` from inside an observer callback, defer to
+		// the running fixed-point loop (it will drain whatever the callback
+		// queued).
+		if (this._flushing) return;
+		this._flushes++;
+		try {
+			this._drain();
+		} catch (error) {
+			this._recover();
+			throw error;
+		}
+	}
+
+	private _recover(): void {
+		const unfinished = this._host.unfinishedSpawns(0);
+		this.clear();
+		if (unfinished.length === 0) return;
+		for (let i = 0; i < unfinished.length; i++) this.queueDestroy(unfinished[i]);
+		try {
+			this._drain();
+			this._host.applyDestroys();
+		} catch {
+			// The caller throws the error that came first.
+			this.clear();
+		}
+	}
+
+	private _drain(): void {
 		// Each applier owns its dirty bookkeeping. It captures
 		// per-archetype pre-lengths during its loop and settles the
 		// row-count and query-epoch flags from those captures.
@@ -236,17 +322,13 @@ export class DeferredCommandBuffer {
 		if (this._host.structuralObserverCount() === 0 && this._host.toggleObserverCount() === 0) {
 			if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
 			if (this.addLen > 0) this._host.applyAdds();
+			if (this.spawnLen > 0) this.clearSpawns();
 			if (this.removeLen > 0) this._host.applyRemoves();
 			// Toggles last: a disable and enable sees the entity's final archetype
 			// for the tick (after any add and remove transition above).
 			if (this.toggleLen > 0) this._host.applyToggles();
 			return;
 		}
-
-		// Re-entrant `ctx.flush()` from inside an observer callback, defer to
-		// the running fixed-point loop (it will drain whatever the callback
-		// queued).
-		if (this._flushing) return;
 
 		// Observed path, commit the batch, then fire observers in canonical
 		// order, looping to a fixed point so cascades settle. An
@@ -283,20 +365,27 @@ export class DeferredCommandBuffer {
 				ev.remLen = 0;
 				ev.disLen = 0;
 				ev.enaLen = 0;
-				if (this.addLen > 0 || this.removeLen > 0) {
-					if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
-					if (this.addLen > 0) this._host.applyAdds();
-					if (this.removeLen > 0) this._host.applyRemoves();
-				} else if (this.destroyLen > 0) {
-					// Adds and removes quiescent, drain destroys (collects onRemove).
-					// Call the applier directly: `flushDestroys` no-ops while
-					// `_flushing` is set (re-entrancy guard).
-					this._host.applyDestroys();
-				} else {
-					// All structural work quiescent, drain toggles (collects
-					// onDisable and onEnable for net transitions). Toggles strictly
-					// last preserves the "toggle sees final archetype" invariant.
-					this._host.applyToggles();
+				let fault: { error: unknown } | null = null;
+				try {
+					if (this.addLen > 0 || this.removeLen > 0) {
+						if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
+						if (this.addLen > 0) this._host.applyAdds();
+						if (this.spawnLen > 0) this.clearSpawns();
+						if (this.removeLen > 0) this._host.applyRemoves();
+					} else if (this.destroyLen > 0) {
+						// Adds and removes quiescent, drain destroys (collects onRemove).
+						// Call the applier directly: `flushDestroys` no-ops while
+						// `_flushing` is set (re-entrancy guard).
+						this._host.applyDestroys();
+					} else {
+						// All structural work quiescent, drain toggles (collects
+						// onDisable and onEnable for net transitions). Toggles strictly
+						// last preserves the "toggle sees final archetype" invariant.
+						this._host.applyToggles();
+					}
+				} catch (error) {
+					// The rows that landed stay, so the observers still hear of them.
+					fault = { error };
 				}
 				// Dispatch only effective transitions. A pass of pure no-ops
 				// (already-has, already-lacks, dead, a component-less destroy, or
@@ -305,8 +394,16 @@ export class DeferredCommandBuffer {
 				// `while` re-check own termination. Each pass fully drains at
 				// least one buffer.
 				if (hookCount > 0 && (ev.addLen > 0 || ev.remLen > 0 || ev.disLen > 0 || ev.enaLen > 0))
-					for (let h = 0; h < hookCount; h++) hooks[h](ev);
+					for (let h = 0; h < hookCount; h++) {
+						try {
+							hooks[h](ev);
+						} catch (error) {
+							fault ??= { error };
+						}
+					}
+				if (fault !== null) throw fault.error;
 			}
+			if (this.spawnLen > 0) this.clearSpawns();
 		} finally {
 			this._flushing = false;
 		}

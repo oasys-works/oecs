@@ -472,7 +472,7 @@ describe("seam: a frame that throws", () => {
 		landed.forEach((id, i) => expect(world.getField(id, P, "h")).toBe(i));
 	});
 
-	it.fails("an add that landed before the cap error is not applied again", () => {
+	it("an add that landed before the cap error is not applied again", () => {
 		const { world, P, landed } = cappedFlush();
 		world.setField(landed[0], P, "a", 999);
 		try {
@@ -506,7 +506,7 @@ describe("seam: a frame that throws", () => {
 		expect(ids.map((e) => world.hasComponent(e, Q))).toEqual([false, false, false, false]);
 	});
 
-	it.fails("a fixed step that throws and is retried counts once", () => {
+	it("a fixed step that throws and is retried counts once", () => {
 		const world = makeWorld();
 		const P = world.registerComponent({ x: "i32" });
 		const e = world.spawn();
@@ -525,7 +525,7 @@ describe("seam: a frame that throws", () => {
 		expect(world.getField(e, P, "x")).toBe(1);
 	});
 
-	it.fails("every committed add reaches the observer when one callback throws", () => {
+	it("every committed add reaches the observer when one callback throws", () => {
 		const world = makeWorld();
 		const P = world.registerComponent({ x: "i32" });
 		const seen: EntityID[] = [];
@@ -533,11 +533,11 @@ describe("seam: a frame that throws", () => {
 		let bad = true;
 		world.observe(P, {
 			onAdd: (e) => {
-				if (bad && seen.length === 1) {
+				seen.push(e);
+				if (bad && seen.length === 2) {
 					bad = false;
 					throw new Error("boom");
 				}
-				seen.push(e);
 			},
 			access: { reads: [P] }
 		});

@@ -107,7 +107,8 @@ export class FrameStepper {
 		for (let i = 0; i < count; i++) this._ecs.update(frameDt);
 	}
 
-	/** Start ticking with `requestAnimationFrame`. No-op when already running. */
+	/** Start ticking with `requestAnimationFrame`. No-op when already running. A
+	 * frame that throws stops the loop, and `play` starts it again. */
 	public play(): void {
 		if (this._running) return;
 		if (this._requestFrame === undefined) {
@@ -118,7 +119,12 @@ export class FrameStepper {
 		}
 		this._running = true;
 		this._lastTimestampMs = null;
-		this._requestNextFrame();
+		try {
+			this._requestNextFrame();
+		} catch (error) {
+			this._running = false;
+			throw error;
+		}
 	}
 
 	/** Stop the automatic frame loop. Manual `step()` still works while paused. */
@@ -150,7 +156,13 @@ export class FrameStepper {
 		const rawDt =
 			this._lastTimestampMs === null ? this._fixedDt : (timestampMs - this._lastTimestampMs) / 1000;
 		this._lastTimestampMs = timestampMs;
-		this._ecs.update(Math.min(validateDt("dt", rawDt), this._maxDt));
-		if (this._running) this._requestNextFrame();
+		try {
+			this._ecs.update(Math.min(validateDt("dt", rawDt), this._maxDt));
+			if (this._running) this._requestNextFrame();
+		} catch (error) {
+			this._frameHandle = null;
+			this.pause();
+			throw error;
+		}
 	};
 }

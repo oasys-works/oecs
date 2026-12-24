@@ -236,13 +236,16 @@ class AccessCheck {
 	private _exclusive = false;
 
 	enter(desc: SystemDescriptor): void {
+		// `setsFor` throws on a malformed descriptor, so it runs before the span opens.
+		const exclusive = desc.exclusive === true;
+		const sets = exclusive ? null : setsFor(desc);
 		this._activeSystem = desc;
 		this._activeName = desc.name ?? `system_${desc.id}`;
-		this._exclusive = desc.exclusive === true;
+		this._exclusive = exclusive;
 		// Exclusive systems get full access: leaving `_activeSets` null makes every
 		// check_* below pass (they all early-return on `_activeSets === null`). No need
 		// to enumerate every component, the bypass is the whole point.
-		this._activeSets = this._exclusive ? null : setsFor(desc);
+		this._activeSets = sets;
 	}
 
 	/** Open a reads-only span for a run condition. No descriptor, a
@@ -250,9 +253,10 @@ class AccessCheck {
 	 * system, only its declared `reads` and `resourceReads` and a name for diagnostics.
 	 * Paired with `leave()`. */
 	enterCondition(cond: ConditionAccess): void {
+		const sets = conditionSetsFor(cond);
 		this._activeSystem = null;
 		this._activeName = cond.name;
-		this._activeSets = conditionSetsFor(cond);
+		this._activeSets = sets;
 	}
 
 	leave(): void {

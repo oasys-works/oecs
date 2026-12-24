@@ -211,7 +211,9 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
  * write counterpart to a read view the Solid plugin returns.
  */
 export class HostCommandQueue {
-	private readonly _pending: HostCommand[] = [];
+	private _pending: HostCommand[] = [];
+	private _batch: HostCommand[] = [];
+	private _next = 0;
 
 	/** Spawn an entity carrying `components`. `onSpawned` receives the new id
 	 * once the spawn applies. Each entry's `values` is checked against its own
@@ -294,7 +296,7 @@ export class HostCommandQueue {
 
 	/** Commands buffered but not yet applied. */
 	get pendingCount(): number {
-		return this._pending.length;
+		return this._pending.length + this._batch.length - this._next;
 	}
 
 	save(): () => void {
@@ -309,15 +311,17 @@ export class HostCommandQueue {
 	 * queued edits on a scene unload. Returns how many were dropped. Does not
 	 * touch commands already drained into the world. */
 	clear(): number {
-		const n = this._pending.length;
+		const n = this.pendingCount;
 		this._pending.length = 0;
+		this._batch.length = this._next;
 		return n;
 	}
 
 	/**
 	 * Apply and clear every buffered command. Called by the blessed apply system
 	 * inside its schedule span. Not part of the host-facing surface. Returns the
-	 * count applied.
+	 * count applied. A command that throws leaves the queue, and the ones behind
+	 * it stay for the next drain.
 	 *
 	 * `tap`, when present, is invoked with each command in apply order immediately before
 	 * it is applied, the record and replay hook ({@link HostCommandRecorder}). It is
@@ -325,21 +329,25 @@ export class HostCommandQueue {
 	 * un-recorded drain pays nothing.
 	 */
 	drain(ctx: SystemContext, tap?: (cmd: HostCommand) => void): number {
-		const n = this._pending.length;
-		if (n === 0) return 0;
-		// Snapshot length: a command's `onSpawned` could enqueue more, those run
+		if (this._pending.length === 0 || this._batch.length > 0) return 0;
+		// Take the batch: a command's `onSpawned` could enqueue more, those run
 		// next drain, not this one (keeps a frame's commands within one tick).
-		if (tap === undefined) {
-			for (let i = 0; i < n; i++) applyHostCommand(ctx, this._pending[i]);
-		} else {
-			for (let i = 0; i < n; i++) {
-				const cmd = this._pending[i];
-				tap(cmd);
+		const batch = this._pending;
+		this._pending = this._batch;
+		this._batch = batch;
+		try {
+			// `clear()` in a callback cuts the batch, so read the length each time.
+			while (this._next < batch.length) {
+				const cmd = batch[this._next++];
+				if (tap !== undefined) tap(cmd);
 				applyHostCommand(ctx, cmd);
 			}
+			return this._next;
+		} finally {
+			if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
+			batch.length = 0;
+			this._next = 0;
 		}
-		this._pending.splice(0, n);
-		return n;
 	}
 }
 
@@ -733,11 +741,22 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 				// Both transports resolve to the same `applyHostCommand`: the typed
 				// in-process queue, then the SAB ring (cross-thread or wire) if bound.
 				// `tap` (the recorder, if any) observes each in apply order.
-				queue.drain(ctx, tap);
-				if (ring !== undefined) {
-					const buffer = ecs.columnStore;
-					const ringOff = buffer.header.commandRingOff;
-					if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, tap);
+				try {
+					queue.drain(ctx, tap);
+					if (ring !== undefined) {
+						const buffer = ecs.columnStore;
+						const ringOff = buffer.header.commandRingOff;
+						if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, tap);
+					}
+				} catch (error) {
+					// The commands before the one that threw have left the queue, so
+					// apply them before the frame drops what is pending.
+					try {
+						ctx.flush();
+					} catch {
+						// The caller throws the error that came first.
+					}
+					throw error;
 				}
 			}
 		});

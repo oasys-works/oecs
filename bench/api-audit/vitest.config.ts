@@ -18,6 +18,7 @@ const project = (name: string, dev: boolean) => ({
 		environment: "node" as const,
 		include: [
 			"bench/api-audit/*.test.ts",
+			"src/core/ecs/__tests__/integration/after_error.test.ts",
 			"src/plugins/snapshots/__tests__/restore_live_world.test.ts"
 		],
 		testTimeout: 60000,

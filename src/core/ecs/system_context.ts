@@ -167,7 +167,7 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 	 *  `ctx.commands.spawn()` followed by `ctx.commands.add`. A fully deferred
 	 *  id-reservation spawn, à la Bevy, is a separate follow-up.) */
 	public spawn(...items: DeclaredBundleOrDef<A["add"]>[]): EntityID {
-		const e = this._store.createEntity();
+		const e = this._store.spawnDeferred();
 		if (DEV) this._store.trace?.commandQueued("spawn", e, null);
 		for (let i = 0; i < items.length; i++) {
 			const def = bundleDef(items[i]);

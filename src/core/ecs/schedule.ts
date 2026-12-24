@@ -187,6 +187,8 @@ export class Schedule {
 	// field. The `Map<SCHEDULE, PhasePlan>` this replaced cost one string-keyed
 	// `Map.get` per phase per frame, which a dispatch-bound tick pays for.
 	private _startupOrder: PhaseNode[] = [];
+	/** The phases that a startup which threw had ended. A retry skips them. */
+	private readonly _startupDone = new Set<PhaseNode>();
 	private _fixedOrder: PhaseNode[] = [];
 	private _updateOrder: PhaseNode[] = [];
 	private readonly _phaseBySystem: Map<SystemDescriptor, PhaseNode> = new Map();
@@ -548,8 +550,11 @@ export class Schedule {
 		try {
 			const order = this._startupOrder;
 			for (let i = 0; i < order.length; i++) {
+				if (this._startupDone.has(order[i])) continue;
 				this._runPhase(order[i], ctx, STARTUP_DELTA_TIME);
+				this._startupDone.add(order[i]);
 			}
+			this._startupDone.clear();
 		} finally {
 			this._driveDepth--;
 		}

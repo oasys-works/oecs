@@ -253,6 +253,9 @@ export class ObserverRegistry implements ObserverHooks {
 	// (Bug: a second per-entity onSet observer on the same component used to
 	// see an empty list.)
 	private readonly _setDrainCache = new Map<number, DrainResult>();
+	/** The first error of the running dispatch. An observer that throws takes no
+	 * callback away from the others, so the dispatch ends before it throws. */
+	private _fault: { error: unknown } | null = null;
 
 	constructor(
 		private readonly _store: ObserverHost,
@@ -263,12 +266,6 @@ export class ObserverRegistry implements ObserverHooks {
 		const baselines = this._entries.map((entry) => [entry, entry.lastSetTick] as const);
 		return () => {
 			for (const [entry, tick] of baselines) entry.lastSetTick = tick;
-			this._clearBuckets(this._addBuckets);
-			this._clearBuckets(this._remBuckets);
-			this._clearBuckets(this._disBuckets);
-			this._clearBuckets(this._enaBuckets);
-			this._setDrainCache.clear();
-			this._sparseDrainCache.clear();
 		};
 	}
 
@@ -485,12 +482,13 @@ export class ObserverRegistry implements ObserverHooks {
 	 * before the "entering" edges).
 	 */
 	dispatchStructural(ev: StructuralObserverEvents): void {
+		// First, because it throws on a cycle and the batch must not outlive that.
+		const order = this._getTopo();
 		this._bucket(ev.addComp, ev.addEid, ev.addLen, this._addBuckets);
 		this._bucket(ev.remComp, ev.remEid, ev.remLen, this._remBuckets);
 		this._bucket(ev.disComp, ev.disEid, ev.disLen, this._disBuckets);
 		this._bucket(ev.enaComp, ev.enaEid, ev.enaLen, this._enaBuckets);
 
-		const order = this._getTopo();
 		const prev = DEV ? accessCheck.current() : null;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
@@ -526,6 +524,14 @@ export class ObserverRegistry implements ObserverHooks {
 		this._clearBuckets(this._remBuckets);
 		this._clearBuckets(this._disBuckets);
 		this._clearBuckets(this._enaBuckets);
+		this._throwFault();
+	}
+
+	private _throwFault(): void {
+		const fault = this._fault;
+		if (fault === null) return;
+		this._fault = null;
+		throw fault.error;
 	}
 
 	/** Radix-sort `eids` by entity index (canonical within-observer order), then
@@ -535,9 +541,17 @@ export class ObserverRegistry implements ObserverHooks {
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			const trace = DEV ? this._store.trace : null;
-			for (let i = 0; i < eids.length; i++) {
-				fn(unsafeCast<EntityID>(eids[i]), this._ctx);
-				if (DEV) trace?.observerFired(op, obs.cid, eids[i], obs.descriptor);
+			let i = 0;
+			while (i < eids.length) {
+				try {
+					while (i < eids.length) {
+						const eid = eids[i++];
+						fn(unsafeCast<EntityID>(eid), this._ctx);
+						if (DEV) trace?.observerFired(op, obs.cid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._fault ??= { error };
+				}
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
@@ -599,6 +613,7 @@ export class ObserverRegistry implements ObserverHooks {
 			cache.clear();
 		}
 		if (DEV && prev !== null) accessCheck.enter(prev);
+		this._throwFault();
 	}
 
 	/** Fire one sparse observer over the members recorded since the last
@@ -619,9 +634,17 @@ export class ObserverRegistry implements ObserverHooks {
 		const fn = obs.onSet;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
-			for (let i = 0; i < eids.length; i++) {
-				fn(eids[i], this._ctx);
-				if (DEV) this._store.trace?.observerFired("set", obs.sid, eids[i], obs.descriptor);
+			let i = 0;
+			while (i < eids.length) {
+				try {
+					while (i < eids.length) {
+						const eid = eids[i++];
+						fn(eid, this._ctx);
+						if (DEV) this._store.trace?.observerFired("set", obs.sid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._fault ??= { error };
+				}
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
@@ -663,23 +686,30 @@ export class ObserverRegistry implements ObserverHooks {
 			let i = 0;
 			let j = 0;
 			while (i < n || j < m) {
-				let eid: EntityID;
-				if (
-					j >= m ||
-					(i < n && ((scanned[i] as number) & INDEX_MASK) < ((listed[j] as number) & INDEX_MASK))
-				) {
-					eid = scanned[i++];
-				} else {
-					eid = listed[j++];
-					if (
-						!this._store.isAlive(eid) ||
-						!this._store.hasComponent(eid, def) ||
-						this._store.isDisabled(eid)
-					)
-						continue;
+				try {
+					while (i < n || j < m) {
+						let eid: EntityID;
+						if (
+							j >= m ||
+							(i < n &&
+								((scanned[i] as number) & INDEX_MASK) < ((listed[j] as number) & INDEX_MASK))
+						) {
+							eid = scanned[i++];
+						} else {
+							eid = listed[j++];
+							if (
+								!this._store.isAlive(eid) ||
+								!this._store.hasComponent(eid, def) ||
+								this._store.isDisabled(eid)
+							)
+								continue;
+						}
+						fn(eid, this._ctx);
+						if (DEV) this._store.trace?.observerFired("set", obs.cid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._fault ??= { error };
 				}
-				fn(eid, this._ctx);
-				if (DEV) this._store.trace?.observerFired("set", obs.cid, eid, obs.descriptor);
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
@@ -692,7 +722,11 @@ export class ObserverRegistry implements ObserverHooks {
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			this._store.forEachChangedArchetype(obs.cid, baseline, (arch) => {
-				fn(arch, this._ctx);
+				try {
+					fn(arch, this._ctx);
+				} catch (error) {
+					this._fault ??= { error };
+				}
 				// Archetype-granular onSet has no per-entity id. Report a single
 				// component-level firing (entity -1) per changed archetype.
 				if (DEV) this._store.trace?.observerFired("set", obs.cid, -1, obs.descriptor);
