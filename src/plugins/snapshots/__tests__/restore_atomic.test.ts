@@ -40,7 +40,7 @@ function live() {
 
 function sections(save: Uint8Array) {
 	const v = new DataView(save.buffer, save.byteOffset, save.byteLength);
-	const sparse = 24 + v.getUint32(8, true);
+	const sparse = 28 + v.getUint32(8, true);
 	return { sparseData: sparse + 8, relation: sparse + 8 + v.getUint32(sparse, true) };
 }
 

@@ -124,10 +124,9 @@ import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
 import type { SaveState } from "./saved_state";
 import { storeRegionBytes } from "../store/store_regions";
-import type { FrameClock, HostState, SnapshotHooks, SnapshotHost } from "./snapshot";
+import type { FrameClock, SnapshotHooks, SnapshotHost } from "./snapshot";
 import type { StorageProvider } from "./storage_provider";
 import { ArchetypeGraph } from "./archetype_graph";
-import { adoptRestoredBacking, reconstructHostRows } from "./snapshot_mount";
 import { accessCheck } from "./access_check";
 import {
 	UNASSIGNED as UNASSIGNED_IMPORT,
@@ -402,8 +401,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// --- Snapshot and resume service ---
 	// Snapshot and resume orchestration, serialization, framing,
 	// and fail-closed validation live in the snapshots plugin. The Store keeps
-	// the DETERMINISM_DISABLED gates and the live-world mutation seams
-	// (`_mountRestoredDense`, `_reconstructHostRows`).
+	// the DETERMINISM_DISABLED gates and the scheduling state around a restore.
 	// Installed by the snapshot plugin, `null` until then. Cold path: every
 	// read goes through the `snapshots` accessor, which is never in a loop.
 	private _snapshots: SnapshotHooks | null;
@@ -414,6 +412,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private readonly _storages: StorageProvider[] = [];
 	private readonly _purgers: StorageProvider[] = [];
 	private readonly _savers: SaveState[] = [];
+	private readonly _restoreHooks: (() => void)[] = [];
 
 	// =======================================================
 	// Plugin install seams and the accessors a caller reaches by name
@@ -542,7 +541,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			generations: () => this._entityAllocator.generations,
 			archetypes: () => this._archGraph.archetypes,
 			columnStore: () => this._columnStore,
-			bufferAllocator: () => this._bufferAllocator,
 			entityIndexCapacity: () => this._entityIndexCapacity,
 			tick: () => this.tick,
 			setTick: (tick) => {
@@ -550,15 +548,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			},
 			frameClock: () => this.frameClock,
 			publishRowCounts: () => this.publishRowCounts(),
-			mountRestoredDense: (restored) => this._mountRestoredDense(restored),
-			reconstructHostRows: (host) => this._reconstructHostRows(host),
+			layoutsFor: (mask) => this._archGraph.layoutsFor(mask),
+			archetypesFor: (masks) => this.archCreateManyFromMasks(masks),
 			invalidateCaches: () => {
 				this.queryDirtyEpoch++;
 				this._rowCountsDirty = true;
 			},
 			entityArchetypes: () => this._entityArchetypes,
 			entityRows: () => this._entityRows,
-			regionBytes: () => storeRegionBytes(this._columnStore),
+			regionBytes: (store = this._columnStore) => storeRegionBytes(store),
 			rowCapacities: (into) => {
 				for (const [id, arch] of this._columnStore.archetypes) into[id] = arch.rowCapacity;
 			},
@@ -575,6 +573,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return () => {
 			const i = this._savers.indexOf(save);
 			if (i >= 0) this._savers.splice(i, 1);
+		};
+	}
+
+	/** See `ECS.onRestore`. */
+	public onRestore(fn: () => void): () => void {
+		this._restoreHooks.push(fn);
+		return () => {
+			const i = this._restoreHooks.indexOf(fn);
+			if (i >= 0) this._restoreHooks.splice(i, 1);
 		};
 	}
 
@@ -1344,8 +1351,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const arch = archs[i];
 			const id = arch.id as number;
 			const len = arch.length;
-			// Fold archetype_id as one word, catches "missing archetype"
-			// divergence even when both sides have zero rows in the archetype.
+			// An archetype outlives its last entity, a failed transact and a
+			// restore, so an empty one is history and not state.
+			if (len === 0) continue;
 			h = fnv1aStepWord(h, id);
 			// Fold live row count as one word, so removed rows show up even
 			// when their bytes happen to remain in trailing slots.
@@ -1357,7 +1365,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// pins which of those rows are inert. Determinism holds under lockstep, same op
 			// sequence ⇒ same row order ⇒ same boundary (same basis as swap-remove).
 			h = fnv1aStepWord(h, arch.enabledCount);
-			if (len === 0) continue;
 			const cols = arch.flatColumns;
 			for (let j = 0; j < cols.length; j++) {
 				const buf = cols[j].buf;
@@ -3486,14 +3493,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public restoreSparse(bytes: Uint8Array): void {
 		this._assertDeterministic("restore_sparse()");
 		this.snapshots.restoreSparse(bytes);
-		this._resetSparseTicks();
+		this._stampSparseRestored(this.advanceChangeTick());
+		this.advanceChangeTick();
 	}
 
-	/** The members and their values are the snapshot's now, so no record made
-	 * before the restore names a write of theirs. */
-	private _resetSparseTicks(): void {
+	private _stampSparseRestored(tick: number): void {
 		const stores = this._sparseStores;
-		for (let i = 0; i < stores.length; i++) stores[i].resetTicks();
+		for (let i = 0; i < stores.length; i++) stores[i].stampRestored(tick);
 	}
 
 	// =======================================================
@@ -3541,17 +3547,28 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * success the world's dense + sparse state, entity allocator, and tick are
 	 * exactly the captured world's.
 	 *
-	 * Requires a world whose SAB-backed archetype set + column layout match the
-	 * snapshot's exactly (prewarm so the archetype set is stable) and the same
-	 * entity-index capacity. **Opt-in:** throws `DETERMINISM_DISABLED`
+	 * Requires a world that registered the same components, in the same order,
+	 * with the same entity-index capacity. The archetypes of the two worlds may
+	 * differ. **Opt-in:** throws `DETERMINISM_DISABLED`
 	 * unless `{ deterministic: true }`. See `snapshot()` for the v1 scope. */
 	public restore(bytes: Uint8Array): void {
 		this._assertDeterministic("restore()");
 		this.snapshots.restore(bytes);
-		this._resetSparseTicks();
 		this._deferred.clear();
 		if (this._events !== null) this._events.clear();
-		for (const list of this._dirtyLists) if (list !== undefined) list.length = 0;
+		// Every loaded value is a change to a `changed()` query. The drain marks
+		// take the same tick, so no onSet observer reports a write from before.
+		const tick = this.advanceChangeTick();
+		for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+		this._stampSparseRestored(tick);
+		for (const cid of this._dirtyTrackedCids) {
+			this._componentMetas[cid].drainTick = tick;
+			this._componentMetas[cid].scanTick = 0;
+			const list = this._dirtyLists[cid];
+			if (list !== undefined) list.length = 0;
+		}
+		this.advanceChangeTick();
+		for (const hook of this._restoreHooks.slice()) hook();
 	}
 
 	private _saveScheduling(): () => void {
@@ -3573,33 +3590,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// The saved stamps stay below the change tick, so it never goes back.
 			this.advanceChangeTick();
 		};
-	}
-
-	/** Adopt a restored dense store (the snapshot service's restore mount
-	 * step): swap the live backing, refresh every buffer-backed archetype's
-	 * views, recover the allocator high-water from the restored region, and
-	 * republish (the grow tail). Store-owned because it assigns
-	 * `_columnStore`, the service never writes Store fields. */
-	private _mountRestoredDense(restored: ColumnStore): void {
-		this._columnStore = restored;
-		adoptRestoredBacking(restored, this._archGraph.archetypes, this._entityAllocator);
-		this._handleBufferResized();
-	}
-
-	/** Rebuild each SAB-backed archetype's host-side `length`, `enabledCount`
-	 * and `_entityIds` after `restore` swapped the dense backing. `length` and
-	 * the per-row entity-id back-reference come from a scan of the restored
-	 * entity-index region, which says what entity occupies what row.
-	 * `enabledCount` comes from the captured host state, because the partition
-	 * boundary is positional and has no per-entity byte source. */
-	private _reconstructHostRows(host: HostState): void {
-		reconstructHostRows(
-			host,
-			(id) => this._archGet(id),
-			this._entityArchetypes,
-			this._entityRows,
-			this._entityAllocator
-		);
 	}
 
 	// =======================================================

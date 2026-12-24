@@ -1526,6 +1526,18 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.onTransact(save);
 	}
 
+	/** Run `fn` after each `ecs.snapshots.restore` that loads, and not after one
+	 * that is refused. A restore gives entity ids out again, so clear or rebuild
+	 * here what you keep outside the world. Returns a function that takes the
+	 * hook out.
+	 *
+	 * @example
+	 * ecs.onRestore(() => selection.clear());
+	 */
+	public onRestore(fn: () => void): () => void {
+		return this._store.onRestore(fn);
+	}
+
 	public dispose(): void {
 		if (this._disposed) return;
 		this._disposed = true;

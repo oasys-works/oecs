@@ -337,6 +337,23 @@ export class SparseComponentStore {
 		this.changedTick = 0;
 	}
 
+	/** Mark every member as written at `tick`, and as already drained, so
+	 * `sparseChanged` sees a restore and an onSet observer does not. */
+	public stampRestored(tick: number): void {
+		this.resetTicks();
+		if (this.ticks !== null) for (let i = 0; i < this._size; i++) this.ticks[this._dense[i]] = tick;
+		this.changedTick = tick;
+		this.drainTick = tick;
+	}
+
+	/** Trusts `order` to name each member once. */
+	public orderMembers(order: ArrayLike<number>): void {
+		for (let i = 0; i < order.length; i++) {
+			this._dense[i] = order[i];
+			this._pos[order[i]] = i;
+		}
+	}
+
 	public saveMembers(into?: SavedMembers): SavedMembers {
 		const cap = this._cap;
 		const save: SavedMembers = into ?? {
@@ -558,11 +575,12 @@ export function restoreSparseStores(
  * identity, a member index past `MAX_INDEX`, or a truncated or
  * over-long buffer). The index bound matters because the columns of a store grow
  * to fit the highest member index, an unvalidated crafted u32 (up to ~4.29e9)
- * would ask for a multi-GB column for each field. */
+ * would ask for a multi-GB column for each field. Returns the member indices of
+ * each store. */
 export function assertSparseStores(
 	stores: readonly SparseComponentStore[],
 	bytes: Uint8Array
-): void {
+): Uint32Array[] {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const end = bytes.byteLength;
 	let off = 0;
@@ -584,6 +602,7 @@ export function assertSparseStores(
 		);
 	}
 
+	const members: Uint32Array[] = [];
 	for (let s = 0; s < stores.length; s++) {
 		const store = stores[s];
 		need(SPARSE_STORE_HEADER_BYTES);
@@ -606,6 +625,8 @@ export function assertSparseStores(
 		}
 		const rowBytes = SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES;
 		need(memberCount * rowBytes);
+		const indices = new Uint32Array(memberCount);
+		members.push(indices);
 		for (let m = 0; m < memberCount; m++) {
 			const index = view.getUint32(off, true);
 			if (index > MAX_INDEX) {
@@ -613,6 +634,7 @@ export function assertSparseStores(
 					`sparse store ${s} member ${m} entity index ${index} exceeds MAX_INDEX (${MAX_INDEX})`
 				);
 			}
+			indices[m] = index;
 			off += rowBytes;
 		}
 	}
@@ -622,4 +644,5 @@ export function assertSparseStores(
 			`sparse snapshot has ${end - off} trailing bytes after the last store (not a canonical encoding)`
 		);
 	}
+	return members;
 }

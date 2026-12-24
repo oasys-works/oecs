@@ -4,6 +4,7 @@ import { SCHEDULE } from "../../phase";
 import type { EntityID } from "../../entity";
 import type { SystemContext } from "../../system_context";
 import { snapshots } from "../../../../plugins/snapshots";
+import { unframeWorldSnapshot } from "../../../../plugins/snapshots/resume";
 import { observers } from "../../../../plugins/observers";
 import { relations } from "../../../../plugins/relations";
 
@@ -285,10 +286,12 @@ function simulate(seed: number, observed: boolean) {
 	const hashes: number[] = [];
 	const captureAt = 1 + rng(seed)(FRAMES - 20);
 	let bytes = new Uint8Array(0);
+	let savedHash = 0;
 	let saved = { model, clock };
 	for (let i = 0; i < FRAMES; i++) {
 		if (i === captureAt) {
 			bytes = world.snapshots.capture();
+			savedHash = world.snapshots.stateHash();
 			saved = { model: cloneModel(model), clock: { ...clock } };
 		}
 		hashes.push(frame(i));
@@ -299,7 +302,10 @@ function simulate(seed: number, observed: boolean) {
 	world.snapshots.restore(bytes);
 	where = `seed ${seed} after restore`;
 	verify();
-	expect(Buffer.compare(world.snapshots.capture(), bytes)).toBe(0);
+	const { dense: _was, ...saves } = unframeWorldSnapshot(bytes);
+	const { dense: _now, ...loaded } = unframeWorldSnapshot(world.snapshots.capture());
+	expect(loaded).toEqual(saves);
+	expect(world.snapshots.stateHash(), where).toBe(savedHash);
 	for (let i = captureAt; i < FRAMES; i++) expect(frame(i), `replay ${i}`).toBe(hashes[i]);
 	return checks;
 }

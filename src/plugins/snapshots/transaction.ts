@@ -86,6 +86,7 @@ export class Transaction {
 			this._members[i] = sparse[i].saveMembers(this._members[i]);
 		const relationCount = host.relationStores().length;
 		const relations = snapshotRelations(host.relationStores());
+		const sources = host.relationStores().map((rel) => rel.sourceOrder());
 		const regions = host.regionBytes().map((bytes) => bytes.slice());
 		const scheduling = host.saveScheduling();
 		const tick = host.tick();
@@ -116,7 +117,10 @@ export class Transaction {
 			const rels = host.relationStores();
 			for (let r = relationCount; r < rels.length; r++) rels[r].resetIndices();
 			restoreRelations(rels.slice(0, relationCount), relations, createId);
-			for (let r = 0; r < relationCount; r++) rels[r].rebuildReverse(createId);
+			for (let r = 0; r < relationCount; r++) {
+				rels[r].rebuildReverse(createId);
+				rels[r].applySourceOrder(sources[r]);
+			}
 			host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
 			scheduling();
 			host.setTick(tick);

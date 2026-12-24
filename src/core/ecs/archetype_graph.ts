@@ -211,6 +211,17 @@ export class ArchetypeGraph {
 		return null;
 	}
 
+	/** The columns `mask` gets here, or `null` when it names a component that is
+	 * not registered. */
+	public layoutsFor(mask: BitSet): ArchetypeColumnLayout[] | null {
+		const metas = this._host.componentMetas();
+		let known = true;
+		mask.forEach((bit) => {
+			if (metas[bit] === undefined) known = false;
+		});
+		return known ? this._createLayouts(mask) : null;
+	}
+
 	/** Walk the mask's set bits and resolve each non-tag component to its
 	 * layout. Used by both single and bulk archetype-create paths. */
 	private _createLayouts(mask: BitSet): ArchetypeColumnLayout[] {

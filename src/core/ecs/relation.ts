@@ -150,6 +150,12 @@ export type MakeSourceID = (index: number) => EntityID;
  * neither needs the forward mutators: `Store.stateHash` folds the multi target
  * sets, and the snapshot service serializes and rebuilds them. The narrow view
  * is what lets those two speak about a relation store without the plugin. */
+/** The sources of one target, in the order `forEachSource` visits them. */
+export interface SourceOrder {
+	readonly target: number;
+	readonly ids: Uint32Array;
+}
+
 export interface RelationStoreView {
 	/** `true` → one target per source, and the target rides the backing sparse
 	 * field. `false` → a target set per source, held beside the sparse tag. */
@@ -168,6 +174,11 @@ export interface RelationStoreView {
 	 * save can hold them when it was made under `keep`. Runs after
 	 * `rebuildReverse`. */
 	dropDeadTargets(isAlive: (id: EntityID) => boolean): void;
+	/** Every target with two or more sources. */
+	sourceOrder(): SourceOrder[];
+	/** Put `sourceOrder` back after a rebuild. A list that does not name the
+	 * same sources changes nothing. */
+	applySourceOrder(orders: readonly SourceOrder[]): void;
 }
 
 /** What the relation service needs from `Store`, nothing more. The accessor

@@ -154,6 +154,8 @@ export function lockstep(
 	}
 	if (rootRef < 0) fail(label, `the loaded net holds no ROOT agent`);
 
+	// What the last restore loaded, until the tick after it has been checked.
+	let loaded = null;
 	const stats = {
 		rewrites: 0,
 		ticks: 0,
@@ -423,13 +425,14 @@ export function lockstep(
 		// The row grain of the change detection. The reader walks every row, so it
 		// follows the cadence of the deep comparison.
 		if (deep) {
-			rowGrainCheck(where, ref, world, fail, touched);
-			stats.rowGrainRows += world.rowChangedAll.size;
+			rowGrainCheck(where, ref, world, fail, withLoaded(touched, loaded, world));
+			if (loaded === null) stats.rowGrainRows += world.rowChangedAll.size;
 			stats.sparseStamps += world.watchStamped.size;
 		}
 		// The query verbs. The cheap items run at each tick, and the sets over each
 		// agent follow the same cadence as the deep comparison.
-		queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef });
+		queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef, loaded });
+		loaded = null;
 		if (deep && world.termChainEnts.size > 0 && world.termUnagedEnts.size > 0) {
 			stats.termSplitTicks++;
 		}
@@ -501,6 +504,7 @@ export function lockstep(
 				// `compact()` reclaimed is back. See `RefProv.noteRestored`.
 				provRef.noteRestored();
 			}
+			loaded = { agents: ref.liveAgents(), watch: world.watchSets().all };
 			stats.snapshots++;
 		}
 
@@ -577,11 +581,12 @@ export function lockstep(
 				liveAfterPlan: idleLive,
 				rootAge: idleRootAge
 			});
-			rowGrainCheck(iw, ref, world, fail, idleTouched);
+			rowGrainCheck(iw, ref, world, fail, withLoaded(idleTouched, loaded, world));
 			// The tail is where `firstEntity` must give `undefined`: the net reached its
 			// normal form, so no active pair is left. A query that always gave its first
 			// row passes each tick above and fails here.
-			queryVerbCheck(iw, ref, world, fail, { deep: true, phase: -1, rootRef });
+			queryVerbCheck(iw, ref, world, fail, { deep: true, phase: -1, rootRef, loaded });
+			loaded = null;
 			if (idleFp)
 				fingerprintCheck(iw, ref, world, fail, stats, { refPre: idleRefPre, refUpd: idleRefUpd });
 			compare(iw, ref, world);
@@ -1259,7 +1264,7 @@ export function storageCheck(where, ref, world, fail) {
  *  6. `ctx.getResource` and `ctx.hasResource`, the driver picks the phase number,
  *     so the driver knows the value. `surface.mjs` reads the host facade instead.
  */
-export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }) {
+export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef, loaded = null }) {
 	// ── the resource, from inside a system ──────────────────────────────────
 	if (!world.resourceHas)
 		fail(where, `ctx.hasResource(PhaseRes) is false, and the world registered it`);
@@ -1398,14 +1403,29 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
 	// `redexMaintain` recorded each member that it wrote through the mutable
 	// sparse cursor. `ctx.sparseChanged` reads the sparse tick that the same call
 	// stamped, and it applies no rule about a disabled row. Therefore the two must
-	// hold the same members, and the comparison is exact in both directions.
+	// hold the same members, and the comparison is exact in both directions. The
+	// first tick after a restore also reports each member that the restore loaded.
+	const wantStamped = new Set(world.watchStamped);
+	if (loaded !== null) {
+		const members = world.watchSets().all;
+		for (const e of loaded.watch) if (members.has(e)) wantStamped.add(e);
+	}
 	sameSet(
 		where,
 		fail,
 		"ctx.sparseChanged(Watch) against the members the cursor wrote",
 		world.sparseChangedEnts,
-		world.watchStamped
+		wantStamped
 	);
+}
+
+/** The agents a reader of `changed()` must see: the ones the tick wrote, and on the
+ * first tick after a restore each loaded agent that is still live. */
+export function withLoaded(touched, loaded, world) {
+	if (loaded === null) return touched;
+	const out = new Set(touched);
+	for (const a of loaded.agents) if (world.byRef.has(a)) out.add(a);
+	return out;
 }
 
 // ── the oracle for the row grain ────────────────────────────────────────────

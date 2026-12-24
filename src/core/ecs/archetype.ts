@@ -540,6 +540,14 @@ export class Archetype implements ArchetypeView {
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(0);
 	}
 
+	/** Mark every row as written at `tick`. */
+	public stampRestored(tick: number): void {
+		this.resetTicks();
+		if (this.length === 0) return;
+		for (let i = 0; i < this.columnIds.length; i++) this.changedTick[this.columnIds[i]] = tick;
+		for (let i = 0; i < this._tickBufs.length; i++) this._tickBufs[i].fill(tick, 0, this.length);
+	}
+
 	/** Grow each tick column to `_rowCap` and place the plane after the data
 	 * columns in `rowBufs`. Called by `_syncRowPlane`, after it settled the
 	 * capacity, and only when a plane exists. */
@@ -1816,20 +1824,11 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/**
-	 * Re-derive the host-side row bookkeeping after a snapshot is mounted onto a
-	 * live world (`Store.restore`). A snapshot reloads the column bytes
-	 * (dense SAB) but not the host-side `length`, `enabledCount` and `_entityIds`
-	 * back-reference, those are reconstructed here. `refreshViews` must have
-	 * already repointed the columns at the restored SAB.
-	 *
-	 * The caller scans the restored entity-index region to learn which entity
-	 * occupies each row and passes them in row order (`rowEntityIds[r]` is the
-	 * packed `EntityID` at row `r`. Rows `[0, length)` are dense, enabled rows
-	 * first then disabled per the partition). `enabledCount` is the restored
-	 * partition boundary. This is the inverse of the per-row `addEntity` and
-	 * `disableRow` bookkeeping the live run accumulated.
+	 * Take the rows of a restored world: the entity id of each row, and how many
+	 * of the leading rows are enabled. The caller reserved the rows, and copies
+	 * the column bytes after this call.
 	 */
-	public restoreHostRows(rowEntityIds: readonly number[], enabledCount: number): void {
+	public restoreHostRows(rowEntityIds: ArrayLike<number>, enabledCount: number): void {
 		const len = rowEntityIds.length;
 		if (DEV && (enabledCount < 0 || enabledCount > len)) {
 			throw new ECSError(
@@ -1841,13 +1840,12 @@ export class Archetype implements ArchetypeView {
 		this._entityIds.reserve(len);
 		this._entityIds.setLength(len);
 		// `reserve` may have reallocated, re-derive the row plane before
-		// writing through it (columns were already repointed by `refreshViews`).
+		// writing through it.
 		this._syncRowPlane();
 		const eids = this._eids;
 		for (let r = 0; r < len; r++) eids[r] = rowEntityIds[r];
-		// Re-sync each column's logical length with the restored row count. The
-		// column bytes already live in the restored SAB (refreshViews repointed
-		// the views), but a `BufferBackedColumn` tracks `_len` separately, and the
+		// Re-sync each column's logical length with the restored row count.
+		// A `BufferBackedColumn` tracks `_len` separately, and the
 		// boundaries handed a bare column key off it: `refreshView`'s shrink check
 		// and a reallocating `reserve`, either of which would otherwise see a
 		// stale 0 and drop every restored row on the next grow. (`view()` keys off

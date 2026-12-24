@@ -49,10 +49,10 @@ export class ECSSnapshotsFull extends ECSSnapshots {
 		return this._store.snapshot();
 	}
 
-	/** Mount a `capture()` buffer onto this live world and keep ticking.
-	 * Fails closed on a malformed frame or registration mismatch before
-	 * mutating any live state. Requires a matching archetype set and column
-	 * layout (prewarm so the set is stable). */
+	/** Load a `capture()` buffer into this live world and keep ticking. A refused
+	 * buffer changes nothing. The world must register the same components, in the
+	 * same order, and have the same `memory.entities`. Ids from before the restore
+	 * can name other entities after it, see `ecs.onRestore`. */
 	public restore(bytes: Uint8Array): void {
 		this._store.restore(bytes);
 	}
@@ -67,7 +67,7 @@ export class ECSSnapshotsFull extends ECSSnapshots {
 	/** Repopulate the sparse stores and the relation indices from
 	 * `captureSparse` bytes. Sparse components must already be registered in the
 	 * same order. Throws `SparseRestoreError` on a shape or identity
-	 * mismatch. */
+	 * mismatch, and when an entity with data in `bytes` is gone. */
 	public restoreSparse(bytes: Uint8Array): void {
 		this._store.restoreSparse(bytes);
 	}

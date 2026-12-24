@@ -530,7 +530,7 @@ const MUTANTS = [
 		id: "restore-accepts-any-version",
 		what: "a restore of a world does not check the version of the snapshot",
 		find: `  const version = view.getUint32(4, true);
-  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
+  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
 		to: `  const version = view.getUint32(4, true);
   if (false) {`
 	},
@@ -1084,8 +1084,8 @@ const MUTANTS = [
 	{
 		id: "the-restore-refuses-the-legacy-frame",
 		what: "a restore refuses a frame of version 1",
-		find: `  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
-		to: `  if (version !== ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION) {`
+		find: `  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
+		to: `  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION) {`
 	},
 	{
 		// Skips the store, so the match sees none of it. Only the explicit
@@ -1216,8 +1216,9 @@ const MUTANTS = [
 		id: "the-rollback-skips-the-reverse-index",
 		what: "a rollback does not build the reverse index of an exclusive relation",
 		first: "transact",
-		find: `      for (let r = 0; r < relationCount; r++) rels[r].rebuildReverse(createId);`,
-		to: `      void relationCount;`
+		find: `        rels[r].rebuildReverse(createId);
+        rels[r].applySourceOrder(sources[r]);`,
+		to: `        void rels;`
 	},
 	{
 		id: "the-rollback-keeps-the-change-records",
@@ -1273,8 +1274,8 @@ const MUTANTS = [
 		id: "the-rollback-keeps-the-recorded-commands",
 		what: "a rollback leaves the failed frame in the command log",
 		first: "transact",
-		find: `        recorded?.();`,
-		to: `        void recorded;`
+		find: `      recorded?.();`,
+		to: `      void recorded;`
 	},
 	{
 		id: "the-rollback-keeps-the-resources",

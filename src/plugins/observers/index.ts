@@ -66,6 +66,7 @@ export function observers(): Plugin<ObserversPlugin> {
 			host.onPrewarm(() => registry.descriptors());
 			host.changes.addStructuralHook((ev) => registry.dispatchStructural(ev));
 			host.store.onTransact(() => registry.save());
+			host.store.onRestore(() => registry.skipTo(host.store.changeTick - 1));
 			return {
 				observe(def: ComponentHandle, config: ObserverConfig): ObserverHandle {
 					return registry.register(def, config);

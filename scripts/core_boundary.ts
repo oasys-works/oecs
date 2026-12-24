@@ -93,6 +93,8 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 	"core/store/snapshot.ts": "dense snapshot codec, and its error class is single",
 	"core/store/state_hash.ts": "FNV-1a steps, pure",
 	"core/store/vendored_abi/abi.ts": "ABI constants",
+	"type_primitives/bitset/bitset.ts":
+		"component masks, read by content through their own methods and never by class",
 	"dev_flag.ts": "one boolean, and each variant compiles it to the same literal",
 	"type_primitives/assertions.ts":
 		"identity casts, because every caller the plugin graph reaches throws an ECSError instead of an assertion"

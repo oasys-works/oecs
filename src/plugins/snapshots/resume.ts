@@ -3,7 +3,7 @@
  *
  * `Store.snapshot()` and `Store.restore()` mount a captured world back onto a
  * live, ticking `Store` ("rewind a running world and keep ticking"). A full
- * snapshot is four sections:
+ * snapshot is five sections:
  *
  *   1. **dense**, the store column bytes (`columnStoreBytesView`): every
  *      component column, the entity-index region (generations, archetype and row
@@ -20,6 +20,8 @@
  *      so the capture takes them for every archetype uniformly).
  *   4. **storage**, one named entry for each plugin store. A version 1
  *      frame has no such section.
+ *   5. **order**, the visit order that `visit_order.ts` writes. Frames before
+ *      version 4 have no such section.
  *
  * **Why serialize the free-list rather than rescan it.** A scan of the restored
  * entity-index region recovers the *set* of recycled slots but not the *order*
@@ -32,10 +34,8 @@
  * tick path, and it keeps the runtime LIFO allocator untouched while making
  * resume exact.
  *
- * This module holds only the *pure* framing and serialization, and the
- * registration guard. The mount itself (swap the SAB, republish views,
- * reconstruct host state) runs through the Store-owned closures on
- * `SnapshotHost`, where the live state is.
+ * This module holds only the *pure* framing and serialization. `dense_rows.ts`
+ * reads and checks the dense section, and `snapshot_service.ts` loads it.
  */
 
 import {
@@ -43,21 +43,6 @@ import {
 	type ArchetypeRowState,
 	type HostState
 } from "../../core/ecs/snapshot";
-import {
-	ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
-	ENTITY_INDEX_HEADER_BYTES,
-	ENTITY_INDEX_HEADER_OFFSETS,
-	LEGACY_ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
-	readLayoutDescriptorRegion,
-	readStoreHeader,
-	STORE_HEADER_BYTES,
-	STORE_HEADER_OFFSETS,
-	STORE_MAGIC,
-	SIM_ABI_VERSION,
-	LEGACY_ABSOLUTE_ABI_VERSION,
-	type ArchetypeDescriptor,
-	type ArchetypeViews
-} from "../../core/store";
 
 /** Magic for the combined world-snapshot frame (`"WRS0"` little-endian). Distinct
  * from the SAB `STORE_MAGIC` so a bare dense snapshot fed to `restore` is
@@ -168,19 +153,22 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	return { tick, entityHighWater, entityAliveCount, freeIndices, archetypeRows, clock };
 }
 
-/** Assemble the combined world-snapshot frame from its four sections. Layout:
+/** Assemble the combined world-snapshot frame from its five sections. Layout:
  *
- *   [u32 magic][u32 version][u32 denseLen][u32 sparseLen][u32 hostLen][u32 storageLen]
- *   [dense][sparse][host][storage]
+ *   [u32 magic][u32 version][u32 denseLen][u32 sparseLen][u32 hostLen][u32 storageLen][u32 orderLen]
+ *   [dense][sparse][host][storage][order]
  */
 export function frameWorldSnapshot(
 	dense: Uint8Array,
 	sparse: Uint8Array,
 	host: Uint8Array,
-	storage: Uint8Array
+	storage: Uint8Array,
+	order: Uint8Array = new Uint8Array(0)
 ): Uint8Array {
-	const header = U32 * 6;
-	const out = new Uint8Array(header + dense.length + sparse.length + host.length + storage.length);
+	const header = U32 * 7;
+	const out = new Uint8Array(
+		header + dense.length + sparse.length + host.length + storage.length + order.length
+	);
 	const view = new DataView(out.buffer);
 	view.setUint32(0, WORLD_SNAPSHOT_MAGIC, true);
 	view.setUint32(4, ECS_SNAPSHOT_VERSION, true);
@@ -188,6 +176,7 @@ export function frameWorldSnapshot(
 	view.setUint32(12, sparse.length, true);
 	view.setUint32(16, host.length, true);
 	view.setUint32(20, storage.length, true);
+	view.setUint32(24, order.length, true);
 	let at = header;
 	out.set(dense, at);
 	at += dense.length;
@@ -196,6 +185,8 @@ export function frameWorldSnapshot(
 	out.set(host, at);
 	at += host.length;
 	out.set(storage, at);
+	at += storage.length;
+	out.set(order, at);
 	return out;
 }
 
@@ -203,6 +194,8 @@ export function frameWorldSnapshot(
 export const LEGACY_ECS_SNAPSHOT_VERSION = 1;
 /** The frame version whose host state has no clock. */
 export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
+/** The frame version with no visit-order section and a six-word header. */
+export const ORDERLESS_ECS_SNAPSHOT_VERSION = 3;
 
 /** The sections of a combined frame, as zero-copy subviews over `bytes`.
  * `storage` is `null` for a version 1 frame. */
@@ -211,6 +204,8 @@ export interface WorldSnapshotSections {
 	readonly sparse: Uint8Array;
 	readonly host: Uint8Array;
 	readonly storage: Uint8Array | null;
+	/** `null` for a frame with no visit order. */
+	readonly order: Uint8Array | null;
 	readonly hasClock: boolean;
 }
 
@@ -236,6 +231,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const version = view.getUint32(4, true);
 	if (
 		version !== ECS_SNAPSHOT_VERSION &&
+		version !== ORDERLESS_ECS_SNAPSHOT_VERSION &&
 		version !== CLOCKLESS_ECS_SNAPSHOT_VERSION &&
 		version !== LEGACY_ECS_SNAPSHOT_VERSION
 	) {
@@ -244,7 +240,8 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 		);
 	}
 	const legacy = version === LEGACY_ECS_SNAPSHOT_VERSION;
-	const header = legacy ? legacyHeader : U32 * 6;
+	const ordered = version > ORDERLESS_ECS_SNAPSHOT_VERSION;
+	const header = legacy ? legacyHeader : ordered ? U32 * 7 : U32 * 6;
 	if (bytes.byteLength < header) {
 		throw new ECSRestoreError(
 			`world snapshot too small: ${bytes.byteLength} bytes (frame header needs ${header})`
@@ -254,11 +251,12 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const sparseLen = view.getUint32(12, true);
 	const hostLen = view.getUint32(16, true);
 	const storageLen = legacy ? 0 : view.getUint32(20, true);
-	const total = header + denseLen + sparseLen + hostLen + storageLen;
+	const orderLen = ordered ? view.getUint32(24, true) : 0;
+	const total = header + denseLen + sparseLen + hostLen + storageLen + orderLen;
 	if (total !== bytes.byteLength) {
 		throw new ECSRestoreError(
 			`world-snapshot frame mismatch: header declares ${header}+${denseLen}+${sparseLen}+` +
-				`${hostLen}+${storageLen}=${total} bytes, buffer is ${bytes.byteLength}`
+				`${hostLen}+${storageLen}+${orderLen}=${total} bytes, buffer is ${bytes.byteLength}`
 		);
 	}
 	const base = bytes.byteOffset;
@@ -271,7 +269,16 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const host = new Uint8Array(buf, at, hostLen);
 	at += hostLen;
 	const storage = legacy ? null : new Uint8Array(buf, at, storageLen);
-	return { dense, sparse, host, storage, hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION };
+	at += storageLen;
+	const order = orderLen === 0 ? null : new Uint8Array(buf, at, orderLen);
+	return {
+		dense,
+		sparse,
+		host,
+		storage,
+		order,
+		hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION
+	};
 }
 
 /** One section of a plugin store, as a subview over the frame. */
@@ -351,144 +358,4 @@ export function parseStorageSections(bytes: Uint8Array): StorageSection[] {
 		);
 	}
 	return out;
-}
-
-/**
- * Fail-closed registration guard, read **directly from the snapshot's dense
- * bytes** so it can run before the dense backing is touched. `restore`
- * builds the restored store through the live world's in-place allocator,
- * which reuses the live backing buffer, so validating a
- * *materialised* `ColumnStore` would already have overwritten live column data
- * (the buffer is overwritten inside `restoreColumnStore`, before any post-build
- * check could run). Parsing the descriptors off the raw `dense` `Uint8Array`
- * keeps the check non-mutating, so a mismatch leaves the live world untouched.
- *
- * Asserts: the dense section's SAB magic and ABI, and that its archetype set,
- * its per-archetype `componentMask` and its per-column
- * `(componentId, fieldId, typeTag)`
- * match the live store's exactly (so every live `Archetype.refreshViews` finds
- * its region and no snapshot archetype is orphaned), and that the entity-index
- * capacity matches (the region is sized once at construction). The archetype
- * graph is rebuilt from registration code, not the snapshot (mirroring
- * `restoreSparse`'s "registered in the same order" contract). Throws
- * `ECSRestoreError` on any mismatch and malformed section.
- */
-export function assertDenseMatchesLive(
-	dense: Uint8Array,
-	live: ReadonlyMap<number, ArchetypeViews>,
-	liveEntityIndexCapacity: number
-): void {
-	if (dense.byteLength < STORE_HEADER_BYTES) {
-		throw new ECSRestoreError(
-			`dense section too small: ${dense.byteLength} bytes (SAB header needs ${STORE_HEADER_BYTES})`
-		);
-	}
-	const view = new DataView(dense.buffer, dense.byteOffset, dense.byteLength);
-	const magic = view.getUint32(STORE_HEADER_OFFSETS.magic, true);
-	if (magic !== STORE_MAGIC) {
-		throw new ECSRestoreError(
-			`dense section bad magic: 0x${magic.toString(16).padStart(8, "0")} ` +
-				`(expected SAB magic 0x${STORE_MAGIC.toString(16).padStart(8, "0")})`
-		);
-	}
-	const abi = view.getUint32(STORE_HEADER_OFFSETS.sim_abi_version, true);
-	// Version 0 reads as version 1: a version 0 store always sat at byte 0, so
-	// its offsets are offsets from the header. The 0.5 line wrote version 0.
-	if (abi !== SIM_ABI_VERSION && abi !== LEGACY_ABSOLUTE_ABI_VERSION) {
-		throw new ECSRestoreError(
-			`dense section incompatible sim_abi_version: snapshot=${abi}, build=${SIM_ABI_VERSION}`
-		);
-	}
-	const header = readStoreHeader(view);
-	if (header.layoutDescriptorOff < 0 || header.layoutDescriptorOff > dense.byteLength) {
-		throw new ECSRestoreError(
-			`dense layoutDescriptorOff ${header.layoutDescriptorOff} is outside the section ` +
-				`(${dense.byteLength} bytes)`
-		);
-	}
-	// Entity-index capacity is host-fixed (the region is sized once at
-	// construction). A mismatch means the target world was sized differently and
-	// the restored region wouldn't line up. Bounds-check the header read first.
-	const eiOff = header.entityIndexOff;
-	if (eiOff < 0 || eiOff + ENTITY_INDEX_HEADER_BYTES > dense.byteLength) {
-		throw new ECSRestoreError(
-			`dense entityIndexOff ${eiOff} is outside the section (${dense.byteLength} bytes)`
-		);
-	}
-	const capacity = view.getUint32(eiOff + ENTITY_INDEX_HEADER_OFFSETS.capacity, true);
-	if (capacity !== liveEntityIndexCapacity) {
-		throw new ECSRestoreError(
-			`entity-index capacity mismatch: live=${liveEntityIndexCapacity}, snapshot=${capacity}`
-		);
-	}
-	let descriptors: readonly ArchetypeDescriptor[];
-	try {
-		// This guard runs on the raw section, before `restoreColumnStore` rewrites
-		// a version 0 region at the current archetype header width, so it walks
-		// the width the section was written with.
-		descriptors = readLayoutDescriptorRegion(
-			view,
-			header.layoutDescriptorOff,
-			header.archetypeCount,
-			abi === LEGACY_ABSOLUTE_ABI_VERSION
-				? LEGACY_ARCHETYPE_DESCRIPTOR_HEADER_BYTES
-				: ARCHETYPE_DESCRIPTOR_HEADER_BYTES
-		);
-	} catch (e) {
-		if (e instanceof RangeError) {
-			throw new ECSRestoreError(
-				`dense section layout is corrupt or truncated: a descriptor reads past the ` +
-					`${dense.byteLength}-byte section (${e.message})`
-			);
-		}
-		throw e;
-	}
-	if (live.size !== descriptors.length) {
-		throw new ECSRestoreError(
-			`archetype-set mismatch: the live world has ${live.size} SAB archetypes, the ` +
-				`snapshot has ${descriptors.length}. restore requires an identical archetype set. ` +
-				`Prewarm the world so its archetype set is stable.`
-		);
-	}
-	for (let d = 0; d < descriptors.length; d++) {
-		const desc = descriptors[d];
-		const here = live.get(desc.archetypeId);
-		if (here === undefined) {
-			throw new ECSRestoreError(
-				`archetype-set mismatch: snapshot archetype ${desc.archetypeId} is absent from the live world`
-			);
-		}
-		if (!maskEqual(here.componentMask, desc.componentMask)) {
-			throw new ECSRestoreError(
-				`archetype ${desc.archetypeId} component-mask mismatch between the live world and the ` +
-					`snapshot (different component registration)`
-			);
-		}
-		const a = here.columnsInOrder;
-		const b = desc.columns;
-		if (a.length !== b.length) {
-			throw new ECSRestoreError(
-				`archetype ${desc.archetypeId} column-count mismatch: live=${a.length}, snapshot=${b.length}`
-			);
-		}
-		for (let i = 0; i < a.length; i++) {
-			if (
-				a[i].componentId !== b[i].componentId ||
-				a[i].fieldId !== b[i].fieldId ||
-				a[i].typeTag !== b[i].typeTag
-			) {
-				throw new ECSRestoreError(
-					`archetype ${desc.archetypeId} column ${i} layout mismatch: ` +
-						`live=(c${a[i].componentId},f${a[i].fieldId},t${a[i].typeTag}), ` +
-						`snapshot=(c${b[i].componentId},f${b[i].fieldId},t${b[i].typeTag})`
-				);
-			}
-		}
-	}
-}
-
-function maskEqual(a: readonly number[], b: readonly number[]): boolean {
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-	return true;
 }

@@ -255,9 +255,6 @@ const TANGLED_MODULES: readonly string[] = [
 	// so it inherits the store's cycle. A module carved out of a tangled
 	// file joins that file's tangle, and the ceiling below rises with it.
 	"core/ecs/query_registry.ts",
-	// Extracted out of store.ts. It avoids naming Archetype, and it still
-	// names HostState, which snapshot.ts declares from inside the cycle.
-	"core/ecs/snapshot_mount.ts",
 	"core/ecs/relation.ts",
 	"core/ecs/snapshot.ts",
 	"core/ecs/store.ts",
@@ -282,8 +279,8 @@ const TANGLED_MODULES: readonly string[] = [
  * names a relation and the relation service names the terms record. Each of
  * `query_cache.ts`, `chunk_columns.ts` and `changed_query.ts` names a query
  * or its resolver, and `query.ts` names it back. That is the price of the
- * split: one member per module carved off `query.ts`. `query_registry.ts`
- * and `snapshot_mount.ts`, carved out of `store.ts`, pay the same price.
+ * split: one member per module carved off `query.ts`. `query_registry.ts`,
+ * carved out of `store.ts`, pays the same price.
  * `component_registry.ts` does not, because it holds functions over plain
  * data and names no type from inside the cycle.
  *

@@ -672,17 +672,19 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 	const name = opts?.name ?? "host_command_apply";
 	const ring = opts?.ring;
 	const recorder = opts?.recorder;
-	seamSavers.set(
-		queue,
-		ecs.onTransact(() => {
-			const pending = queue.save();
-			const recorded = recorder?.save?.();
-			return () => {
-				pending();
-				recorded?.();
-			};
-		})
-	);
+	const offTransact = ecs.onTransact(() => {
+		const pending = queue.save();
+		const recorded = recorder?.save?.();
+		return () => {
+			pending();
+			recorded?.();
+		};
+	});
+	const offRestore = ecs.onRestore(() => queue.clear());
+	seamSavers.set(queue, () => {
+		offTransact();
+		offRestore();
+	});
 	// The drain tap: the recorder's pre-bound `record`, or undefined (tap-free
 	// drain). Stable across ticks, no per-tick allocation.
 	const tap = recorder?.record;

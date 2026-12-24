@@ -207,11 +207,12 @@ describe("sparse snapshot and restore round-trip", () => {
 		const src = build().store;
 		const bytes = src.snapshotSparse();
 
-		// A fresh world with the same registrations restored from the bytes
+		// A second world with the same registrations and entities restored from the bytes
 		// must produce the same digest (membership + every field).
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
 		dst.registerSparseComponent(Cooldown);
+		for (let i = 0; i < 4; i++) dst.createEntity();
 		dst.restoreSparse(bytes);
 
 		expect(dst.stateHash()).toBe(src.stateHash());
@@ -226,6 +227,7 @@ describe("sparse snapshot and restore round-trip", () => {
 		const h = dst.registerSparseComponent(Hp);
 		dst.registerSparseComponent(Cooldown);
 		const e = dst.createEntity();
+		for (let i = 1; i < 4; i++) dst.createEntity();
 		dst.addSparse(e, h, { hp: 9999 }); // stale data, must be wiped
 
 		dst.restoreSparse(bytes);
@@ -322,6 +324,7 @@ describe("sparse restore validation, defensive hardening", () => {
 
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
+		dst.createEntity();
 		expect(() => dst.restoreSparse(bytes)).not.toThrow();
 		expect(dst.stateHash()).toBe(src.stateHash());
 	});

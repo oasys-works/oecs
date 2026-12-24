@@ -16,7 +16,10 @@ const project = (name: string, dev: boolean) => ({
 		name,
 		root,
 		environment: "node" as const,
-		include: ["bench/api-audit/*.test.ts"],
+		include: [
+			"bench/api-audit/*.test.ts",
+			"src/plugins/snapshots/__tests__/restore_live_world.test.ts"
+		],
 		testTimeout: 60000,
 		alias
 	}

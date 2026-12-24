@@ -272,6 +272,11 @@ export class ObserverRegistry implements ObserverHooks {
 		};
 	}
 
+	/** Take every write up to `tick` as reported. */
+	skipTo(tick: number): void {
+		for (const entry of this._entries) entry.lastSetTick = tick;
+	}
+
 	get count(): number {
 		return this._entries.length + this._sparseEntries.length;
 	}

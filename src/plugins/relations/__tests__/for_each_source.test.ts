@@ -43,12 +43,12 @@ describe.each([
 		expect(seen(tgt)).toEqual([c]);
 	});
 
-	it("visits in ascending id order after a restore, because the index is built again", () => {
+	it("keeps the visit order after a restore", () => {
 		const { world, R, spawn, seen } = setup(multi);
 		const [tgt, a, b, c] = spawn(4);
 		for (const src of [c, a, b]) world.relations.add(src, R, tgt);
 		world.snapshots.restore(world.snapshots.capture());
-		expect(seen(tgt)).toEqual([a, b, c]);
+		expect(seen(tgt)).toEqual([c, a, b]);
 	});
 
 	it("visits each source once when the callback links it again", () => {

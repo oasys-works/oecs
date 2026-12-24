@@ -13,10 +13,9 @@
  *   - `EntityAllocator` exposes its own snapshot interface
  *     (`snapshotFreeIndices`, `setHighWater` and `restoreHostState`), passed
  *     in whole as the per-collaborator seam
- *   - live-world mutations that belong to the Store (swapping the column
- *     store backing, rebuilding host-side rows, cache invalidation) stay as
- *     Store-owned closures on `SnapshotHost`, so the service never assigns
- *     Store fields.
+ *   - live-world mutations that belong to the Store (new archetypes, cache
+ *     invalidation) stay as Store-owned closures on `SnapshotHost`, so the
+ *     service never assigns Store fields.
  */
 
 import type { EntityID } from "../../core/ecs/entity";
@@ -35,10 +34,10 @@ import type {
 	SnapshotHost
 } from "../../core/ecs/snapshot";
 import { assertRelations, snapshotRelations, restoreRelations } from "../relations/relation_store";
-import { restoreColumnStore, columnStoreBytesView } from "../../core/store";
+import { columnStoreBytesView } from "../../core/store";
+import { UNASSIGNED } from "../../core/ecs/utils/constants";
 import type { StorageProvider } from "../../core/ecs/storage_provider";
 import {
-	assertDenseMatchesLive,
 	ECSRestoreError,
 	frameWorldSnapshot,
 	parseHostState,
@@ -48,11 +47,32 @@ import {
 	unframeWorldSnapshot,
 	type StorageSection
 } from "./resume";
+import { readSavedRows, type SavedRows } from "./dense_rows";
+import { parseVisitOrder, serializeVisitOrder, type VisitOrder } from "./visit_order";
 
 /** A `snapshotSparse` buffer that passed its checks, split into its parts. */
 interface CheckedSparse {
 	readonly sparse: Uint8Array;
 	readonly relations: Uint8Array;
+	/** The member indices of each sparse store. */
+	readonly members: readonly Uint32Array[];
+}
+
+const GENERATION_BYTES = 4;
+
+/** Part a `snapshotSparse` buffer into its two sections and the generation of
+ * each member. An older buffer has no generations. */
+function splitGenerations(bytes: Uint8Array): {
+	sections: Uint8Array;
+	generations: DataView | null;
+} {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const end = bytes.byteLength < 8 ? 0 : 8 + view.getUint32(0, true) + view.getUint32(4, true);
+	if (end === 0 || end >= bytes.byteLength) return { sections: bytes, generations: null };
+	return {
+		sections: bytes.subarray(0, end),
+		generations: new DataView(bytes.buffer, bytes.byteOffset + end, bytes.byteLength - end)
+	};
 }
 
 export class SnapshotService implements SnapshotHooks {
@@ -76,6 +96,24 @@ export class SnapshotService implements SnapshotHooks {
 	 * different orders snapshot byte-for-byte the same. The reverse index
 	 * is derived and never serialized, `restoreSparse` rebuilds it. */
 	public snapshotSparse(): Uint8Array {
+		const sections = this._sparseSections();
+		const stores = this._host.sparseStores();
+		const gens = this._host.generations();
+		const count = stores.reduce((sum, store) => sum + store.size, 0);
+		const out = new Uint8Array(sections.length + count * GENERATION_BYTES);
+		out.set(sections);
+		const view = new DataView(out.buffer);
+		let at = sections.length;
+		for (const store of stores) {
+			for (const index of store.canonicalIndices()) {
+				view.setUint32(at, gens[index], true);
+				at += GENERATION_BYTES;
+			}
+		}
+		return out;
+	}
+
+	private _sparseSections(): Uint8Array {
 		const sparse = snapshotSparseStores(this._host.sparseStores());
 		const rel = snapshotRelations(this._host.relationStores());
 		// Frame: u32 sparseLen, u32 relLen, then the two sections back to back.
@@ -99,12 +137,44 @@ export class SnapshotService implements SnapshotHooks {
 	 * entity-index bounds, or frame length don't validate, before any store
 	 * changes. */
 	public restoreSparse(bytes: Uint8Array): void {
-		this._applySparse(this._checkSparse(bytes));
+		const { sections, generations } = splitGenerations(bytes);
+		const checked = this._checkSparse(sections);
+		this._checkMembersAlive(checked.members, generations);
+		this._applySparse(checked, null);
 	}
 
-	private _applySparse({ sparse, relations }: CheckedSparse): void {
-		restoreSparseStores(this._host.sparseStores(), sparse);
-		this._rebuildRelationIndices(relations);
+	/** The bytes hold entity slots. A slot whose entity is gone would hand its
+	 * data to the next entity there. */
+	private _checkMembersAlive(members: readonly Uint32Array[], saved: DataView | null): void {
+		const count = members.reduce((sum, list) => sum + list.length, 0);
+		if (saved !== null && saved.byteLength !== count * GENERATION_BYTES) {
+			throw new SparseRestoreError(
+				`sparse snapshot frame mismatch: ${count} members need ${count * GENERATION_BYTES} generation bytes, have ${saved.byteLength}`
+			);
+		}
+		const gens = this._host.generations();
+		const archetypes = this._host.entityArchetypes();
+		let at = 0;
+		for (let s = 0; s < members.length; s++) {
+			for (const index of members[s]) {
+				const alive = index < this._allocator.highWater && archetypes[index] !== UNASSIGNED;
+				const same = saved === null || saved.getUint32(at, true) === gens[index];
+				at += GENERATION_BYTES;
+				if (alive && same) continue;
+				throw new SparseRestoreError(
+					`sparse store ${s} holds data for entity slot ${index}, and that entity is gone. ` +
+						`Restore the whole world with restore(capture()), or restore before the entity is despawned`
+				);
+			}
+		}
+	}
+
+	private _applySparse(checked: CheckedSparse, order: VisitOrder | null): void {
+		const stores = this._host.sparseStores();
+		restoreSparseStores(stores, checked.sparse);
+		if (order !== null)
+			for (let s = 0; s < stores.length; s++) stores[s].orderMembers(order.members[s]);
+		this._rebuildRelationIndices(checked.relations, order);
 	}
 
 	/** Rebuild every relation's derived side indices after the sparse stores have
@@ -113,7 +183,7 @@ export class SnapshotService implements SnapshotHooks {
 	 * The exclusive reverse index can't be carried in the bytes (it's derivable),
 	 * so it's rebuilt here from the backing sparse store: every member row holds
 	 * `(source index → target EntityID)`, which is exactly one reverse edge. */
-	private _rebuildRelationIndices(relBytes: Uint8Array): void {
+	private _rebuildRelationIndices(relBytes: Uint8Array, order: VisitOrder | null): void {
 		const gens = this._host.generations();
 		const createId = (idx: number): EntityID => createEntityId(idx, gens[idx]);
 		const rels = this._host.relationStores();
@@ -123,15 +193,16 @@ export class SnapshotService implements SnapshotHooks {
 		// forward sets in `restoreRelations`. The cardinality split is virtual.
 		for (let r = 0; r < rels.length; r++) {
 			rels[r].rebuildReverse(createId);
+			if (order !== null) rels[r].applySourceOrder(order.sources[r]);
 			rels[r].dropDeadTargets(this._host.isAlive);
 		}
 	}
 
 	/** Capture the full live world to one self-contained byte buffer that
-	 * `restore` can mount back onto a live, ticking world. Four
+	 * `restore` can load back into a live, ticking world. Five
 	 * sections (see `resume.ts`): the dense SAB column bytes, the sparse and
-	 * relation bytes, the host-side bookkeeping the SAB omits, and the plugin
-	 * stores. */
+	 * relation bytes, the host-side bookkeeping the SAB omits, the plugin
+	 * stores, and the visit order. */
 	public snapshot(): Uint8Array {
 		// Keep the dense descriptors self-consistent for any bare dense reader.
 		// The restore below reconstructs from the host state and a region scan,
@@ -140,7 +211,7 @@ export class SnapshotService implements SnapshotHooks {
 		// columnStoreBytesView returns a view that tracks later writes, copy it so
 		// the combined buffer is a stable owned snapshot.
 		const dense = new Uint8Array(columnStoreBytesView(this._host.columnStore()));
-		const sparse = this.snapshotSparse();
+		const sparse = this._sparseSections();
 		const host = serializeHostState(this._collectHostState());
 		const storages = this._host.storages();
 		const sections: StorageSection[] = [];
@@ -149,7 +220,11 @@ export class SnapshotService implements SnapshotHooks {
 			if (provider.capture === undefined) continue;
 			sections.push({ name: provider.name, bytes: provider.capture() });
 		}
-		return frameWorldSnapshot(dense, sparse, host, serializeStorageSections(sections));
+		const order = serializeVisitOrder({
+			members: this._host.sparseStores().map((store) => store.indices),
+			sources: this._host.relationStores().map((rel) => rel.sourceOrder())
+		});
+		return frameWorldSnapshot(dense, sparse, host, serializeStorageSections(sections), order);
 	}
 
 	/** Match the storage entries to the live stores, in order and by name, and
@@ -225,62 +300,102 @@ export class SnapshotService implements SnapshotHooks {
 		};
 	}
 
-	/** Mount a `snapshot()` buffer onto the live world and leave it ready to keep
-	 * ticking. Fails closed on a malformed frame or a registration mismatch
-	 * before any live state is touched. */
+	/** Load a `snapshot()` buffer into the live world and leave it ready to keep
+	 * ticking. Everything that can fail runs before the first write to a row, so a
+	 * refused save changes nothing. The live store keeps its backing and its
+	 * capacities, and takes the saved rows. */
 	public restore(bytes: Uint8Array): void {
 		const sections = unframeWorldSnapshot(bytes);
 		const host = parseHostState(sections.host, sections.hasClock);
-
-		// --- Fail closed before mutating any live state ---
-		// `restoreColumnStore` (below) builds the restored store through the live
-		// world's in-place allocator, which reuses the live backing
-		// buffer, so it overwrites live column bytes as it copies the snapshot
-		// in. A guard run on the materialised store would therefore fire only
-		// after the live world was already clobbered. So validate everything that
-		// gates the mount straight from the snapshot bytes first: the dense
-		// archetype set, the per-column layout, the entity-index capacity, and the
-		// sparse-section shape (store count and field identity). The archetype,
-		// component and sparse graph is rebuilt from code, not from the snapshot,
-		// the same contract as `restoreSparse`. A mismatch leaves the world untouched.
-		assertDenseMatchesLive(
-			sections.dense,
-			this._host.columnStore().archetypes,
-			this._host.entityIndexCapacity()
-		);
+		const saved = readSavedRows(sections.dense, host, this._host.entityIndexCapacity(), this._host);
+		const regions = this._matchRegions(saved.regions);
 		const sparse = this._checkSparse(sections.sparse);
+		const order =
+			sections.order === null ? null : this._checkOrder(parseVisitOrder(sections.order), sparse);
 		const storageSections = this._matchStorageSections(sections.storage);
 
-		// --- Mount: build the restored dense store (now safe to overwrite the
-		//     live backing) and hand it to the Store to adopt (the grow tail: a
-		//     view refresh, a high-water recovery and a republish). ---
-		// Restore at the live world's base. The snapshot carries none, so a world
-		// hosted inside a WASM memory reads a heap world's bytes and the reverse.
-		const restored = restoreColumnStore(sections.dense, this._host.bufferAllocator(), {
-			storeBase: this._host.columnStore().storeBase
-		});
-		this._host.mountRestoredDense(restored);
+		// A new archetype and a reserved row hold no game state, so a memory limit
+		// that throws here leaves the world as it was.
+		const ids = this._host.archetypesFor(saved.archetypes.map((a) => a.mask)) as number[];
+		const archs = this._host.archetypes();
+		for (let i = 0; i < ids.length; i++) {
+			const arch = archs[ids[i]];
+			arch.reserveRows(Math.max(0, saved.archetypes[i].ids.length - arch.length));
+		}
 
-		// --- Reconstruct the host-side rows, the allocator state and the tick ---
-		this._host.reconstructHostRows(host);
+		this._loadRows(saved, ids);
 		this._allocator.restoreHostState(host.freeIndices, host.entityAliveCount);
+		// Read again: the reserve above can move the backing.
+		this._host.regionBytes().forEach((live, i) => live.set(regions[i]));
 		this._host.setTick(host.tick);
 		const clock = this._host.frameClock();
 		clock.nextTick = host.clock.nextTick;
 		clock.accumulator = host.clock.accumulator;
-
-		// Every archetype's membership and length only changed, invalidate query
-		// caches and force the next descriptor publish.
 		this._host.invalidateCaches();
 
-		// Restore the sparse and relation half in place (rebuilds relation reverse
-		// indices). It was already validated above, so this only commits data.
-		this._applySparse(sparse);
+		this._applySparse(sparse, order);
 
 		// Last, so each store reads the restored world.
 		for (let i = 0; i < storageSections.length; i++) {
 			storageSections[i].provider.restore!(storageSections[i].bytes);
 		}
+	}
+
+	private _loadRows(saved: SavedRows, ids: readonly number[]): void {
+		const archs = this._host.archetypes();
+		for (let i = 0; i < archs.length; i++) archs[i].loadRows(undefined);
+		for (let i = 0; i < ids.length; i++) {
+			const arch = archs[ids[i]];
+			const { ids: rows, enabledCount, columns } = saved.archetypes[i];
+			arch.restoreHostRows(rows, enabledCount);
+			for (let c = 0; c < columns.length; c++) {
+				const { buffer, byteOffset } = arch.flatColumns[c].buf;
+				new Uint8Array(buffer, byteOffset, columns[c].length).set(columns[c]);
+			}
+		}
+
+		const issued = saved.generations.length;
+		const { entityArchetypes } = saved;
+		for (let i = 0; i < issued; i++)
+			if (entityArchetypes[i] !== UNASSIGNED) entityArchetypes[i] = ids[entityArchetypes[i]];
+		const before = this._allocator.highWater;
+		if (before > issued) {
+			this._host.entityArchetypes().fill(UNASSIGNED, issued, before);
+			this._host.entityRows().fill(UNASSIGNED, issued, before);
+		}
+		this._host.generations().set(saved.generations);
+		this._host.entityArchetypes().set(entityArchetypes);
+		this._host.entityRows().set(saved.entityRows);
+		this._allocator.setHighWater(issued);
+		this._allocator.publishLength();
+	}
+
+	private _matchRegions(saved: readonly Uint8Array[]): readonly Uint8Array[] {
+		const sizes = (list: readonly Uint8Array[]): string => list.map((r) => r.length).join(", ");
+		const live = this._host.regionBytes();
+		if (sizes(saved) !== sizes(live)) {
+			throw new ECSRestoreError(
+				`memory region mismatch: the snapshot holds regions of ${sizes(saved)} bytes, and this ` +
+					`world has ${sizes(live)}. Create this world with the regions of the saved one`
+			);
+		}
+		return saved;
+	}
+
+	private _checkOrder(order: VisitOrder, sparse: CheckedSparse): VisitOrder {
+		const same = (list: Uint32Array, members: Uint32Array): boolean => {
+			const a = list.slice().sort();
+			const b = members.slice().sort();
+			return a.length === b.length && a.every((index, i) => index === b[i]);
+		};
+		if (
+			order.sources.length !== this._host.relationStores().length ||
+			order.members.length !== sparse.members.length ||
+			!order.members.every((list, s) => same(list, sparse.members[s]))
+		) {
+			throw new ECSRestoreError("the visit order does not name the members of the sparse section");
+		}
+		return order;
 	}
 
 	/** Read-only validation of a `snapshotSparse` section (the framed
@@ -306,8 +421,8 @@ export class SnapshotService implements SnapshotHooks {
 		}
 		const sparse = bytes.subarray(8, 8 + sparseLen);
 		const relations = bytes.subarray(8 + sparseLen);
-		assertSparseStores(this._host.sparseStores(), sparse);
+		const members = assertSparseStores(this._host.sparseStores(), sparse);
 		assertRelations(this._host.relationStores(), relations);
-		return { sparse, relations };
+		return { sparse, relations, members };
 	}
 }

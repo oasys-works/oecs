@@ -541,9 +541,14 @@ class SolidViews implements ECSSolid {
 		host.store.onTransact(() => {
 			this._settled = false;
 			return () => {
-				if (this._settled) batch(() => this._views.forEach((view) => view.resync()));
+				if (this._settled) this._resync();
 			};
 		});
+		host.store.onRestore(() => this._resync());
+	}
+
+	private _resync(): void {
+		batch(() => this._views.forEach((view) => view.resync()));
 	}
 
 	component<S extends ComponentSchema, V>(

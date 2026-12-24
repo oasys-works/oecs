@@ -72,7 +72,8 @@ import {
 	type CanonicalTargetSetFn,
 	type MakeSourceID,
 	type OnDeleteTarget,
-	type RelationStoreView
+	type RelationStoreView,
+	type SourceOrder
 } from "../../core/ecs/relation";
 import { sortIds, sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
 
@@ -256,6 +257,22 @@ export abstract class RelationStore implements RelationStoreView {
 		for (const src of set) {
 			cb(unsafeCast<EntityID>(src));
 			if (--left === 0) return;
+		}
+	}
+
+	public sourceOrder(): SourceOrder[] {
+		const out: SourceOrder[] = [];
+		for (const [target, set] of this._reverse)
+			if (set.size > 1) out.push({ target, ids: Uint32Array.from(set) });
+		return out.sort((a, b) => a.target - b.target);
+	}
+
+	public applySourceOrder(orders: readonly SourceOrder[]): void {
+		for (const { target, ids } of orders) {
+			const set = this._reverse.get(target);
+			const ordered = new Set<number>(ids);
+			if (set === undefined || ordered.size !== set.size) continue;
+			if (ids.every((id) => set.has(id))) this._reverse.set(target, ordered);
 		}
 	}
 

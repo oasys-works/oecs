@@ -323,7 +323,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_STORAGES,
-		fields: ["_purgers", "_savers", "_storages"],
+		fields: ["_purgers", "_restoreHooks", "_savers", "_storages"],
 		reason:
 			"registerStorage fills both lists, and snapshotHost hands the list to the snapshot plugin. A split moves both with the seam."
 	},
@@ -350,7 +350,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_SAB,
-		fields: ["_bufferAllocator", "_columnStore", "_entityIndexCapacity"],
+		fields: ["_columnStore", "_entityIndexCapacity"],
 		reason:
 			"snapshotHost hands the live backing and the entity-index capacity to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away."
 	},
@@ -688,10 +688,10 @@ const ALLOWED: Allowed[] = [
 	},
 	{
 		from: S_SNAPSHOT,
-		to: O_SAB,
-		fields: ["_columnStore"],
+		to: O_STORAGES,
+		fields: ["_restoreHooks"],
 		reason:
-			"_mountRestoredDense swaps the live backing on a restore. Store-owned on purpose, because the snapshot service never writes a Store field."
+			"restore runs the hooks that a plugin or the host registered beside the storages. A split hands it the list."
 	},
 	{
 		from: S_RELATIONS,

@@ -150,7 +150,9 @@ export const STORE_PREFIX_REGIONS: readonly MechanismRegionSpec[] = [
 
 /** The bytes of the rings and of each consumer region. A grow moves them, so
  * ask again after one. */
-export function storeRegionBytes(store: ColumnStore): Uint8Array[] {
+export function storeRegionBytes(
+	store: Pick<ColumnStore, "buffer" | "view" | "storeBase">
+): Uint8Array[] {
 	const { buffer, view, storeBase } = store;
 	const out: Uint8Array[] = [];
 	for (const region of STORE_PREFIX_REGIONS) {

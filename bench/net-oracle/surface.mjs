@@ -2629,7 +2629,7 @@ export function pluginStorage(lib) {
 			const damaged = bytes.slice();
 			const view = new DataView(damaged.buffer);
 			const storageLen = view.getUint32(20, true);
-			const storageAt = damaged.length - storageLen;
+			const storageAt = damaged.length - view.getUint32(24, true) - storageLen;
 			const nameLen = view.getUint32(storageAt + 4, true);
 			view.setInt32(storageAt + 4 + 4 + nameLen + 4, 99, true);
 			const dst = scene(["probe.Kin"]);
@@ -2640,16 +2640,16 @@ export function pluginStorage(lib) {
 			]);
 			eq(what, "the record after the store refused", dst.stores[0].get(dst.es[0], "v"), 555);
 		}
-		// A legacy frame: the five-word header and no storage section.
+		// A legacy frame: the five-word header, no storage section and no visit order.
 		{
 			const plain = scene([]);
-			const v2 = plain.w.snapshots.capture();
-			const view = new DataView(v2.buffer, v2.byteOffset);
-			const storageLen = view.getUint32(20, true);
+			const v4 = plain.w.snapshots.capture();
+			const view = new DataView(v4.buffer, v4.byteOffset);
+			const tailLen = view.getUint32(20, true) + view.getUint32(24, true);
 			const clockLen = 12;
-			const body = v2.subarray(24, v2.length - storageLen - clockLen);
+			const body = v4.subarray(28, v4.length - tailLen - clockLen);
 			const v1 = new Uint8Array(20 + body.length);
-			v1.set(v2.subarray(0, 20));
+			v1.set(v4.subarray(0, 20));
 			const head = new DataView(v1.buffer);
 			head.setUint32(4, 1, true);
 			head.setUint32(16, view.getUint32(16, true) - clockLen, true);
