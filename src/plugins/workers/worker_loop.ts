@@ -30,11 +30,13 @@
  ***/
 
 import {
+	CTL_ANY_OF,
 	CTL_DONE,
 	CTL_DT,
 	CTL_EPOCH,
 	CTL_EXCLUDE,
 	CTL_FAILED,
+	CTL_HAS_ANY_OF,
 	CTL_HAS_EXCLUDE,
 	CTL_INCLUDE,
 	CTL_KERNEL,
@@ -170,6 +172,7 @@ interface Kernel {
 	stamp: number;
 	readonly masks: Uint32Array;
 	hasExclude: boolean;
+	hasAnyOf: boolean;
 	bound: BoundArchetype[];
 }
 
@@ -203,6 +206,7 @@ export function createWorkerRuntime(
 	const kernels: (Kernel | undefined)[] = [];
 	const include = new Uint32Array(COMPONENT_MASK_WORDS);
 	const exclude = new Uint32Array(COMPONENT_MASK_WORDS);
+	const anyOf = new Uint32Array(COMPONENT_MASK_WORDS);
 
 	function currentBuffer(): ArrayBufferLike {
 		return memory !== null ? memory.buffer : (sab as SharedArrayBuffer);
@@ -219,8 +223,9 @@ export function createWorkerRuntime(
 				args: new Array<unknown>((specs.length >> 1) + 3),
 				buffer: null,
 				stamp: -1,
-				masks: new Uint32Array(COMPONENT_MASK_WORDS * 2),
+				masks: new Uint32Array(COMPONENT_MASK_WORDS * 3),
 				hasExclude: false,
+				hasAnyOf: false,
 				bound: []
 			};
 			post({ type: "kernel", slot: message.slot });
@@ -278,18 +283,26 @@ export function createWorkerRuntime(
 	/** Re-read the masks the host wrote, and say whether they moved. */
 	function readMasks(kernel: Kernel): boolean {
 		const hasExclude = ctl[CTL_HAS_EXCLUDE] === 1;
-		let moved = hasExclude !== kernel.hasExclude;
+		const hasAnyOf = ctl[CTL_HAS_ANY_OF] === 1;
+		let moved = hasExclude !== kernel.hasExclude || hasAnyOf !== kernel.hasAnyOf;
 		for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
 			include[w] = ctl[CTL_INCLUDE + w] >>> 0;
 			exclude[w] = ctl[CTL_EXCLUDE + w] >>> 0;
-			if (kernel.masks[w] !== include[w] || kernel.masks[COMPONENT_MASK_WORDS + w] !== exclude[w]) {
+			anyOf[w] = ctl[CTL_ANY_OF + w] >>> 0;
+			if (
+				kernel.masks[w] !== include[w] ||
+				kernel.masks[COMPONENT_MASK_WORDS + w] !== exclude[w] ||
+				kernel.masks[COMPONENT_MASK_WORDS * 2 + w] !== anyOf[w]
+			) {
 				moved = true;
 			}
 		}
 		if (moved) {
 			kernel.masks.set(include, 0);
 			kernel.masks.set(exclude, COMPONENT_MASK_WORDS);
+			kernel.masks.set(anyOf, COMPONENT_MASK_WORDS * 2);
 			kernel.hasExclude = hasExclude;
+			kernel.hasAnyOf = hasAnyOf;
 		}
 		return moved;
 	}
@@ -307,6 +320,7 @@ export function createWorkerRuntime(
 				kernel.specs,
 				include,
 				kernel.hasExclude ? exclude : null,
+				kernel.hasAnyOf ? anyOf : null,
 				kernel.wantViews
 			);
 			kernel.buffer = buffer;

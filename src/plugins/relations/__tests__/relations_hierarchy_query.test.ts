@@ -363,11 +363,12 @@ describe(".hierarchy(R), cached, stable instances", () => {
 		expect(base.hierarchy(R)).toBe(base.hierarchy(R));
 	});
 
-	it("a maxDepth-limited hierarchy mints fresh (not cached)", () => {
+	it("a maxDepth-limited hierarchy is one stable instance for each depth", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const R = world.relations.register();
 		const base = world.query();
-		expect(base.hierarchy(R, 2)).not.toBe(base.hierarchy(R, 2));
+		expect(base.hierarchy(R, 2) === base.hierarchy(R, 2)).toBe(true);
+		expect(base.hierarchy(R, 2) === base.hierarchy(R, 3)).toBe(false);
 	});
 });
 

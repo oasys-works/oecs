@@ -40,8 +40,11 @@ export const CTL_INCLUDE = 4;
 /** The query's exclude mask, read only when `CTL_HAS_EXCLUDE` is one. */
 export const CTL_EXCLUDE = CTL_INCLUDE + COMPONENT_MASK_WORDS;
 export const CTL_HAS_EXCLUDE = CTL_EXCLUDE + COMPONENT_MASK_WORDS;
+/** The query's `or` mask, read only when `CTL_HAS_ANY_OF` is one. */
+export const CTL_ANY_OF = CTL_HAS_EXCLUDE + 1;
+export const CTL_HAS_ANY_OF = CTL_ANY_OF + COMPONENT_MASK_WORDS;
 
-const CTL_WORDS = CTL_HAS_EXCLUDE + 1;
+const CTL_WORDS = CTL_HAS_ANY_OF + 1;
 
 /** `dt`, as an index into a `Float64Array` over the same bytes. It sits above
  * every word above, on the next 8-byte boundary. */

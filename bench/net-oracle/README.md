@@ -58,6 +58,7 @@ node bench/net-oracle/run.mjs --memory   # the store base, the cap and the fixed
 node bench/net-oracle/run.mjs --workers  # one system of the net across a pool, and no suite
 node bench/net-oracle/run.mjs --transact # each tick fails, goes back and is retried, and no suite
 node bench/net-oracle/run.mjs --histories # a late load, a frame that throws and an undo, and no suite
+node bench/net-oracle/run.mjs --queries  # random queries against a plain model, and no suite
 node bench/net-oracle/mutants.mjs        # show that the oracle finds a bug
 node bench/net-oracle/mutants.mjs --only=split-end-short-by-one   # one mutant, while you write it
 
@@ -573,6 +574,64 @@ same world. It then runs the ticks after the save again. Each tick must equal th
   entity.
 - A bug that both runs share stays hidden here, because no arm has a model of the ECS.
 
+## The random queries
+
+`queries.mjs` composes random queries on random worlds, and compares each answer with a model of
+plain sets. The net composes each of its queries one time, over the shapes that it needs, so it
+never sees most compositions.
+
+For example, this run repeats one case. It prints the query, the first entity that differs, and a
+smaller case with the same difference:
+
+```
+node bench/net-oracle/run.mjs --queries --family=where --seed=7
+```
+
+Each family runs to its first difference, and the run then reports all of them. So a fault in one
+family doesn't hide a fault in another.
+
+| Family | What it runs | The fault that it holds |
+| --- | --- | --- |
+| `terms` | `and`, `not`, `or`, `optional`, `includeDisabled`, sparse terms, `andRelation`, `notRelation` and `hierarchy`, in a random order | - |
+| `where` | the same terms, and nested expressions in `where` | SAFE-26 |
+| `nested` | walks inside walks, in one world and in a second one. Some callbacks throw, and some walks stop early | SAFE-29 |
+| `mixed` | the walks of `nested`, each over a query with `where` | SAFE-26 and SAFE-29 |
+| `changed` | `changed()` in a system that skips some frames | - |
+| `ids` | the same queries, built again until the query ids pass 65,536. It then reads the first queries again, and new ones made from them | SAFE-30 |
+| `workers` | parallel systems below, near and above `minRows` | SAFE-80 |
+
+- **The model:** `query_model.mjs` imports nothing from the engine. An entity is a set of names, and
+  each term is one question about that set.
+- **The reads:** `forEachEntity`, `forEachIds`, `forEachArchetype`, `forEachColumns`, `some`,
+  `entityCount`, `archetypes`, `archetypeCount`, `firstEntity`, `singleEntity`, `forEachRelatedTo`,
+  `changed()` and the columns. A query gets each read that the docs allow on it.
+- **The order:** the layer compares it only where the engine promises one. `hierarchy` gives parents
+  first and then the entity index, `forEachRelatedTo` goes up by id, and `forEachIds` and
+  `firstEntity` follow `forEachEntity`.
+- **`changed()`:** a frame with writes alone has an exact answer. After a structural change the
+  answer may hold more, so the layer checks that no write is missing.
+- **Workers:** `where`, `includeDisabled` and each sparse, relation or `hierarchy` term must give a
+  `PARALLEL_ACCESS` error at registration, in both builds. Every other query must run, and right.
+- **Worlds:** some have thousands of entities, so a run of `forEachIds` ends in the middle of a
+  walk. Some have fillers between the components, so the components sit in different words of the
+  mask.
+- **Options:** `--family=name[,name]` picks families, `--seed=N` runs one seed, and `--soak` runs
+  more seeds and more wraps of the ids. `--queries=0` leaves the layer out of the suite.
+- **Floors:** a family fails if one of its terms never changed an answer.
+
+The layer leaves out what an open finding of `docs/API_AUDIT.md` already describes, and what the
+docs forbid:
+
+- A sparse component inside `where`. The docs say that `where` sees dense components only (SAFE-27).
+- `archetypes` on a query with a sparse or relation term, `forEachRelatedTo` on a `hierarchy` with a
+  depth, and an `or()` with no component (SAFE-28).
+- A walk whose callback changes the world (SAFE-31).
+- A disabled entity that loses its last dense component (SAFE-17).
+- `changed()` on the host after a system ran (SAFE-34), and on a tag (SAFE-35).
+- A write to an entity that is enabled again only after the reader ran (SAFE-32).
+- A query that requires nothing, in a world with an entity that has no dense component (SMALL-4).
+- A cycle in the relation of a `hierarchy`. The probe for the traversal guards holds it.
+
 ## The probes for the API surface
 
 `surface.mjs` holds the probes. Each one is small, and each one has an exact expected value. A probe
@@ -747,6 +806,39 @@ nonzero exit as a catch by the oracle.
 | the rebuild of a query keeps every archetype the mask picked | the archetype terms, against the model | oracle |
 | a derive of a query drops the archetype terms | the archetype terms, against the model | oracle |
 
+The mutants below break the query code, and each one names the family that finds it.
+`--all` runs every case against each mutant and names each case that finds it.
+
+| Mutant | Caught by | Kind |
+| --- | --- | --- |
+| a query whose one sparse term is a `not` ignores that term | the random queries, `terms` | oracle |
+| `forEachIds` gives the disabled entities of a query with a sparse `not` | the random queries, `terms` | oracle |
+| `forEachIds` ignores `includeDisabled` when a sparse term drives it | the random queries, `terms` | oracle |
+| `forEachIds` tests the driver twice, and the second sparse term never | the random queries, `terms` | oracle |
+| `forEachIds` drives from the largest store, so its order is not that of `forEachEntity` | the random queries, `terms` | oracle |
+| `forEachIds` skips one entity between two runs of ids | the random queries, `terms` | oracle |
+| a `forEachIds` inside another one writes over the ids of the outer run | the random queries, `nested` | oracle |
+| `forEachRelatedTo` ignores the `or` terms | the random queries, `terms` | oracle |
+| `forEachRelatedTo` gives disabled entities to a default query | the random queries, `terms` | oracle |
+| the entities of one depth come in the order of the walk, not by index | the random queries, `terms` | oracle |
+| a hierarchy counts a parent that died, or the entity that took its slot | the random queries, `terms` | oracle |
+| `or(A, B)` keeps the last component alone | the random queries, `terms` | oracle |
+| a term after `includeDisabled` turns it off | the random queries, `terms` | oracle |
+| `changed(A).or(B)` ignores the `or` | the random queries, `changed` | oracle |
+| `changed(A, B)` reports the writes of `A` alone | the random queries, `changed` | oracle |
+| the workers get no exclude mask, so they change what a `not` leaves out | the random queries, `workers` | oracle |
+| a worker compares the first 32 components alone | the random queries, `workers` | oracle |
+| a worker compares a signed mask, so ids 31, 63, 95 and 127 never match | the random queries, `workers` | oracle |
+| a worker ignores the `or` mask | the random queries, `workers` | oracle |
+| a parallel system accepts `where`, which a worker cannot run | the random queries, `workers` | oracle |
+| a sparse or relation walk ignores the `where` terms | the random queries, `where` | oracle |
+| the `where` answer of the first archetype is used for all of them | the random queries, `where` | oracle |
+| the key of a derived `not` keeps a few low bits, so two components share it | the random queries, `terms` | oracle |
+| `hierarchy(R, depth)` gives the query of the first depth | the net | oracle |
+| a default `forEachColumns` inside an `includeDisabled` one counts disabled rows | the random queries, `nested` | oracle |
+| the archetype of an `includeDisabled` walk counts enabled rows | the random queries, `terms` | oracle |
+| `cols.arch` counts enabled rows in an `includeDisabled` walk | the random queries, `terms` | oracle |
+
 ### The build that the battery uses
 
 The battery uses a development build by default. The guards of that build give more
@@ -869,8 +961,6 @@ more meaning to a successful run than it has:
 - **`addPhase` on the `startup` and the `fixed` loops.** The harness adds two phases to the
   `update` loop. The rule that a fixed-loop phase receives the fixed timestep has no cover here. A
   startup-loop phase from `addPhase` has none either.
-- **An archetype term on `forEachChunk`.** No guard reads the archetype terms there, and the row
-  grain of this harness reads a query with no term.
 - **The SAB command ring.** `installHostCommandSeam` takes a `ring` option.
   `HostCommandDispatcher` with the `ring_*_codec` factories decodes 15-byte slots from another
   thread into the same `applyHostCommand`. The harness drives the typed queue, which is the
@@ -889,8 +979,8 @@ more meaning to a successful run than it has:
   engine. The layer that a model could check is the lifecycle. `surface.mjs` checks that.
 - **`configureSet` with an ordering across sets.** `surface.mjs` uses a set with a shared run
   condition, and it does not order one set against another.
-- **A world with more than one `ECS` instance at one time.** `multi_world_isolation.test.ts` holds
-  that.
+- **Two `ECS` instances that change at one time.** The random queries walk one world inside a walk of
+  another, and change neither. `multi_world_isolation.test.ts` holds the rest.
 - **`registerTag` and `registerSparseTag`.** A tag that wants a name for the debug output goes
   through `registerComponent({}, { name })`, because `registerTag()` takes no options. Therefore the
   harness uses the second form, and the first form has no cover here.
@@ -908,9 +998,8 @@ more meaning to a successful run than it has:
   does not reach. The unit tests hold it.
 - **`ctx.removeResource`.** The simulation registers each resource one time, and a run that removed
   one would stop the gate that reads it.
-- **`Query.and`, `Query.or` and `optional` with more than one component, and `ChangedQuery.and`.** The
-  harness composes each query one verb at a time. The multi-argument forms fold through the same
-  single-term cache, so they take the same path.
+- **Two sets of query terms with one hash.** The query cache compares the masks after the hash, and no
+  case here finds two sets that share one.
 - **The checkpoints inside a tick, in a production build.** `setTrace` keeps an empty body there,
   so the sink of `world.mjs` never fires. The fingerprint at the end of each tick runs in both
   builds, and layer 2 runs in both builds. A fault that a production build alone shows gets the
@@ -1008,6 +1097,8 @@ this harness covers:
 | `worker-entry.mjs` | the worker entry of the oracle. It starts the loop from the bundle the host loaded, so a mutant reaches the worker half of the pool |
 | `surface.mjs` | the probes for the parts of the API that the simulation cannot reach, with a floor on the count of the assertions of each one |
 | `histories.mjs` | the random histories: a load into a later world, a frame that throws, and an undo |
+| `query_model.mjs` | the model of the random queries, their generators, and their text form. It imports nothing from the engine |
+| `queries.mjs` | the random queries: the reads, the families, the smaller case, and the floors |
 | `run.mjs` | the CLI: the selected suite, `--soak`, and one case |
 | `mutants.mjs` | injection of a bug, it proves that the oracle fails when it must. Its battery holds one case for the probes of the API surface, and that case is last. |
 | `oracle.test.mjs` | the same layers against the live TypeScript sources, through vitest |

@@ -51,9 +51,10 @@ import {
 	transactArms,
 	workersArm
 } from "./driver.mjs";
-import { FAULT_SITES } from "./world.mjs";
+import { FAULT_SITES, WORKER_URL } from "./world.mjs";
 import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
+import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { PROBES } from "./surface.mjs";
 
 // `registerIsA` and `registerChildOf` ship on the relations entry, not the
@@ -500,6 +501,19 @@ describe("the random histories", () => {
 		expect(r.faults.size).toBe(FRAME_FAULTS.length);
 		expect(r.rewind.ticks).toBeGreaterThan(0);
 		expect(r.undone).toBeGreaterThan(0);
+	});
+});
+
+describe("the random queries", () => {
+	it.each(Object.keys(FAMILIES))("%s: each answer equals the model", async (family) => {
+		const { cases, failures } = await queryArms(lib, {
+			families: [family],
+			scale: 0.25,
+			dev: true,
+			workerUrl: WORKER_URL
+		});
+		expect(failures.map((failure) => describeFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
 	});
 });
 

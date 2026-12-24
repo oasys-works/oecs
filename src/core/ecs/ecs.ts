@@ -75,7 +75,7 @@ import type { Phase, PhaseConfig, SchedulePhase } from "./phase";
 import type { Archetype, ArchetypeID } from "./archetype";
 import { assertDenseDef, composeQuery, Query, QueryBuilder } from "./query";
 import { QueryCache, type QueryResolver } from "./query_cache";
-import type { QueryTerms } from "./query_terms";
+import type { ArchetypeFilter } from "./query_terms";
 import { SystemContext } from "./system_context";
 import type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./entity";
 import { entityNotAliveError } from "./entity";
@@ -327,9 +327,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private readonly _scratchMask: BitSet = new BitSet();
 
 	private _nextQueryIdCounter: number = 0;
-	// All query-resolution caches, dedup + the shared composition maps, in
-	// one owner. See `QueryCache` in query_cache.ts for keying and id-space notes.
-	/** @internal Query-composition caches (QueryResolver seam), not public API. */
+	/** @internal The queries by mask set, not public API. */
 	public readonly caches: QueryCache = new QueryCache();
 
 	// --- SAB layout subscribers (e.g. a compute backend) ---
@@ -1751,26 +1749,20 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 	/** QueryResolver implementation, sparse-membership match path. */
 	public forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void {
-		this._store.forEachSparseMatch(include, exclude, anyOf, terms, denseArchetypes, cb);
+		this._store.forEachSparseMatch(filter, denseArchetypes, cb);
 	}
 
 	/** QueryResolver implementation, the sparse match in runs of ids. */
 	public forEachSparseIds(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void {
-		this._store.forEachSparseIds(include, exclude, anyOf, terms, denseArchetypes, cb);
+		this._store.forEachSparseIds(filter, denseArchetypes, cb);
 	}
 
 	/** QueryResolver implementation, backing sparse id of a relation, for the
@@ -1782,36 +1774,21 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	/** QueryResolver implementation, `(*, T)` wildcard match path. */
 	public forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void {
-		this._store.forEachTargetMatch(target, include, exclude, anyOf, terms, cb);
+		this._store.forEachTargetMatch(target, filter, cb);
 	}
 
 	/** QueryResolver implementation, depth-ordered hierarchy match path. */
 	public forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,
 		cb: (entityId: EntityID) => void
 	): void {
-		this._store.forEachHierarchyMatch(
-			include,
-			exclude,
-			anyOf,
-			terms,
-			denseArchetypes,
-			relation,
-			maxDepth,
-			cb
-		);
+		this._store.forEachHierarchyMatch(filter, denseArchetypes, relation, maxDepth, cb);
 	}
 
 	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): this {

@@ -1,16 +1,15 @@
 /***
- * The query host seam, the query resolver seam, and the one owner of every
- * query-resolution cache.
+ * The query host seam, the query resolver seam, and the cache of the queries
+ * that only a mask describes. A query built from another query is cached on
+ * that query, in `query.ts`.
  *
  * `Store` implements `QueryHost`. `ECS` implements `QueryResolver` and holds
  * one `QueryCache`. `query.ts` reaches both through the resolver it is
  * constructed with, and never names this file at run time except for the
  * `QueryCache` constructor `ECS` calls once per world.
  *
- * Every map here is append-only. A query is minted once per unique term set
- * and lives for the world's lifetime, so no entry is ever invalidated. The
- * one warm read is the composition-map hit a derive takes, which stays a
- * `Map.get` at the call site in `query.ts`.
+ * The map here is append-only. A query is minted once per unique mask set and
+ * lives for the world's lifetime, so no entry is ever invalidated.
  ***/
 
 import type { FrameTraceSink } from "./frame_trace";
@@ -20,9 +19,8 @@ import type { ComponentDef, ComponentHandle } from "./component";
 import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import type { BitSet } from "../../type_primitives";
-import type { ArchetypeTerm, QueryTerms } from "./query_terms";
+import type { ArchetypeFilter } from "./query_terms";
 import type { Query } from "./query";
-import type { ChangedQuery } from "./changed_query";
 import { bucketPush } from "./utils/arrays";
 
 /** The query-driver seam on `Store`, the typed contract behind the
@@ -61,28 +59,19 @@ export interface QueryHost {
 	 * interface stays the query driver's view of its host, and nothing else. */
 	/** Second query-match path: sparse-term intersection. */
 	forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void;
 	/** The second path in runs of ids. */
 	forEachSparseIds(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void;
 	/** Fourth query-match path: hierarchy depth ordering. */
 	forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,
@@ -97,59 +86,13 @@ export interface QueryCacheEntry {
 	query: Query<any>; // any: heterogeneous cache, different queries have different Defs tuples
 }
 
-/** One owner for every query-resolution cache. Previously the dedup
- * bucket map lived on `ECS` while `Query` populated the composition maps
- * declared on the resolver interface, ownership split across two modules.
- * All entries are structural (a query is minted once per unique term set and
- * lives for the world's lifetime. Components and queries are never
- * unregistered), so there is no invalidation lifecycle, the maps are
- * append-only. Key encodings are unchanged from the pre-extraction fields.
- *
- * The composition maps are exposed as readonly fields (not per-kind accessor
- * pairs): the mutation protocol is uniform (`get` → miss → build → `set`) and
- * hot enough that composition sites keep direct map access. The invariant
- * this class carries is single ownership, not access mediation. */
+/** The queries of a world, by mask set. A world has a bounded number of them,
+ * and each lives as long as the world. */
 export class QueryCache {
 	// Query deduplication: hash(include, exclude, anyOf) → bucket of cache
 	// entries. Multiple term sets can share a hash (collision), so each bucket
 	// is an array. `findDedup` equality-checks masks within the bucket.
 	private readonly _dedup = new Map<number, QueryCacheEntry[]>();
-
-	// Shared single-component composition caches. One Map per direction
-	// keyed by (parent_query_id << 16) | cid, replacing four nullable Maps per
-	// Query. Drops the per-Query Map footprint from O(#queries × 4) to O(4).
-	public readonly andSingle: Map<number, Query<any>> = new Map();
-	public readonly notSingle: Map<number, Query<any>> = new Map();
-	public readonly orSingle: Map<number, Query<any>> = new Map();
-	public readonly changedSingle: Map<number, ChangedQuery<any>> = new Map();
-	// Optional fetch-if-present composition cache, dense cid keying,
-	// same shape as the dense single caches above.
-	public readonly optionalSingle: Map<number, Query<any>> = new Map();
-	// Sparse-membership composition caches, same (parent_id << 16) | id
-	// keying, the id is a SparseComponentID (a separate id space), so these
-	// never collide with the dense maps.
-	public readonly andSparseSingle: Map<number, Query<any>> = new Map();
-	public readonly notSparseSingle: Map<number, Query<any>> = new Map();
-	// Relation-wildcard `(R, *)` composition caches, keyed
-	// (parent_id << 16) | relation_id, a separate Map from the sparse caches
-	// because a `andRelation(R)` query also carries the relation id for its
-	// `relationReads` access check.
-	public readonly andRelationSingle: Map<number, Query<any>> = new Map();
-	public readonly notRelationSingle: Map<number, Query<any>> = new Map();
-	// Include-disabled composition cache, keyed by parent query id so
-	// `q.includeDisabled()` returns a stable instance on repeated calls.
-	public readonly includeDisabledSingle: Map<number, Query<any>> = new Map();
-	// Hierarchy depth-ordering composition cache, keyed
-	// (parent_id << 16) | relation_id. Only the unbounded form is cached, a
-	// `maxDepth`-limited term adds a third key dimension and is the rarer
-	// shape, so it mints fresh (hierarchy queries are built at registration,
-	// not per tick).
-	public readonly hierarchySingle: Map<number, Query<any>> = new Map();
-	// Plugin archetype-term composition cache. A term is an object and carries
-	// no id, so this keys on the term itself and then on the parent query id.
-	// A `WeakMap` because the term belongs to the plugin and outlives nothing
-	// here: a term the plugin drops takes its queries with it.
-	public readonly whereSingle: WeakMap<ArchetypeTerm, Map<number, Query<any>>> = new WeakMap();
 
 	/** Dedup lookup: bucket scan with full mask equality. A bucket holds few
 	 * entries, so the scan is cheap. */
@@ -198,9 +141,6 @@ export interface QueryResolver {
 	noteScan(cid: number): void;
 	getQueryDirtyEpoch(): number;
 	nextQueryId(): number;
-	/** All query-resolution caches, dedup + composition. One owner. See
-	 * `QueryCache` for the per-map keying and id-space notes. */
-	readonly caches: QueryCache;
 	/** Second query-match path: drive iteration by sparse
 	 * membership rather than the archetype mask, yielding entities, sparse
 	 * members are scattered across archetypes, so there is no archetype-column
@@ -211,19 +151,13 @@ export interface QueryResolver {
 	 * `includeDisabled` widens the per-archetype row scan from enabled rows to
 	 * all rows. */
 	forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void;
 	/** `forEachSparseMatch` in runs of ids, one call for each run. */
 	forEachSparseIds(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void;
@@ -238,10 +172,7 @@ export interface QueryResolver {
 	 * `Query.forEachRelatedTo`. */
 	forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void;
 	/** Fourth query-match path: yield the matched entities (dense mask +
@@ -252,10 +183,7 @@ export interface QueryResolver {
 	 * (`HIERARCHY_UNBOUNDED` = no limit). Only entered via `Query.forEachEntity`
 	 * on a query carrying a `.hierarchy(R)` term. */
 	forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,

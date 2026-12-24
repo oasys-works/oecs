@@ -77,6 +77,30 @@ export function hot(lib) {
 		};
 		return loop(N, () => q.forEachColumns(cb));
 	});
+	add("query/nested_disabled", () => {
+		const { ecs, Pos, Vel, ids } = base();
+		ecs.disable(ids[0]);
+		const inner = ecs.query(Vel);
+		const onInner = (arch) => {
+			sink = arch.entityCount;
+		};
+		const onOuter = (arch) => {
+			inner.forEachArchetype(onInner);
+			sink = arch.entityCount;
+		};
+		const outer = ecs.query(Pos).includeDisabled();
+		return loop(N, () => outer.forEachArchetype(onOuter));
+	});
+	add("query/disabled_columns", () => {
+		const { ecs, Pos, ids } = base();
+		ecs.disable(ids[0]);
+		const q = ecs.query(Pos).includeDisabled();
+		const cb = (cols, count) => {
+			cols.mut(Pos).x[0] = count;
+			sink = cols.arch.entityCount;
+		};
+		return loop(N, () => q.forEachColumns(cb));
+	});
 	add("query/resolve_cached", () => {
 		const { ecs, Pos, Vel } = base();
 		return loop(N, () => {
@@ -90,6 +114,31 @@ export function hot(lib) {
 			sink = q.not(Tag);
 		});
 	});
+
+	add("query/compose_each_frame", () => {
+		const { ecs, Pos, Vel, Tag } = base();
+		const Mark = ecs.registerTag({ storage: "sparse" });
+		const term = lib.or(Vel, Tag);
+		const q = ecs.query(Pos);
+		return loop(N, () => {
+			sink = q.where(term).and(Mark).optional(Vel).includeDisabled().changed(Pos);
+		});
+	});
+	for (const walk of ["forEachEntity", "forEachIds"]) {
+		add(`query/sparse_where_${walk}`, () => {
+			const { ecs, Pos, Vel, Tag, ids } = base();
+			const Mark = ecs.registerTag({ storage: "sparse" });
+			ids.forEach((e, i) => {
+				if (i % 2 === 0) ecs.addComponent(e, Tag);
+				ecs.addComponent(e, Mark);
+			});
+			const q = ecs.query(Pos, Mark).where(lib.and(Vel, lib.not(Tag)));
+			const cb = (e) => {
+				sink = e;
+			};
+			return loop(100, () => q[walk](cb));
+		});
+	}
 
 	add("access/getField", () => {
 		const { ecs, Pos, ids } = base();
@@ -442,6 +491,22 @@ export function leaks(lib) {
 		const { ecs, Pos, Tag, arena } = world();
 		const cycle = () => {
 			sink = ecs.query(Pos).not(Tag).includeDisabled();
+		};
+		return { arena, cycle };
+	});
+	add("leak/query_bounded_hierarchy", () => {
+		const { ecs, Pos, Tag, arena } = world();
+		const R = ecs.relations.register();
+		const cycle = () => {
+			sink = ecs.query(Pos).hierarchy(R, 2).not(Tag);
+		};
+		return { arena, cycle };
+	});
+	add("leak/query_fresh_where", () => {
+		const { ecs, Pos, Tag, arena } = world();
+		const held = lib.or(Pos, Tag);
+		const cycle = () => {
+			sink = ecs.query(Pos).where(lib.not(Tag)).where(held).not(Tag).changed(Pos);
 		};
 		return { arena, cycle };
 	});

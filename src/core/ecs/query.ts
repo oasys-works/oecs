@@ -63,7 +63,7 @@
  ***/
 
 import type { Archetype, ArchetypeView } from "./archetype";
-import { _setIterAllRows } from "./archetype";
+import { allRowsOf } from "./archetype";
 import type { EntityID, ReadonlyEntityIDArray } from "./entity";
 import {
 	isSparseDef,
@@ -81,18 +81,29 @@ import { ECSError, ECS_ERROR } from "./utils/error";
 import { accessCheck } from "./access_check";
 import { DEV } from "../../dev_flag";
 import {
+	ArchetypeFilter,
 	HIERARCHY_UNBOUNDED,
 	NO_TERMS,
 	appendOptional,
 	appendRelation,
 	appendSparse,
-	deriveTerms,
-	termCacheKey
+	deriveTerms
 } from "./query_terms";
 import type { ArchetypeTerm, HierarchyTerm, QueryTerms } from "./query_terms";
 import type { QueryResolver } from "./query_cache";
 import { ChunkColumns } from "./chunk_columns";
 import { ChangedQuery } from "./changed_query";
+
+// The low part of a key in `_derived`. The rest is a component or relation id.
+const AND = 0;
+const NOT = 1;
+const OR = 2;
+const OPTIONAL = 3;
+const CHANGED = 4;
+const AND_RELATION = 5;
+const NOT_RELATION = 6;
+const HIERARCHY = 7;
+const VERBS = 8;
 
 export class Query<Defs extends readonly ComponentDef[]> {
 	private readonly _archetypes: Archetype[];
@@ -112,9 +123,14 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	// does N immediate `addComponent` calls used to write N×Q dirty bits,
 	// now writes N integers.
 	private _lastSeenEpoch: number = -1;
-	// Stable id minted by the resolver. Combined with a component id into
-	// (id << 16) | cid to key the resolver's shared single-component caches.
+	// Stable id minted by the resolver. No cache uses it as a key.
 	public readonly id: number;
+	// Kept here and not in a map of the world, so a dropped query frees them.
+	private _derived: Map<number, Query<any> | ChangedQuery<any>> | null = null;
+	private _derivedWhere: WeakMap<ArchetypeTerm, Query<any>> | null = null;
+	private _derivedToDepth: Map<RelationDef, Map<number, Query<any>>> | null = null;
+	private _derivedDisabled: Query<any> | null = null;
+	private readonly _filter: ArchetypeFilter;
 	// The non-dense terms, one frozen record (see `QueryTerms`). A query that
 	// declares none holds the shared `NO_TERMS`, which is the identity
 	// `_carryNondense` tests. No term here touches the dense mask, so a derived
@@ -148,6 +164,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		this.id = id;
 		this.terms = terms;
 		this.includesDisabled = terms.includesDisabled;
+		this._filter = new ArchetypeFilter(include, exclude, anyOf, terms);
+	}
+
+	private _remember<Q extends Query<any> | ChangedQuery<any>>(key: number, query: Q): Q {
+		(this._derived ??= new Map()).set(key, query);
+		return query;
 	}
 
 	/** Guard the dense-only methods `entityCount`, `archetypeCount`, `forEachArchetype`,
@@ -255,9 +277,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	}
 
 	/** Total entity count across all matching archetypes, enabled rows only by
-	 * default, or all rows when `includeDisabled`. Reads the partition
-	 * fields directly (not the archetype's flag-dependent `entityCount`
-	 * getter). */
+	 * default, or all rows when `includeDisabled`. */
 	public get entityCount(): number {
 		if (DEV) this._assertDenseOnly("entityCount");
 		const archs = this.nonEmptyArchs();
@@ -279,6 +299,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	public get archetypes(): readonly ArchetypeView<Defs>[] {
 		if (DEV) this._assertNoArchetypeTerm("archetypes");
+		if (this.includesDisabled) return this._archetypes.map(allRowsOf);
 		return this._archetypes;
 	}
 
@@ -314,17 +335,16 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	public and<D extends ComponentDef[]>(...comps: D): Query<[...Defs, ...D]> {
 		if (comps.length === 1) {
 			const cid = comps[0].id;
-			const key = ((this.id << 16) | cid) >>> 0;
-			const cached = this._resolver.caches.andSingle.get(key);
+			const key = cid * VERBS + AND;
+			const cached = this._derived?.get(key);
 			if (cached !== undefined) return cached as Query<[...Defs, ...D]>;
 			return this._andMiss(comps[0], cid, key) as Query<[...Defs, ...D]>;
 		}
 		// Multi-arg: fold through the single-arg cached path one id at a time, so
 		// every prefix is cached and `and(A, B)` is the same instance as the chained
 		// `and(A).and(B)`. Without the fold a receiver carrying non-dense terms
-		// (optional and sparse) mints a fresh Query + query-id on every call via
-		// `_carryNondense`, the GC churn and query-id climb toward
-		// `CACHE_KEY_HALF_LIMIT` already fixed for a sparse term.
+		// (optional and sparse) mints a fresh Query on every call via
+		// `_carryNondense`.
 		let q: Query<any> = this;
 		for (let i = 0; i < comps.length; i++) q = q.and(comps[i]);
 		return q as Query<[...Defs, ...D]>;
@@ -338,9 +358,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * `_orMiss` and `_changedMiss`. */
 	private _andMiss(def: ComponentDef, cid: number, key: number): Query<any> {
 		if (isSparseDef(def)) {
-			const sparse = this._andSparseOne(sparseIdOf(def));
-			this._resolver.caches.andSingle.set(key, sparse);
-			return sparse;
+			return this._remember(
+				key,
+				this._deriveSparse(
+					appendSparse(this.terms.sparseIncludes, sparseIdOf(def)),
+					this.terms.sparseExcludes
+				)
+			);
 		}
 		const newInclude = this.include.copy();
 		const newDefs = this.defs.slice() as ComponentDef[];
@@ -351,16 +375,15 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		const result = this._carryNondense(
 			this._resolver.resolveQuery(newInclude, this._exclude, this._anyOf, newDefs)
 		);
-		this._resolver.caches.andSingle.set(key, result);
-		return result;
+		return this._remember(key, result);
 	}
 
 	/** Exclude archetypes that have any of these components. */
 	public not(...comps: ComponentDef[]): Query<Defs> {
 		if (comps.length === 1) {
 			const cid = comps[0].id;
-			const key = ((this.id << 16) | cid) >>> 0;
-			const cached = this._resolver.caches.notSingle.get(key);
+			const key = cid * VERBS + NOT;
+			const cached = this._derived?.get(key);
 			if (cached !== undefined) return cached as Query<Defs>;
 			return this._notMiss(comps[0], cid, key);
 		}
@@ -374,49 +397,20 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** @internal, cold cache-miss path for single-arg `not`. See `_andMiss`. */
 	private _notMiss(def: ComponentDef, cid: number, key: number): Query<Defs> {
 		if (isSparseDef(def)) {
-			const sparse = this._notSparseOne(sparseIdOf(def));
-			this._resolver.caches.notSingle.set(key, sparse);
-			return sparse;
+			return this._remember(
+				key,
+				this._deriveSparse(
+					this.terms.sparseIncludes,
+					appendSparse(this.terms.sparseExcludes, sparseIdOf(def))
+				)
+			);
 		}
 		const newExclude = this._exclude ? this._exclude.copy() : new BitSet();
 		newExclude.set(cid);
 		const result = this._carryNondense(
 			this._resolver.resolveQuery(this.include, newExclude, this._anyOf, this.defs)
 		) as Query<Defs>;
-		this._resolver.caches.notSingle.set(key, result);
-		return result;
-	}
-
-	/** The sparse half of `and`, cached on `(parent_id, sparseId)`. A sparse term
-	 * doesn't touch the dense mask, so the derived query reuses this one's live
-	 * archetype list. It is iterated via `forEachEntity`, never
-	 * `forEachArchetype` (sparse members are scattered within archetypes, so
-	 * there is no SoA column span to yield). */
-	private _andSparseOne(sid: number): Query<Defs> {
-		const key = termCacheKey(this.id, sid);
-		const cache = this._resolver.caches.andSparseSingle;
-		const cached = cache.get(key);
-		if (cached !== undefined) return cached as Query<Defs>;
-		const result = this._deriveSparse(
-			appendSparse(this.terms.sparseIncludes, sid),
-			this.terms.sparseExcludes
-		);
-		cache.set(key, result);
-		return result;
-	}
-
-	/** The sparse half of `not`, mirrors `_andSparseOne`. */
-	private _notSparseOne(sid: number): Query<Defs> {
-		const key = termCacheKey(this.id, sid);
-		const cache = this._resolver.caches.notSparseSingle;
-		const cached = cache.get(key);
-		if (cached !== undefined) return cached as Query<Defs>;
-		const result = this._deriveSparse(
-			this.terms.sparseIncludes,
-			appendSparse(this.terms.sparseExcludes, sid)
-		);
-		cache.set(key, result);
-		return result;
+		return this._remember(key, result);
 	}
 
 	/** Build a derived query carrying new sparse terms. Reuses this query's
@@ -457,8 +451,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * way every other non-dense term is threaded.
 	 *
 	 * What it costs. One predicate call per archetype, per query, at the
-	 * rebuild the store's dirty epoch triggers. `forEachArchetype`, `forEachColumns` and
-	 * `forEachEntity` are untouched: they walk the list the rebuild produced.
+	 * rebuild the store's dirty epoch triggers. A walk over that list pays nothing
+	 * more. A walk that a sparse or relation term drives asks once for each
+	 * archetype it meets, and the query keeps the answer.
 	 *
 	 * What it refuses. `archetypeCount`, `archetypes` and `excludeWords` all
 	 * answer from the unfiltered dense list, so a term-carrying query refuses
@@ -466,13 +461,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 *
 	 * Cached per (term, parent query), so a repeated call gives one instance. */
 	public where(term: ArchetypeTerm): Query<Defs> {
-		const cache = this._resolver.caches.whereSingle;
-		let byQuery = cache.get(term);
-		if (byQuery === undefined) {
-			byQuery = new Map();
-			cache.set(term, byQuery);
-		}
-		const cached = byQuery.get(this.id);
+		const cached = this._derivedWhere?.get(term);
 		if (cached !== undefined) return cached as Query<Defs>;
 		const result = new Query<Defs>(
 			this._archetypes,
@@ -484,7 +473,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			this._resolver.nextQueryId(),
 			deriveTerms(this.terms, { archetypeTerms: [...this.terms.archetypeTerms, term] })
 		);
-		byQuery.set(this.id, result);
+		(this._derivedWhere ??= new WeakMap()).set(term, result);
 		return result;
 	}
 
@@ -506,9 +495,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	}
 
 	private _andRelationOne(def: RelationDef): Query<Defs> {
-		const key = termCacheKey(this.id, def as unknown as number);
-		const cache = this._resolver.caches.andRelationSingle;
-		const cached = cache.get(key);
+		const key = (def as unknown as number) * VERBS + AND_RELATION;
+		const cached = this._derived?.get(key);
 		if (cached !== undefined) return cached as Query<Defs>;
 		const sid = this._resolver.relationBackingSparseId(def, "query.andRelation");
 		const result = this._deriveRelation(
@@ -517,8 +505,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			appendRelation(this.terms.relationIncludes, def),
 			this.terms.relationExcludes
 		);
-		cache.set(key, result);
-		return result;
+		return this._remember(key, result);
 	}
 
 	/** Exclude the `(R, *)` wildcard: drop sources that hold any target
@@ -532,9 +519,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	}
 
 	private _notRelationOne(def: RelationDef): Query<Defs> {
-		const key = termCacheKey(this.id, def as unknown as number);
-		const cache = this._resolver.caches.notRelationSingle;
-		const cached = cache.get(key);
+		const key = (def as unknown as number) * VERBS + NOT_RELATION;
+		const cached = this._derived?.get(key);
 		if (cached !== undefined) return cached as Query<Defs>;
 		const sid = this._resolver.relationBackingSparseId(def, "query.notRelation");
 		const result = this._deriveRelation(
@@ -543,8 +529,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			this.terms.relationIncludes,
 			appendRelation(this.terms.relationExcludes, def)
 		);
-		cache.set(key, result);
-		return result;
+		return this._remember(key, result);
 	}
 
 	/** Build a derived query carrying new relation-wildcard terms. Threads the
@@ -593,7 +578,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * `and`, `not` and `or` like the sparse terms (`_carryNondense`).
 	 *
 	 * `Defs` is unchanged, `R` is an ordering, not a required component (like
-	 * `not` and `or`). Returns a new query. The unbounded form is cached. */
+	 * `not` and `or`). Returns a new (cached) query, one for each depth. */
 	public hierarchy(
 		relation: RelationDef<"exclusive">,
 		maxDepth: number = HIERARCHY_UNBOUNDED
@@ -616,20 +601,19 @@ export class Query<Defs extends readonly ComponentDef[]> {
 				);
 			}
 		}
-		// Cache only the unbounded form (the common case): a `maxDepth`-limited
-		// term adds a third key dimension to the `(parent_id, relation_id)` packing,
-		// and is the rarer shape, a hierarchy query is built once at system
-		// registration (not per tick), so minting a bounded one fresh costs nothing.
 		if (maxDepth === HIERARCHY_UNBOUNDED) {
-			const key = termCacheKey(this.id, relation as unknown as number);
-			const cache = this._resolver.caches.hierarchySingle;
-			const cached = cache.get(key);
+			const key = (relation as unknown as number) * VERBS + HIERARCHY;
+			const cached = this._derived?.get(key);
 			if (cached !== undefined) return cached as Query<Defs>;
-			const result = this._deriveHierarchy({ relation, maxDepth });
-			cache.set(key, result);
-			return result;
+			return this._remember(key, this._deriveHierarchy({ relation, maxDepth }));
 		}
-		return this._deriveHierarchy({ relation, maxDepth });
+		const byRelation = (this._derivedToDepth ??= new Map());
+		let byDepth = byRelation.get(relation);
+		if (byDepth === undefined) byRelation.set(relation, (byDepth = new Map()));
+		let result = byDepth.get(maxDepth);
+		if (result === undefined)
+			byDepth.set(maxDepth, (result = this._deriveHierarchy({ relation, maxDepth })));
+		return result as Query<Defs>;
 	}
 
 	/** Build a derived query carrying a hierarchy ordering term. Reuses this
@@ -678,14 +662,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			accessCheck.assertRelationReadAny();
 			this._assertRelationAccess();
 		}
-		this._resolver.forEachTargetMatch(
-			target,
-			this.include,
-			this._exclude,
-			this._anyOf,
-			this.terms,
-			cb
-		);
+		this._resolver.forEachTargetMatch(target, this._filter, cb);
 	}
 
 	/** Add optional fetch-if-present terms. Does not narrow the matched
@@ -713,17 +690,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return q;
 	}
 
-	/** One-id `optional` composition, cached on `(parent_id << 16) | cid` in the
-	 * resolver's shared single-term map (dense cid < 128, same packing as the
-	 * `and`, `not` and `or` caches). */
+	/** One-id `optional` composition, cached like the `and`, `not` and `or` ones. */
 	private _optionalOne(cid: number): Query<Defs> {
-		const key = ((this.id << 16) | cid) >>> 0;
-		const cache = this._resolver.caches.optionalSingle;
-		const cached = cache.get(key);
+		const key = cid * VERBS + OPTIONAL;
+		const cached = this._derived?.get(key);
 		if (cached !== undefined) return cached as Query<Defs>;
-		const result = this._deriveOptional(appendOptional(this.terms.optionalTerms, cid));
-		cache.set(key, result);
-		return result;
+		return this._remember(key, this._deriveOptional(appendOptional(this.terms.optionalTerms, cid)));
 	}
 
 	/** Build a derived query carrying new optional terms. Reuses this query's
@@ -745,15 +717,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** Opt this query back in to disabled entities. By default a query
 	 * excludes disabled entities (the iteration bound `arch.entityCount` is the
 	 * enabled-row count). The returned (cached) query spans disabled rows too:
-	 * `forEachArchetype` publishes the all-rows flag so the SoA loop's `arch.entityCount`
+	 * `forEachArchetype` gives an archetype whose `arch.entityCount`
 	 * reports `length`, and `entityCount` and `forEachEntity` widen accordingly. Does not
 	 * touch the dense mask, so it reuses this query's live archetype list and is
 	 * carried through `and`, `not` or `or` like the sparse or optional terms. */
 	public includeDisabled(): Query<Defs> {
 		if (this.includesDisabled) return this;
-		const cache = this._resolver.caches.includeDisabledSingle;
-		const cached = cache.get(this.id);
-		if (cached !== undefined) return cached as Query<Defs>;
+		if (this._derivedDisabled !== null) return this._derivedDisabled as Query<Defs>;
 		const result = new Query<Defs>(
 			this._archetypes,
 			this.defs,
@@ -764,7 +734,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			this._resolver.nextQueryId(),
 			deriveTerms(this.terms, { includesDisabled: true })
 		);
-		cache.set(this.id, result);
+		this._derivedDisabled = result;
 		return result;
 	}
 
@@ -772,19 +742,17 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
-		// Include-disabled iteration: publish the all-rows flag so the SoA
-		// loop's `arch.entityCount` spans disabled rows, restoring the previous
-		// flag after (re-entrancy-safe). Kept off the default hot path entirely.
+		// Kept off the default hot path entirely.
 		if (this.includesDisabled) {
-			this._forEachIncludeDisabled(cb);
+			this._forEachAllRows(cb);
 			return;
 		}
-		// Default path: inline `_forEachInner`'s body rather than delegate.
+		// Default path: its own body, not a shared delegate.
 		// `forEachArchetype` is a megamorphic call site (every system passes a distinct
 		// `cb`), so V8 will not inline the delegate, the extra stack frame is a
-		// real per-call cost on `forEachArchetype`-call-bound loops. Keep this body
-		// byte-identical to `_forEachInner`. Do not "dry it up" back into a
-		// delegate hop (that hop is exactly the regression this restores).
+		// real per-call cost on `forEachArchetype`-call-bound loops. Do not "dry it
+		// up" back into a delegate hop (that hop is exactly the regression this
+		// restores).
 		if (DEV) {
 			this._assertDenseOnly("forEachArchetype");
 			// Publish this query's optional terms as the active scope so
@@ -811,19 +779,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		const archs = this.nonEmptyArchs();
 		for (let i = 0; i < archs.length; i++) {
 			cb(archs[i]);
-		}
-	}
-
-	/** @internal, cold `includeDisabled` wrapper for `forEachArchetype`, split out
-	 * so the all-rows flag dance (`_setIterAllRows` inside a `finally`) stays
-	 * out of `forEachArchetype`'s inlined hot body. The default (enabled-only) query never
-	 * reaches here, so V8 leaves this uninlined and `forEachArchetype` shrinks accordingly. */
-	private _forEachIncludeDisabled(cb: (arch: ArchetypeView<Defs>) => void): void {
-		const prev = _setIterAllRows(true);
-		try {
-			this._forEachInner(cb);
-		} finally {
-			_setIterAllRows(prev);
 		}
 	}
 
@@ -856,30 +811,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
-		// Include-disabled iteration: publish the all-rows flag so each
-		// archetype's `entityCount` spans its disabled tail, then restore it
-		// (re-entrancy-safe). Mirrors `forEachArchetype` and `some`, every dense
-		// iterator honours `includeDisabled()`. Kept off the default hot path.
-		if (this.includesDisabled) {
-			const prev = _setIterAllRows(true);
-			try {
-				this._forEachColumnsInner(cb);
-			} finally {
-				_setIterAllRows(prev);
-			}
-			return;
-		}
-		this._forEachColumnsInner(cb);
-	}
-
-	/** @internal, shared body for `forEachColumns`'s default and `includeDisabled`
-	 * paths. The `ChunkColumns` cursor is allocated per call (a small object whose
-	 * cost does not scale with the per-row work) rather than cached on the query, so
-	 * a nested `forEachColumns` on the same query gets its own cursor instead of
-	 * re-pointing the outer pass's `arch` and `tick`. The per-(archetype, component)
-	 * column-group caches that actually matter for allocation live on the
-	 * `Archetype`, untouched. */
-	private _forEachColumnsInner(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
+		// The `ChunkColumns` cursor is allocated per call (a small object whose
+		// cost does not scale with the per-row work) rather than cached on the query, so
+		// a nested `forEachColumns` on the same query gets its own cursor instead of
+		// re-pointing the outer pass's `arch` and `tick`. The per-(archetype, component)
+		// column-group caches that actually matter for allocation live on the
+		// `Archetype`, untouched.
+		const all = this.includesDisabled;
 		const view = new ChunkColumns<Defs>();
 		view.tick = this._resolver.getChangeTick();
 		view.since = this._resolver.getLastRunTick();
@@ -891,10 +829,11 @@ export class Query<Defs extends readonly ComponentDef[]> {
 				const archs = this.nonEmptyArchs();
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
-					view.arch = arch;
+					view["_arch"] = arch;
+					view.arch = all ? allRowsOf(arch) : arch;
 					arch.iterDepth++;
 					try {
-						cb(view, arch.entityCount);
+						cb(view, all ? arch.length : arch.enabledCount);
 					} finally {
 						arch.iterDepth--;
 					}
@@ -906,8 +845,10 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 		const archs = this.nonEmptyArchs();
 		for (let i = 0; i < archs.length; i++) {
-			view.arch = archs[i];
-			cb(view, archs[i].entityCount);
+			const arch = archs[i];
+			view["_arch"] = arch;
+			view.arch = all ? allRowsOf(arch) : arch;
+			cb(view, all ? arch.length : arch.enabledCount);
 		}
 	}
 
@@ -923,22 +864,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 */
 	public some(cb: ((arch: ArchetypeView<Defs>) => boolean) & DenseOnly<Defs[number]>): boolean;
 	public some(cb: (arch: ArchetypeView<Defs>) => boolean): boolean {
-		if (this.includesDisabled) {
-			const prev = _setIterAllRows(true);
-			try {
-				return this._someInner(cb);
-			} finally {
-				_setIterAllRows(prev);
-			}
-		}
-		return this._someInner(cb);
-	}
-
-	/** @internal, shared body for `some`'s default and
-	 * `includeDisabled` paths. Same dev-mode optional-term scope as
-	 * `forEachArchetype`. */
-	private _someInner(cb: (arch: ArchetypeView<Defs>) => boolean): boolean {
+		const all = this.includesDisabled;
 		if (DEV) {
+			// Same optional-term scope as `forEachArchetype`.
 			this._assertDenseOnly("some");
 			accessCheck.enterOptionalScope(this.terms.optionalTerms);
 			try {
@@ -947,7 +875,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 					const arch = archs[i];
 					arch.iterDepth++;
 					try {
-						if (cb(arch)) return true;
+						if (cb(all ? allRowsOf(arch) : arch)) return true;
 					} finally {
 						arch.iterDepth--;
 					}
@@ -959,16 +887,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 		const archs = this.nonEmptyArchs();
 		for (let i = 0; i < archs.length; i++) {
-			if (cb(archs[i])) return true;
+			if (cb(all ? allRowsOf(archs[i]) : archs[i])) return true;
 		}
 		return false;
 	}
 
-	/** @internal, the `includeDisabled` delegate for `forEachArchetype`. The
-	 * default (enabled-only) path inlines this body directly into `forEachArchetype`
-	 * to dodge a megamorphic delegate hop. This copy survives only for the
-	 * rare all-rows path, which needs the `_setIterAllRows` `finally` wrap. */
-	private _forEachInner(cb: (arch: ArchetypeView<Defs>) => void): void {
+	/** @internal, `forEachArchetype` for an `includeDisabled` query. */
+	private _forEachAllRows(cb: (arch: ArchetypeView<Defs>) => void): void {
 		if (DEV) {
 			this._assertDenseOnly("forEachArchetype");
 			// Publish this query's optional terms as the active scope so
@@ -982,7 +907,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 					const arch = archs[i];
 					arch.iterDepth++;
 					try {
-						cb(arch);
+						cb(allRowsOf(arch));
 					} finally {
 						arch.iterDepth--;
 					}
@@ -994,7 +919,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 		const archs = this.nonEmptyArchs();
 		for (let i = 0; i < archs.length; i++) {
-			cb(archs[i]);
+			cb(allRowsOf(archs[i]));
 		}
 	}
 
@@ -1026,10 +951,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (this.terms.hierarchyTerm !== null) {
 			if (DEV) accessCheck.assertRelationRead(this.terms.hierarchyTerm.relation);
 			this._resolver.forEachHierarchyMatch(
-				this.include,
-				this._exclude,
-				this._anyOf,
-				this.terms,
+				this._filter,
 				this.nonEmptyArchs(),
 				this.terms.hierarchyTerm.relation,
 				this.terms.hierarchyTerm.maxDepth,
@@ -1037,14 +959,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			);
 			return;
 		}
-		this._resolver.forEachSparseMatch(
-			this.include,
-			this._exclude,
-			this._anyOf,
-			this.terms,
-			this.nonEmptyArchs(),
-			cb
-		);
+		this._resolver.forEachSparseMatch(this._filter, this.nonEmptyArchs(), cb);
 	}
 
 	/** `forEachEntity` in runs. The same entities in the same order, given as a
@@ -1071,14 +986,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			if (ids.length > 0) cb(ids, ids.length);
 			return;
 		}
-		this._resolver.forEachSparseIds(
-			this.include,
-			this._exclude,
-			this._anyOf,
-			this.terms,
-			this.nonEmptyArchs(),
-			cb
-		);
+		this._resolver.forEachSparseIds(this._filter, this.nonEmptyArchs(), cb);
 	}
 
 	/** @internal, used by ChangedQuery. Rebuild non-empty archetype list if the
@@ -1119,10 +1027,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 		const src = this._archetypes;
 		const dst: Archetype[] = [];
-		// Filter on the partition field directly, not the flag-dependent
-		// `entityCount` getter: a default query keeps archetypes with
+		// Filter on the partition field directly: a default query keeps archetypes with
 		// ≥1 *enabled* row. An `includeDisabled` query keeps any with ≥1 row
-		// (so an all-disabled archetype still iterates). Independent of order and of the flag.
+		// (so an all-disabled archetype still iterates). Independent of order.
 		if (this.includesDisabled) {
 			for (let i = 0; i < src.length; i++) {
 				if (src[i].totalCount > 0) dst.push(src[i]);
@@ -1162,15 +1069,15 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (DEV) assertDenseDefs(comps, "or");
 		if (comps.length === 1) {
 			const cid = comps[0].id;
-			const key = ((this.id << 16) | cid) >>> 0;
-			const cached = this._resolver.caches.orSingle.get(key);
+			const key = cid * VERBS + OR;
+			const cached = this._derived?.get(key);
 			if (cached !== undefined) return cached as Query<Defs>;
 			return this._orMiss(cid, key);
 		}
 		// Fold through the single-arg cached path. Successive `or` calls
 		// union into one anyOf mask (single-arg copies the mask and adds the bit),
 		// so `or(A, B)` ≡ `or(A).or(B)`, "match at least one of {A,B}",
-		// and is now cached and stable instead of minting a query-id per call.
+		// and is cached and stable.
 		let q: Query<Defs> = this;
 		for (let i = 0; i < comps.length; i++) q = q.or(comps[i]);
 		return q;
@@ -1183,8 +1090,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		const result = this._carryNondense(
 			this._resolver.resolveQuery(this.include, this._exclude, newAnyOf, this.defs)
 		) as Query<Defs>;
-		this._resolver.caches.orSingle.set(key, result);
-		return result;
+		return this._remember(key, result);
 	}
 
 	/** Create a ChangedQuery that filters archetypes by change tick.
@@ -1207,8 +1113,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (DEV) assertDenseDefs(defs, "changed");
 		if (defs.length === 1) {
 			const cid = defs[0].id;
-			const key = ((this.id << 16) | cid) >>> 0;
-			const cached = this._resolver.caches.changedSingle.get(key);
+			const key = cid * VERBS + CHANGED;
+			const cached = this._derived?.get(key);
 			if (cached !== undefined) return cached as ChangedQuery<Defs>;
 			return this._changedMiss(cid, key);
 		}
@@ -1219,9 +1125,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** @internal, cold cache-miss path for single-arg `changed`. See `_andMiss`. */
 	private _changedMiss(cid: number, key: number): ChangedQuery<Defs> {
-		const result = new ChangedQuery<Defs>(this, [cid]);
-		this._resolver.caches.changedSingle.set(key, result);
-		return result;
+		return this._remember(key, new ChangedQuery<Defs>(this, [cid]));
 	}
 
 	/** @internal, reads lastRunTick from the resolver (ECS). */

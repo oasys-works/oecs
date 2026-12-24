@@ -54,6 +54,7 @@ export interface ParallelPlan {
 	readonly query: Query<any>;
 	readonly include: Uint32Array;
 	readonly exclude: Uint32Array | null;
+	readonly anyOf: Uint32Array | null;
 	/** `(component_id, field_id)` pairs, flat, in the kernel's argument order. */
 	readonly specs: Int32Array;
 	readonly minRows: number;
@@ -125,6 +126,11 @@ function excludeWords(query: Query<any>): Uint32Array | null {
 	return words === null ? null : maskWords(words);
 }
 
+function anyOfWords(query: Query<any>): Uint32Array | null {
+	const mask = query["_anyOf"];
+	return mask === null ? null : maskWords(mask.words);
+}
+
 /** The declarations a worker cannot serve, each with the field that names it. */
 const REFUSED: readonly (readonly [keyof SystemConfig, string])[] = [
 	["spawns", "a worker makes no structural change"],
@@ -139,16 +145,40 @@ const REFUSED: readonly (readonly [keyof SystemConfig, string])[] = [
 	["domainWrites", "a plugin's own state is a main-thread object"]
 ];
 
+function label(config: SystemConfig): string {
+	return config.name !== undefined ? `system '${config.name}'` : "a parallel system";
+}
+
+/**
+ * Refuse a query with a term that the workers would ignore. Runs in every
+ * build, because the pass would write rows that the query leaves out, and only
+ * above `minRows`.
+ */
+export function assertParallelQuery(config: SystemConfig, query: Query<any>): void {
+	const terms = query.terms;
+	if (
+		terms.sparseIncludes.length > 0 ||
+		terms.sparseExcludes.length > 0 ||
+		terms.relationIncludes.length > 0 ||
+		terms.relationExcludes.length > 0 ||
+		terms.hierarchyTerm !== null ||
+		terms.includesDisabled ||
+		terms.archetypeTerms.length > 0
+	) {
+		throw new ECSError(
+			ECS_ERROR.PARALLEL_ACCESS,
+			`${label(config)} runs over a query that carries a sparse, relation, hierarchy, where or disabled term, and a worker resolves a query from the archetype masks alone. Give it a query whose only terms are .and, .or, .not and .optional.`
+		);
+	}
+}
+
 /**
  * Refuse a parallel config a worker cannot serve. Dev guard, and it runs at
  * registration so the fault names the config instead of a frame.
- *
- * `query` is the resolved first query, because the dense-only rule is a
- * property of the query and not of the declaration list.
  */
 export function assertParallelConfig(config: SystemConfig, query: Query<any>): void {
 	const parallel = config.parallel as ParallelConfig;
-	const who = config.name !== undefined ? `system '${config.name}'` : "a parallel system";
+	const who = label(config);
 
 	for (const [field, why] of REFUSED) {
 		const value = config[field] as readonly unknown[] | boolean | undefined;
@@ -175,21 +205,6 @@ export function assertParallelConfig(config: SystemConfig, query: Query<any>): v
 		throw new ECSError(
 			ECS_ERROR.PARALLEL_ACCESS,
 			`${who} declares 'parallel' with no 'fn'. The sequential body runs below the row threshold, and on a world with no pool, so it is required.`
-		);
-	}
-
-	const terms = query.terms;
-	if (
-		terms.sparseIncludes.length > 0 ||
-		terms.sparseExcludes.length > 0 ||
-		terms.relationIncludes.length > 0 ||
-		terms.relationExcludes.length > 0 ||
-		terms.hierarchyTerm !== null ||
-		terms.includesDisabled
-	) {
-		throw new ECSError(
-			ECS_ERROR.PARALLEL_ACCESS,
-			`${who} runs over a query that carries a sparse, relation, hierarchy or disabled term, and a worker resolves a query from the archetype masks alone. Give it a query whose only terms are .and and .not.`
 		);
 	}
 
@@ -289,6 +304,7 @@ export function createParallelPlan(
 		query,
 		include: maskWords(query.include.words),
 		exclude: excludeWords(query),
+		anyOf: anyOfWords(query),
 		specs,
 		minRows: parallel.minRows ?? DEFAULT_PARALLEL_MIN_ROWS,
 		writes,

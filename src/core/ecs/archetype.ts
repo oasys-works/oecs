@@ -226,6 +226,8 @@ export class Archetype implements ArchetypeView {
 	 * Production builds never read or write it.
 	 */
 	public iterDepth: number = 0;
+	// Written by `allRowsOf` alone.
+	private _allRows: Archetype | null = null;
 	private readonly _edges: ArchetypeEdge[] = [];
 	/**
 	 * Cache of pre-computed transition maps for multi-component transitions
@@ -945,15 +947,10 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/** Enabled-row count, the default iteration bound. See `enabled_count`.
-	 * Equals `length` whenever no entity is disabled (the common case).
-	 *
-	 * During an `includeDisabled()` query's `forEachArchetype`, the module flag
-	 * `iterAllRows` is set so this returns `length` (enabled + disabled), the
-	 * user's `for i < arch.entityCount` loop then spans disabled rows
-	 * transparently, with no change to the loop. Outside such iteration the flag is
-	 * false and this is `enabled_count`. */
+	 * Equals `length` whenever no entity is disabled (the common case). An
+	 * `includeDisabled()` walk gives its callback `allRowsOf` instead. */
 	public get entityCount(): number {
-		return iterAllRows ? this.length : this.enabledCount;
+		return this.enabledCount;
 	}
 
 	/** Total live rows incl. disabled. */
@@ -1895,20 +1892,99 @@ export class Archetype implements ArchetypeView {
  * `[dstRow, swappedIndex]`. */
 export const _moveResult: [number, number] = [0, NO_SWAP];
 
-/**
- * Module flag: when set, every `Archetype.entityCount` reports `length`
- * (all rows) instead of `enabled_count`. `Query.forEachArchetype` sets it for the
- * duration of an `includeDisabled()` iteration so the SoA loop spans disabled
- * rows without the caller changing `for i < arch.entityCount`. Iteration is
- * single-threaded and synchronous, so a plain module variable with save and restore
- * is safe across nesting (an inner default `forEachArchetype` restores the outer state).
- * `nonEmptyArchs` and `count` read the `enabled_count` and `length` fields directly, so they
- * never depend on this flag. */
-let iterAllRows = false;
-export function _setIterAllRows(value: boolean): boolean {
-	const prev = iterAllRows;
-	iterAllRows = value;
-	return prev;
+/** One archetype as an `includeDisabled()` walk gives it: `entityCount` is every
+ * row. The bound lives on the object that the callback holds, so a walk inside
+ * the callback, in this world or another, cannot change it. */
+class AllRowsView implements ArchetypeView {
+	private readonly _arch: Archetype;
+
+	constructor(arch: Archetype) {
+		this._arch = arch;
+	}
+
+	public get id(): ArchetypeID {
+		return this._arch.id;
+	}
+
+	public get entityCount(): number {
+		return this._arch.length;
+	}
+
+	public get length(): number {
+		return this._arch.length;
+	}
+
+	public get enabledCount(): number {
+		return this._arch.enabledCount;
+	}
+
+	public get totalCount(): number {
+		return this._arch.length;
+	}
+
+	public get disabledCount(): number {
+		return this._arch.disabledCount;
+	}
+
+	public get entityIds(): ReadonlyEntityIDArray {
+		return this._arch.entityIds;
+	}
+
+	public hasComponent(id: ComponentID): boolean {
+		return this._arch.hasComponent(id);
+	}
+
+	public getColumnRead<S extends ComponentSchema, K extends string & keyof S>(
+		def: ComponentDef<S>,
+		field: K
+	): ReadonlyColumn {
+		return this._arch.getColumnRead(def, field);
+	}
+
+	public getColumnsRead<S extends ComponentSchema, const K extends readonly (string & keyof S)[]>(
+		def: ComponentDef<S>,
+		...fields: K
+	): { [I in keyof K]: ReadonlyColumn } {
+		return this._arch.getColumnsRead(def, ...fields);
+	}
+
+	public getOptionalColumnRead<S extends ComponentSchema, K extends string & keyof S>(
+		def: ComponentDef<S>,
+		field: K
+	): ReadonlyColumn | undefined {
+		return this._arch.getOptionalColumnRead(def, field);
+	}
+}
+
+let viewIsComplete = false;
+
+/** `cols.arch` is a full `Archetype` in every walk, so the view passes each
+ * member that it doesn't define to the real one. */
+function completeView(arch: Archetype): void {
+	const view = AllRowsView.prototype;
+	const methods = Archetype.prototype as unknown as Record<string, unknown>;
+	for (const name of [...Object.keys(arch), ...Object.getOwnPropertyNames(methods)]) {
+		if (name in view) continue;
+		const isMethod = Object.getOwnPropertyDescriptor(methods, name)?.value !== undefined;
+		Object.defineProperty(view, name, {
+			get(this: { _arch: Record<string, any> }): unknown {
+				const real = this._arch;
+				return isMethod ? real[name].bind(real) : real[name];
+			},
+			set(this: { _arch: Record<string, any> }, value: unknown): void {
+				this._arch[name] = value;
+			}
+		});
+	}
+	viewIsComplete = true;
+}
+
+/** `arch` as an `includeDisabled()` walk gives it, made on first use. */
+export function allRowsOf(arch: Archetype): Archetype {
+	const made = arch["_allRows"];
+	if (made !== null) return made;
+	if (!viewIsComplete) completeView(arch);
+	return (arch["_allRows"] = new AllRowsView(arch) as unknown as Archetype);
 }
 
 /** Dev-only guard error: a row-materialising method was called on the empty

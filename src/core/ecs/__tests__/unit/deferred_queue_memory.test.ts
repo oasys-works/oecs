@@ -145,7 +145,13 @@ describe("Deferred queue memory", () => {
 		const before = await buffers();
 		burst(300_000);
 		burst(1);
-		expect((await buffers()) - before).toBeLessThan(500_000);
+		// V8 frees array buffers some time after the collection.
+		let kept = (await buffers()) - before;
+		for (let i = 0; i < 40 && kept >= 500_000; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			kept = (await buffers()) - before;
+		}
+		expect(kept).toBeLessThan(500_000);
 	});
 });
 

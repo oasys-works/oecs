@@ -13,7 +13,7 @@
  ***/
 
 import type { ArchetypeView } from "./archetype";
-import { _setIterAllRows } from "./archetype";
+import { allRowsOf } from "./archetype";
 import type { ComponentDef, DenseOnly } from "./component";
 import type { Query } from "./query";
 import { ChunkColumns } from "./chunk_columns";
@@ -73,17 +73,15 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
-		// Mirror Query.forEachArchetype's include-disabled handling: publish the
-		// all-rows flag so the SoA loop's `arch.entityCount` spans disabled rows.
-		// Cold branch split out to keep the flag dance off the inlined hot body.
+		// Mirror Query.forEachArchetype's include-disabled handling.
 		if (this._query.includesDisabled) {
-			this._forEachIncludeDisabled(cb);
+			this._forEachAllRows(cb);
 			return;
 		}
-		// Default path: inline `_forEachInner`'s body rather than delegate,
+		// Default path: its own body, not a shared delegate,
 		// for the same reason as `Query.forEachArchetype`. This is a megamorphic call site
 		// V8 will not inline through, so the delegate hop is a real per-call cost.
-		// Keep byte-identical to `_forEachInner`. Do not re-introduce the hop.
+		// Do not re-introduce the hop.
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
@@ -135,22 +133,8 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
-		if (this._query.includesDisabled) {
-			const prev = _setIterAllRows(true);
-			try {
-				this._forEachColumnsInner(cb);
-			} finally {
-				_setIterAllRows(prev);
-			}
-			return;
-		}
-		this._forEachColumnsInner(cb);
-	}
-
-	/** @internal, the body of `forEachColumns`: `Query._forEachColumnsInner` with
-	 * the change-tick filter of `forEachArchetype` in front of each archetype. */
-	private _forEachColumnsInner(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
 		const q = this._query;
+		const all = q.includesDisabled;
 		const view = new ChunkColumns<Defs>();
 		view.tick = q.changeTick();
 		view.since = q.lastRunTick();
@@ -166,10 +150,11 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 					const arch = archs[i];
 					for (let j = 0; j < ids.length; j++) {
 						if (arch.changedTick[ids[j]] > lastTick) {
-							view.arch = arch;
+							view["_arch"] = arch;
+							view.arch = all ? allRowsOf(arch) : arch;
 							arch.iterDepth++;
 							try {
-								cb(view, arch.entityCount);
+								cb(view, all ? arch.length : arch.enabledCount);
 							} finally {
 								arch.iterDepth--;
 							}
@@ -186,30 +171,17 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			const arch = archs[i];
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
-					view.arch = arch;
-					cb(view, arch.entityCount);
+					view["_arch"] = arch;
+					view.arch = all ? allRowsOf(arch) : arch;
+					cb(view, all ? arch.length : arch.enabledCount);
 					break;
 				}
 			}
 		}
 	}
 
-	/** @internal, cold `includeDisabled` wrapper, split out of `forEachArchetype`
-	 * so the all-rows flag dance stays out of the inlined hot body. */
-	private _forEachIncludeDisabled(cb: (arch: ArchetypeView<Defs>) => void): void {
-		const prev = _setIterAllRows(true);
-		try {
-			this._forEachInner(cb);
-		} finally {
-			_setIterAllRows(prev);
-		}
-	}
-
-	/** @internal, the `includeDisabled` delegate for `forEachArchetype`. The
-	 * default path inlines this body directly into `forEachArchetype` to dodge a
-	 * megamorphic delegate hop. This copy survives only for the rare all-rows
-	 * path, which needs the `_setIterAllRows` `finally` wrap. */
-	private _forEachInner(cb: (arch: ArchetypeView<Defs>) => void): void {
+	/** @internal, `forEachArchetype` for an `includeDisabled` query. */
+	private _forEachAllRows(cb: (arch: ArchetypeView<Defs>) => void): void {
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
@@ -228,7 +200,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 						if (arch.changedTick[ids[j]] > lastTick) {
 							arch.iterDepth++;
 							try {
-								cb(arch);
+								cb(allRowsOf(arch));
 							} finally {
 								arch.iterDepth--;
 							}
@@ -245,7 +217,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			const arch = archs[i];
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
-					cb(arch);
+					cb(allRowsOf(arch));
 					break;
 				}
 			}

@@ -38,11 +38,13 @@ import { loadNodeThreads } from "./node_threads";
 import type { ParallelPlan } from "./plan";
 import {
 	CONTROL_BYTES,
+	CTL_ANY_OF,
 	CTL_DONE,
 	CTL_DT,
 	CTL_EPOCH,
 	CTL_EXCLUDE,
 	CTL_FAILED,
+	CTL_HAS_ANY_OF,
 	CTL_HAS_EXCLUDE,
 	CTL_INCLUDE,
 	CTL_KERNEL,
@@ -524,13 +526,16 @@ export class WorkerPool {
 
 		const ctl = this._ctl;
 		const exclude = plan.exclude;
+		const anyOf = plan.anyOf;
 		Atomics.store(ctl, CTL_DONE, 0);
 		Atomics.store(ctl, CTL_FAILED, 0);
 		for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
 			ctl[CTL_INCLUDE + w] = plan.include[w] | 0;
 			ctl[CTL_EXCLUDE + w] = exclude === null ? 0 : exclude[w] | 0;
+			ctl[CTL_ANY_OF + w] = anyOf === null ? 0 : anyOf[w] | 0;
 		}
 		ctl[CTL_HAS_EXCLUDE] = exclude === null ? 0 : 1;
+		ctl[CTL_HAS_ANY_OF] = anyOf === null ? 0 : 1;
 		this._ctlF64[CTL_DT] = deltaTime;
 		Atomics.store(ctl, CTL_KERNEL, plan.slot);
 		Atomics.store(ctl, CTL_EPOCH, ++this._epoch);

@@ -97,6 +97,7 @@ export function bindArchetypes(
 	specs: Int32Array,
 	include: Uint32Array,
 	exclude: Uint32Array | null,
+	anyOf: Uint32Array | null,
 	wantViews: boolean
 ): BoundArchetype[] {
 	const dv = new DataView(buffer);
@@ -113,9 +114,10 @@ export function bindArchetypes(
 			continue;
 		}
 		let matches = true;
+		let overlap = 0;
 		for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
 			const mask = dv.getUint32(off + ARCHETYPE_DESCRIPTOR_OFFSETS.component_mask + w * 4, true);
-			if ((mask & include[w]) !== include[w]) {
+			if ((mask & include[w]) >>> 0 !== include[w]) {
 				matches = false;
 				break;
 			}
@@ -123,8 +125,9 @@ export function bindArchetypes(
 				matches = false;
 				break;
 			}
+			if (anyOf !== null) overlap |= mask & anyOf[w];
 		}
-		if (!matches) {
+		if (!matches || (anyOf !== null && overlap === 0)) {
 			off = next;
 			continue;
 		}

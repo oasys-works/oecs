@@ -37,6 +37,8 @@ export class ChunkColumns<
 	out Defs extends readonly ComponentDef<any>[] = readonly ComponentDef<any>[]
 > {
 	/** @internal */ arch!: Archetype;
+	// `arch` counts every row in an `includeDisabled()` walk. This is the real one.
+	private _arch!: Archetype;
 	/** The change tick this pass stamps. Store it into a row of `ticksMut(def)`
 	 * to record that row for an entity-level `onSet`. */
 	tick = 0;
@@ -51,7 +53,7 @@ export class ChunkColumns<
 	public mut<D extends ComponentDef<any>>(
 		def: D & DeclaredQueryTerm<Defs, D>
 	): MutableColumnsForSchema<SchemaOf<D>> {
-		return this.arch.columnGroupMut(def, this.tick);
+		return this._arch.columnGroupMut(def, this.tick);
 	}
 
 	/** Read-only column group, `const { vx, vy } = cols.read(Vel)`. No tick bump.
@@ -59,7 +61,7 @@ export class ChunkColumns<
 	public read<D extends ComponentDef<any>>(
 		def: D & DeclaredQueryTerm<Defs, D>
 	): ColumnsForSchema<SchemaOf<D>> {
-		return this.arch.columnGroupRead(def);
+		return this._arch.columnGroupRead(def);
 	}
 
 	/** The row tick column of `def` for this archetype, the record a raw column
@@ -72,7 +74,7 @@ export class ChunkColumns<
 	 * exists for tracked components only. `def` must be a term of the
 	 * iterating query. */
 	public ticksMut<D extends ComponentDef<any>>(def: D & DeclaredQueryTerm<Defs, D>): Uint32Array {
-		const arch = this.arch;
+		const arch = this._arch;
 		const cid = def.id as number;
 		const t = arch.rowTicks[cid];
 		if (t === undefined) throw rowTicksNotTrackedError("cols.ticksMut", def, cid);
@@ -92,7 +94,7 @@ export class ChunkColumns<
 	public ticksRead<D extends ComponentDef<any>>(
 		def: D & DeclaredQueryTerm<Defs, D>
 	): Readonly<Uint32Array> {
-		const arch = this.arch;
+		const arch = this._arch;
 		const cid = def.id as number;
 		const t = arch.rowTicks[cid];
 		if (t === undefined) throw rowTicksNotTrackedError("cols.ticksRead", def, cid);

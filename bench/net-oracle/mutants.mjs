@@ -45,15 +45,19 @@
  *   node bench/net-oracle/mutants.mjs           # development build (more guards)
  *   node bench/net-oracle/mutants.mjs --prod    # the build that the package ships
  *   node bench/net-oracle/mutants.mjs --only=split-end-short-by-one
+ *   node bench/net-oracle/mutants.mjs --only=split-end-short-by-one --all
  *
  * `--only=id[,id]` runs the named mutants and no others. Use it while you write
  * one. A gate runs the whole list, because a run that names a subset says nothing
- * about the rest.
+ * about the rest. `--all` runs each case against each mutant, and names every case
+ * that catches it. Without it a mutant stops at its first catch. `--jobs=N` runs N
+ * mutants at a time. The default is half of the cores.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import url from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { buildLib } from "../build.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
@@ -67,6 +71,13 @@ const PROD = process.argv.includes("--prod");
 // subset proves nothing about the rest.
 const onlyArg = process.argv.find((a) => a.startsWith("--only="));
 const ONLY = onlyArg === undefined ? null : new Set(onlyArg.slice("--only=".length).split(","));
+const ALL = process.argv.includes("--all");
+const jobsArg = process.argv.find((a) => a.startsWith("--jobs="));
+const JOBS =
+	jobsArg === undefined
+		? Math.max(1, os.availableParallelism() >> 1)
+		: Number(jobsArg.slice("--jobs=".length));
+if (!Number.isInteger(JOBS) || JOBS < 1) throw new Error("--jobs needs a positive integer");
 const base = path.join(outDir, PROD ? "base.prod.mjs" : "base.mjs");
 await buildLib(base, { dev: !PROD, from: root });
 const baseSrc = fs.readFileSync(base, "utf8");
@@ -635,23 +646,16 @@ const MUTANTS = [
 		id: "for-each-until-does-not-stop",
 		what: "query.some visits every archetype and does not stop early",
 		find: `  some(cb) {
-    if (this.includesDisabled) {
-      const prev = _setIterAllRows(true);
-      try {
-        return this._someInner(cb);
-      } finally {
-        _setIterAllRows(prev);
-      }
-    }
-    return this._someInner(cb);
-  }`,
+    const all = this.includesDisabled;`,
 		to: `  some(cb) {
-    let hit = false;
-    this.forEachArchetype((arch) => {
-      if (cb(arch)) hit = true;
-    });
-    return hit;
-  }`
+    if (true) {
+      let hit = false;
+      this.forEachArchetype((arch) => {
+        if (cb(arch)) hit = true;
+      });
+      return hit;
+    }
+    const all = this.includesDisabled;`
 	},
 	{
 		// `or` must accept an archetype that one operand accepts. This mutant makes it
@@ -695,19 +699,10 @@ const MUTANTS = [
 		id: "where-cache-ignores-the-term",
 		what: "the where cache returns another term's archetype list",
 		find: `  where(term) {
-    const cache = this._resolver.caches.whereSingle;
-    let byQuery = cache.get(term);
-    if (byQuery === void 0) {
-      byQuery = /* @__PURE__ */ new Map();
-      cache.set(term, byQuery);
-    }`,
+    const cached = this._derivedWhere?.get(term);`,
 		to: `  where(term) {
-    const cache = this._resolver.caches.whereSingle;
-    let byQuery = cache.get(cache);
-    if (byQuery === void 0) {
-      byQuery = /* @__PURE__ */ new Map();
-      cache.set(cache, byQuery);
-    }`
+    term = this._firstTerm ??= term;
+    const cached = this._derivedWhere?.get(term);`
 	},
 	{
 		// The row grain reads one component's tick plane. This mutant gives the first
@@ -717,11 +712,11 @@ const MUTANTS = [
 		id: "ticksread-wrong-component-plane",
 		what: "cols.ticksRead returns the tick plane of another component",
 		find: `  ticksRead(def) {
-    const arch = this.arch;
+    const arch = this._arch;
     const cid = def.id;
     const t = arch.rowTicks[cid];`,
 		to: `  ticksRead(def) {
-    const arch = this.arch;
+    const arch = this._arch;
     const cid = def.id;
     const t = arch.rowTicks.find((p) => p !== void 0);`
 	},
@@ -1481,6 +1476,235 @@ const MUTANTS = [
 		first: "histories",
 		find: `if (cmd.kind === "edit") cmd.drop();`,
 		to: `void 0;`
+	},
+	{
+		id: "a-sparse-not-is-lost-on-a-dense-walk",
+		what: "a query whose one sparse term is a `not` ignores that term",
+		first: "queries",
+		find: `    const hasExcl = sparseExcludes.length > 0;`,
+		to: `    const hasExcl = false;`
+	},
+	{
+		id: "a-run-of-a-sparse-not-keeps-disabled-rows",
+		what: "`forEachIds` gives the disabled entities of a query with a sparse `not`",
+		first: "queries",
+		find: `      const n = includesDisabled ? arch.totalCount : arch.enabledCount;
+      for (let r = 0; r < n; r++) {
+        const id = eids[r];
+        const idx = getEntityIndex(id);`,
+		to: `      const n = arch.totalCount;
+      for (let r = 0; r < n; r++) {
+        const id = eids[r];
+        const idx = getEntityIndex(id);`
+	},
+	{
+		id: "a-run-drops-the-disabled-rows-it-owes",
+		what: "`forEachIds` ignores `includeDisabled` when a sparse term drives it",
+		first: "queries",
+		find: `memoPartial = !includesDisabled && memoEnabled`,
+		to: `memoPartial = memoEnabled`
+	},
+	{
+		id: "a-run-of-two-sparse-terms-reads-one",
+		what: "`forEachIds` tests the driver twice, and the second sparse term never",
+		first: "queries",
+		find: `stores[sparseIncludes[1 - d]]`,
+		to: `stores[sparseIncludes[d]]`
+	},
+	{
+		id: "a-run-picks-the-largest-store",
+		what: "`forEachIds` drives from the largest store, so its order is not that of `forEachEntity`",
+		first: "queries",
+		find: `stores[sparseIncludes[i]].size < stores[sparseIncludes[d]].size`,
+		to: `stores[sparseIncludes[i]].size > stores[sparseIncludes[d]].size`
+	},
+	{
+		id: "a-second-run-starts-one-late",
+		what: "`forEachIds` skips one entity between two runs of ids",
+		first: "queries",
+		find: `      i = this._runNext;`,
+		to: `      i = this._runNext + 1;`
+	},
+	{
+		id: "a-nested-run-shares-its-buffer",
+		what: "a `forEachIds` inside another one writes over the ids of the outer run",
+		first: "queries",
+		find: `    this._batchDepth = depth + 1;`,
+		to: `    this._batchDepth = depth;`
+	},
+	{
+		id: "a-related-walk-ignores-or",
+		what: "`forEachRelatedTo` ignores the `or` terms",
+		first: "queries",
+		find: `      if (!filter.admits(arch)) continue;`,
+		to: `      const anyOf = filter._anyOf;
+      filter._anyOf = null;
+      const admitted = filter.admits(arch);
+      filter._anyOf = anyOf;
+      if (!admitted) continue;`
+	},
+	{
+		id: "a-related-walk-keeps-disabled-rows",
+		what: "`forEachRelatedTo` gives disabled entities to a default query",
+		first: "queries",
+		find: `        if (row !== UNASSIGNED && row >= arch.enabledCount) continue;`,
+		to: `        void 0;`
+	},
+	{
+		id: "a-hierarchy-band-has-no-order",
+		what: "the entities of one depth come in the order of the walk, not by index",
+		first: "queries",
+		find: `radixSortByIndex(
+      matched,`,
+		to: `radixSortByIndex(
+      matched.slice(),`
+	},
+	{
+		id: "a-dead-parent-adds-a-level",
+		what: "a hierarchy counts a parent that died, or the entity that took its slot",
+		first: "queries",
+		find: `if (this._host.isAlive(nextId)) parent = getEntityIndex(nextId);`,
+		to: `parent = getEntityIndex(nextId);`
+	},
+	{
+		id: "a-second-or-replaces-the-first",
+		what: "`or(A, B)` keeps the last component alone",
+		first: "queries",
+		find: `const newAnyOf = this._anyOf ? this._anyOf.copy() : new BitSet();`,
+		to: `const newAnyOf = new BitSet();`
+	},
+	{
+		id: "a-later-term-drops-include-disabled",
+		what: "a term after `includeDisabled` turns it off",
+		first: "queries",
+		find: `includesDisabled: patch.includesDisabled ?? base.includesDisabled`,
+		to: `includesDisabled: patch.includesDisabled ?? false`
+	},
+	{
+		id: "an-or-after-changed-is-lost",
+		what: "`changed(A).or(B)` ignores the `or`",
+		first: "queries",
+		find: `return new _ChangedQuery(this._query.or(...comps), this._changedIds);`,
+		to: `return new _ChangedQuery(this._query, this._changedIds);`
+	},
+	{
+		id: "changed-reads-its-first-component-alone",
+		what: "`changed(A, B)` reports the writes of `A` alone",
+		first: "queries",
+		find: `for (let i = 0; i < defs.length; i++) ids[i] = defs[i].id;
+    return new ChangedQuery(this, ids);`,
+		to: `ids.fill(defs[0].id);
+    return new ChangedQuery(this, ids);`
+	},
+	{
+		id: "the-pool-ignores-not",
+		what: "the workers get no exclude mask, so they change what a `not` leaves out",
+		first: "queries",
+		find: `ctl[CTL_HAS_EXCLUDE] = exclude === null ? 0 : 1;`,
+		to: `ctl[CTL_HAS_EXCLUDE] = 0;`
+	},
+	{
+		id: "a-worker-reads-one-word-of-the-mask",
+		what: "a worker compares the first 32 components alone",
+		first: "queries",
+		find: `    for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
+      const mask = dv`,
+		to: `    for (let w = 0; w < 1; w++) {
+      const mask = dv`
+	},
+	{
+		id: "a-walk-forgets-where",
+		what: "a sparse or relation walk ignores the `where` terms",
+		first: "queries",
+		find: `(this._verdicts === null || this._termsHold(arch, this._verdicts))`,
+		to: `true`
+	},
+	{
+		id: "a-where-answer-serves-every-archetype",
+		what: "the `where` answer of the first archetype is used for all of them",
+		first: "queries",
+		find: `    const id = arch.id;
+    while (verdicts.length <= id) verdicts.push(UNKNOWN);`,
+		to: `    const id = 0;
+    while (verdicts.length <= id) verdicts.push(UNKNOWN);`
+	},
+	{
+		id: "a-derived-query-key-wraps",
+		what: "the key of a derived `not` keeps a few low bits, so two components share it",
+		first: "queries",
+		find: `      const key = cid * VERBS + NOT;
+      const cached = this._derived?.get(key);`,
+		to: `      const key = (cid * VERBS + NOT) & 15;
+      const cached = this._derived?.get(key);`
+	},
+	{
+		id: "a-bounded-hierarchy-forgets-its-depth",
+		what: "`hierarchy(R, depth)` gives the query of the first depth",
+		first: "queries",
+		find: `    let result = byDepth.get(maxDepth);`,
+		to: `    let result = byDepth.values().next().value;`
+	},
+	{
+		id: "a-disabled-walk-leaks-into-an-inner-walk",
+		what: "a default `forEachColumns` inside an `includeDisabled` one counts disabled rows",
+		first: "queries",
+		find: `  forEachColumns(cb) {
+    const all = this.includesDisabled;`,
+		to: `  forEachColumns(cb) {
+    const all = this.includesDisabled || globalThis.__walk === true;
+    if (this.includesDisabled && globalThis.__walk !== true) {
+      globalThis.__walk = true;
+      try {
+        return this.forEachColumns(cb);
+      } finally {
+        globalThis.__walk = false;
+      }
+    }`
+	},
+	{
+		id: "an-all-rows-view-loses-disabled-rows",
+		what: "the archetype of an `includeDisabled` walk counts enabled rows",
+		first: "queries",
+		find: `  get entityCount() {
+    return this._arch.length;`,
+		to: `  get entityCount() {
+    return this._arch.enabledCount;`
+	},
+	{
+		id: "cols-arch-loses-disabled-rows",
+		what: "`cols.arch` counts enabled rows in an `includeDisabled` walk",
+		first: "queries",
+		find: `    const view = new ChunkColumns();
+    view.tick = this._resolver.getChangeTick();`,
+		to: `    const view = Object.defineProperty(new ChunkColumns(), "arch", {
+      get() {
+        return this._arch;
+      },
+      set() {
+      }
+    });
+    view.tick = this._resolver.getChangeTick();`
+	},
+	{
+		id: "workers-ignore-or",
+		what: "a worker ignores the `or` mask",
+		first: "queries",
+		find: `if (!matches || anyOf !== null && overlap === 0) {`,
+		to: `if (!matches) {`
+	},
+	{
+		id: "workers-accept-where",
+		what: "a parallel system accepts `where`, which a worker cannot run",
+		first: "queries",
+		find: `terms.includesDisabled || terms.archetypeTerms.length > 0`,
+		to: `terms.includesDisabled`
+	},
+	{
+		id: "workers-skip-the-top-bit",
+		what: "a worker compares a signed mask, so ids 31, 63, 95 and 127 never match",
+		first: "queries",
+		find: `if ((mask & include[w]) >>> 0 !== include[w]) {`,
+		to: `if ((mask & include[w]) !== include[w]) {`
 	}
 ];
 
@@ -1532,6 +1756,8 @@ const BATTERY = [
 	{ name: "transact", args: ["--transact"] },
 	// a load into a later world, and a frame that throws with no rollback.
 	{ name: "histories", args: ["--histories"] },
+	// random queries. The net composes each query one time, over the shapes it needs.
+	{ name: "queries", args: PROD ? ["--queries", "--prod"] : ["--queries"] },
 	// the probes of the API surface. This case is last for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore
@@ -1541,13 +1767,31 @@ const BATTERY = [
 ];
 
 function runOracle(libPath, args) {
-	const r = spawnSync(
-		process.execPath,
-		[path.join(here, "run.mjs"), `--lib=${libPath}`, "--quiet", ...args],
-		{ encoding: "utf8", cwd: root, timeout: 180000 }
-	);
-	const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-	return { ok: r.status === 0, out, status: r.status };
+	return new Promise((resolve) => {
+		const child = spawn(
+			process.execPath,
+			[path.join(here, "run.mjs"), `--lib=${libPath}`, "--quiet", ...args],
+			{ cwd: root, timeout: 180000 }
+		);
+		let out = "";
+		child.stdout.on("data", (chunk) => (out += chunk));
+		child.stderr.on("data", (chunk) => (out += chunk));
+		child.on("close", (status) => resolve({ ok: status === 0, out, status }));
+	});
+}
+
+/** Run `work` on each item, `JOBS` at a time, and give the results in order. */
+async function inParallel(items, work) {
+	const results = new Array(items.length);
+	let next = 0;
+	const lane = async () => {
+		while (next < items.length) {
+			const i = next++;
+			results[i] = await work(items[i]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(JOBS, items.length) }, lane));
+	return results;
 }
 
 /**
@@ -1565,7 +1809,10 @@ function reason(out) {
 		.map((l) => l.trim())
 		.filter(Boolean);
 	const i = lines.findIndex((l) => l === "DIVERGENCE");
-	if (i >= 0 && lines[i + 1]) return { by: "oracle", why: lines[i + 1] };
+	if (i >= 0 && lines[i + 1]) {
+		const by = lines[i + 1].includes("[ecs]: threw ") ? "engine" : "oracle";
+		return { by, why: lines[i + 1] };
+	}
 	// `fail()` throws a plain `Error` whose message names the case, the tick and the
 	// layer in brackets. The harness's own observer bookkeeping throws with an
 	// `observer:` prefix. Both are the oracle finding the fault.
@@ -1579,8 +1826,9 @@ function reason(out) {
 
 // ── sanity: the unmutated bundle must pass the whole battery ────────────────
 console.log(`mutation test, ${PROD ? "production" : "development"} build, baseline first\n`);
-for (const c of BATTERY) {
-	const r = runOracle(base, c.args);
+const baseline = await inParallel(BATTERY, (c) => runOracle(base, c.args));
+for (const [i, c] of BATTERY.entries()) {
+	const r = baseline[i];
 	if (!r.ok) {
 		console.error(`BASELINE FAILED on ${c.name}, fix the harness before trusting mutants`);
 		console.error(r.out);
@@ -1597,15 +1845,19 @@ console.log(
 const escaped = [];
 const skipped = [];
 const byMechanism = { oracle: [], engine: [] };
-for (const m of MUTANTS) {
-	if (ONLY !== null && !ONLY.has(m.id)) continue;
+await inParallel(
+	MUTANTS.filter((m) => ONLY === null || ONLY.has(m.id)),
+	runMutant
+);
+
+async function runMutant(m) {
 	// A mutant that names a guard of a development build cannot fire in a
 	// production build. The flag is false there, so the branch and the mutation are
 	// both inert. A skip is the honest result, and an escape is not.
 	if (PROD && m.devOnly === true) {
 		skipped.push(m.id);
 		console.log(`  skipped  ${m.id.padEnd(28)} names a guard that a production build does not run`);
-		continue;
+		return;
 	}
 	const hits = baseSrc.split(m.find).length - 1;
 	if (hits !== 1) {
@@ -1613,20 +1865,22 @@ for (const m of MUTANTS) {
 			`  ${m.id}: pattern matched ${hits}x in the bundle (want exactly 1), mutant is stale`
 		);
 		escaped.push({ ...m, why: `pattern matched ${hits}x` });
-		continue;
+		return;
 	}
 	const file = path.join(outDir, `${m.id}.mjs`);
 	fs.writeFileSync(file, baseSrc.replace(m.find, m.to));
 
 	let caughtBy = null;
+	const catchers = [];
 	// `first` names the case that should catch this mutant. The rest still run when it
 	// does not, so the hint saves time and cannot hide an escape.
 	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
 	for (const c of cases) {
-		const r = runOracle(file, c.args);
+		const r = await runOracle(file, c.args);
 		if (!r.ok) {
-			caughtBy = { case: c.name, ...reason(r.out) };
-			break;
+			caughtBy ??= { case: c.name, ...reason(r.out) };
+			catchers.push(c.name);
+			if (!ALL) break;
 		}
 	}
 	if (caughtBy === null) {
@@ -1635,7 +1889,7 @@ for (const m of MUTANTS) {
 	} else {
 		byMechanism[caughtBy.by].push(m.id);
 		console.log(
-			`  ${caughtBy.by === "oracle" ? "oracle " : "engine "} ${m.id.padEnd(28)} by ${caughtBy.case}`
+			`  ${caughtBy.by === "oracle" ? "oracle " : "engine "} ${m.id.padEnd(28)} by ${catchers.join(", ")}`
 		);
 		console.log(`           ${" ".repeat(28)} ${caughtBy.why.slice(0, 140)}`);
 	}

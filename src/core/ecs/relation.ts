@@ -22,10 +22,10 @@
  ***/
 
 import { Brand, unsafeCast } from "../../type_primitives";
-import type { BitSet, TypedArrayTag } from "../../type_primitives";
+import type { TypedArrayTag } from "../../type_primitives";
 import type { EntityID, StoredEntity } from "./entity";
 import type { Archetype } from "./archetype";
-import type { QueryTerms } from "./query_terms";
+import type { ArchetypeFilter } from "./query_terms";
 import type { SparseComponentDef, SparseComponentID, SparseComponentStore } from "./sparse_store";
 
 export type RelationID = Brand<number, "relation_id">;
@@ -206,10 +206,7 @@ export interface RelationServiceHost {
 	entityRows(): Int32Array;
 	archetypes(): readonly Archetype[];
 	forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void;
@@ -274,18 +271,12 @@ export interface RelationHooks {
 	/** Drive a `(*, T)` wildcard query. */
 	forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void;
 	/** Drive a `hierarchy(R)` query, parents before children. */
 	forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,

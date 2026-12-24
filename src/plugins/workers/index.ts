@@ -21,7 +21,12 @@
  ***/
 
 import { WorkerPool, type AttachWorkersOptions } from "./pool";
-import { assertParallelConfig, createParallelPlan, type ParallelPlan } from "./plan";
+import {
+	assertParallelConfig,
+	assertParallelQuery,
+	createParallelPlan,
+	type ParallelPlan
+} from "./plan";
 import type {
 	ChangeFeed,
 	Plugin,
@@ -166,6 +171,7 @@ export class ECSWorkers implements SystemRoutePlanner {
 			}
 			query = this._resolveQuery(group as ComponentDef[]);
 		}
+		assertParallelQuery(config, query);
 		if (DEV) assertParallelConfig(config, query);
 		const plan = createParallelPlan(parallel, query, config.writes, this._fieldId);
 		this._plans.push(plan);

@@ -136,6 +136,8 @@
  *   node bench/net-oracle/run.mjs --memory             # the store base, the cap and the fixed buffer
  *   node bench/net-oracle/run.mjs --workers            # one system across a pool
  *   node bench/net-oracle/run.mjs --transact           # each tick fails, goes back, and is retried
+ *   node bench/net-oracle/run.mjs --queries            # random queries against a plain model
+ *   node bench/net-oracle/run.mjs --queries --family=where --seed=3   # one case of one family
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -184,7 +186,12 @@
  *                  and is retried, against the same run with no fault
  *   --histories    run the random histories alone: a load into a later world, a frame
  *                  that throws outside `transact`, and an undo of a chain of edits
- *   --quiet        less per-case detail
+ *   --queries      run the random queries alone. `--family=name[,name]` picks from
+ *                  terms, where, nested, mixed, changed, ids and workers. An explicit
+ *                  `--seed` runs that one seed. With `--soak` it runs more seeds.
+ *   --queries=0    omit the random queries from the suite and from the soak
+ *   --quiet        less per-case detail. The random queries then stop at the first
+ *                  difference, and make no smaller case of it
  *
  * The default build is a development build, and the released package is not. A
  * development build keeps the internal guards, and thus it gives more mechanisms a
@@ -210,6 +217,7 @@ import {
 	transactArms,
 	workersArm
 } from "./driver.mjs";
+import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { runSurface } from "./surface.mjs";
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
@@ -394,6 +402,41 @@ function runHistoryArms(lib) {
 	return { cases: r.seeds * 3 };
 }
 
+/** The random queries of `queries.mjs`. Each family runs to its first difference, and
+ * then the run fails with all of them. */
+async function runQueryArms(lib) {
+	const picked = flag("family", null);
+	const families = picked === null ? Object.keys(FAMILIES) : picked.split(",");
+	const unknown = families.filter((family) => FAMILIES[family] === undefined);
+	if (unknown.length > 0) {
+		throw new Error(
+			`--family names no family: ${unknown.join(", ")}. Pick from ${Object.keys(FAMILIES).join(", ")}`
+		);
+	}
+	const one = argv.includes("--queries") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await queryArms(lib, {
+		families,
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		workerUrl: WORKER_ENTRY,
+		onFamily: (family, stats, failure, ms) => {
+			const narrowed = `${stats.partial} of ${stats.checks} answers held a part of the entities`;
+			console.log(
+				`  ${`${family} queries`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${narrowed}, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_QUERIES = flag("queries", "1") !== "0";
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -425,6 +468,9 @@ try {
 	} else if (argv.includes("--histories")) {
 		console.log(`net-oracle histories (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = runHistoryArms(lib).cases;
+	} else if (argv.includes("--queries")) {
+		console.log(`net-oracle queries (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runQueryArms(lib)).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -570,6 +616,7 @@ try {
 			pressure.absorb(spec, stats);
 			cases++;
 		}
+		if (WITH_QUERIES) cases += (await runQueryArms(lib)).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -855,6 +902,11 @@ try {
 		cases += surface.probes;
 
 		pressure.assert("suite", { dev: !OPT.prod }).report();
+
+		if (WITH_QUERIES) {
+			console.log(`\n[7] random queries, against a model of plain sets`);
+			cases += (await runQueryArms(lib)).cases;
+		}
 	}
 
 	const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -862,6 +914,7 @@ try {
 } catch (err) {
 	if (err instanceof Divergence) {
 		console.error(`\nDIVERGENCE\n  ${err.message}\n`);
+		if (err.repeats) process.exit(1);
 		console.error(`reproduce with a per-rewrite batch for exact attribution:`);
 		console.error(
 			`  node bench/net-oracle/run.mjs --net=${OPT.net ?? "<case>"} --seed=${OPT.seed} --batch=1 --verify=1`

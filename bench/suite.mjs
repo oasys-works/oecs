@@ -148,6 +148,26 @@ export function makeSuite(lib, filter = "") {
 			},
 			{ iters: 300 * per * 64 }
 		);
+		for (const [name, walk] of [
+			["iter/frag_64arch_changed", q.changed(Pos)],
+			["iter/frag_64arch_includeDisabled", q.includeDisabled()]
+		]) {
+			let seen = 0;
+			walk.forEachColumns((cols, count) => (seen += count));
+			if (seen !== per * 64) throw new Error(`${name} visits ${seen} entities`);
+			add(
+				name,
+				() => {
+					for (let r = 0; r < 300; r++) {
+						walk.forEachColumns((cols, count) => {
+							const { x, y } = cols.mut(Pos);
+							for (let i = 0; i < count; i++) x[i] += y[i];
+						});
+					}
+				},
+				{ iters: 300 * per * 64 }
+			);
+		}
 	}
 
 	// ────────────────────────────────────────────────────────────────────────
@@ -819,6 +839,39 @@ export function makeSuite(lib, filter = "") {
 			{ iters: 10 * N }
 		);
 	}
+	// The `where` keeps every entity: an old build ignores it, and both sides must
+	// do equal work.
+	{
+		const ecs = new ECS();
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Tag = ecs.registerTag();
+		const Spark = sparseComponent(ecs, { v: "f64" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
+		for (let i = 0; i < N; i++) {
+			if (i % 2 === 0) ecs.addComponent(ids[i], Tag);
+			addSparse(ecs, ids[i], Spark, { v: 1 });
+		}
+		const spark = sparseCursorRead(ecs, Spark);
+		const plain = andSparse(ecs, ecs.query(Pos), Spark);
+		const rows = [["iter/sparse_mixed", plain]];
+		if (typeof plain.where === "function" && typeof lib.or === "function")
+			rows.push(["iter/sparse_mixed_where", plain.where(lib.or(Tag, Pos))]);
+		for (const [name, q] of rows)
+			add(
+				name,
+				() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++)
+						q.forEachEntity((e) => {
+							spark.at(e);
+							s += spark.v;
+						});
+					sink = s;
+				},
+				{ iters: 20 * N }
+			);
+	}
+
 	// A spawn with two sparse components. A build from before the merge has no
 	// sparse template, so it spawns and then adds each one.
 	{

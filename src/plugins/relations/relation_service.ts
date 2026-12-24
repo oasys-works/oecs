@@ -14,10 +14,9 @@
  * in the core, names the half of this class the world calls.
  ***/
 
-import type { BitSet } from "../../type_primitives";
 import { unsafeCast } from "../../type_primitives";
 import type { Archetype } from "../../core/ecs/archetype";
-import type { QueryTerms } from "../../core/ecs/query_terms";
+import type { ArchetypeFilter } from "../../core/ecs/query_terms";
 import {
 	type EntityID,
 	type StoredEntity,
@@ -336,14 +335,11 @@ export class RelationService implements RelationHooks {
 	 * stores of any composed `(R, *)` terms, so it intersects with them uniformly. */
 	public forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void {
 		// Unpacked once, the loops below read locals (see `Store.forEachSparseMatch`).
-		const { sparseIncludes, sparseExcludes, includesDisabled } = terms;
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const rels = this._relations;
 		if (rels.length === 0) return;
 		const seen = new Set<number>();
@@ -363,10 +359,7 @@ export class RelationService implements RelationHooks {
 			const archId = entArch[idx];
 			if (archId === UNASSIGNED) continue;
 			const arch = archetypes[archId];
-			const mask = arch.mask;
-			if (!mask.contains(include)) continue;
-			if (exclude !== null && mask.overlaps(exclude)) continue;
-			if (anyOf !== null && !mask.overlaps(anyOf)) continue;
+			if (!filter.admits(arch)) continue;
 			let ok = true;
 			for (let j = 0; j < sparseIncludes.length; j++) {
 				if (!stores[sparseIncludes[j] as number].has(idx)) {
@@ -615,10 +608,7 @@ export class RelationService implements RelationHooks {
 	 * (mirrors `cascadeOf` and `ancestorsOf`). A cycle is a loud `RELATION_CYCLE`
 	 * in `DEV` and a safe break in production. */
 	public forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,
@@ -636,9 +626,7 @@ export class RelationService implements RelationHooks {
 		//    composed `(R, *)` backing ids) and the enabled-row filter all apply
 		//    identically.
 		const matched: number[] = [];
-		this._host.forEachSparseMatch(include, exclude, anyOf, terms, denseArchetypes, (e) =>
-			matched.push(e as number)
-		);
+		this._host.forEachSparseMatch(filter, denseArchetypes, (e) => matched.push(e as number));
 		if (matched.length === 0) return;
 		// 2. Sort by entity index, the canonical within-band (secondary) order.
 		//    Reuses instance radix scratch (`_hierarchyRadix*`): it is fully

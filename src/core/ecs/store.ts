@@ -95,7 +95,7 @@ import { unsafeCast, BitSet, type TypedArrayTag } from "../../type_primitives";
 import { Archetype, _moveResult, type ArchetypeColumnLayout, type ArchetypeID } from "./archetype";
 import type { Query } from "./query";
 import type { QueryHost } from "./query_cache";
-import type { QueryTerms } from "./query_terms";
+import type { ArchetypeFilter, QueryTerms } from "./query_terms";
 // The store shapes a consumer names without holding a `Store`. They live in a
 // leaf so a module that only needs one does not import this file.
 import type {
@@ -463,8 +463,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			entityArchetypes: () => this._entityArchetypes,
 			entityRows: () => this._entityRows,
 			archetypes: () => this._archGraph.archetypes,
-			forEachSparseMatch: (include, exclude, anyOf, terms, denseArchetypes, cb) =>
-				this.forEachSparseMatch(include, exclude, anyOf, terms, denseArchetypes, cb)
+			forEachSparseMatch: (filter, denseArchetypes, cb) =>
+				this.forEachSparseMatch(filter, denseArchetypes, cb)
 		};
 	}
 
@@ -1525,10 +1525,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public entityIdAtRow(archetypeId: number, row: number): EntityID {
 		const arch = this._archGet(archetypeId as ArchetypeID);
 		if (DEV) {
-			if (row < 0 || row >= arch.entityCount) {
+			if (row < 0 || row >= arch.totalCount) {
 				throw new ECSError(
 					ECS_ERROR.ARCHETYPE_NOT_FOUND,
-					`entity_id_at_row: archetype ${archetypeId} has ${arch.entityCount} rows, requested row ${row}`
+					`entity_id_at_row: archetype ${archetypeId} has ${arch.totalCount} rows, requested row ${row}`
 				);
 			}
 		}
@@ -3694,17 +3694,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * Only reached via `Query.forEachEntity`. Dense `forEachArchetype` never consults
 	 * the sparse stores, so dense-only queries are unaffected. */
 	public forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void {
 		// Unpacked once per call into the locals the driver below reads, which is
 		// what the old positional parameters already were. The loops keep reading
 		// locals, never a property off `terms`.
-		const { sparseIncludes, sparseExcludes, includesDisabled } = terms;
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
 			for (let i = 0; i < sparseIncludes.length; i++) {
@@ -3737,7 +3734,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					other = first;
 				}
 			}
-			this._forEachSparsePair(driver, other, include, exclude, anyOf, includesDisabled, cb);
+			this._forEachSparsePair(driver, other, filter, includesDisabled, cb);
 			return;
 		}
 
@@ -3787,12 +3784,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (archId === UNASSIGNED) continue;
 				if (archId !== memoArch) {
 					const arch = archetypes[archId];
-					const mask = arch.mask;
 					memoArch = archId;
-					memoOk =
-						mask.contains(include) &&
-						(exclude === null || !mask.overlaps(exclude)) &&
-						(anyOf === null || mask.overlaps(anyOf));
+					memoOk = filter.admits(arch);
 					memoEnabled = arch.enabledCount;
 				}
 				if (!memoOk) continue;
@@ -3846,9 +3839,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _forEachSparsePair(
 		driver: SparseComponentStore,
 		other: SparseComponentStore | null,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
+		filter: ArchetypeFilter,
 		includesDisabled: boolean,
 		cb: (entityId: EntityID) => void
 	): void {
@@ -3866,12 +3857,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (archId === UNASSIGNED) continue;
 			if (archId !== memoArch) {
 				const arch = archetypes[archId];
-				const mask = arch.mask;
 				memoArch = archId;
-				memoOk =
-					mask.contains(include) &&
-					(exclude === null || !mask.overlaps(exclude)) &&
-					(anyOf === null || mask.overlaps(anyOf));
+				memoOk = filter.admits(arch);
 				memoEnabled = arch.enabledCount;
 			}
 			if (!memoOk) continue;
@@ -3898,14 +3885,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * its run. A dense-only query with no sparse exclude gives each
 	 * archetype's own id column, with no copy. */
 	public forEachSparseIds(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void {
-		const { sparseIncludes, sparseExcludes, includesDisabled } = terms;
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
 			for (let i = 0; i < sparseIncludes.length; i++) {
@@ -3955,10 +3939,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				this._fillSparseBatch(
 					driver,
 					other,
-					pair ? null : terms,
-					include,
-					exclude,
-					anyOf,
+					pair ? null : filter.terms,
+					filter,
 					includesDisabled,
 					buf,
 					cb
@@ -3978,26 +3960,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		driver: SparseComponentStore,
 		other: SparseComponentStore | null,
 		rest: QueryTerms | null,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
+		filter: ArchetypeFilter,
 		includesDisabled: boolean,
 		buf: Uint32Array,
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void {
 		let i = 0;
 		for (;;) {
-			const m = this._fillSparseRun(
-				driver,
-				other,
-				rest,
-				include,
-				exclude,
-				anyOf,
-				includesDisabled,
-				buf,
-				i
-			);
+			const m = this._fillSparseRun(driver, other, rest, filter, includesDisabled, buf, i);
 			i = this._runNext;
 			if (m === 0) return;
 			cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
@@ -4011,9 +3981,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		driver: SparseComponentStore,
 		other: SparseComponentStore | null,
 		rest: QueryTerms | null,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
+		filter: ArchetypeFilter,
 		includesDisabled: boolean,
 		buf: Uint32Array,
 		start: number
@@ -4041,12 +4009,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (archId === UNASSIGNED) continue;
 			if (archId !== memoArch) {
 				const arch = archetypes[archId];
-				const mask = arch.mask;
 				memoArch = archId;
-				memoOk =
-					mask.contains(include) &&
-					(exclude === null || !mask.overlaps(exclude)) &&
-					(anyOf === null || mask.overlaps(anyOf));
+				memoOk = filter.admits(arch);
 				memoEnabled = arch.enabledCount;
 				memoPartial = !includesDisabled && memoEnabled < arch.totalCount;
 			}
@@ -4115,20 +4079,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	/** Fourth query-match path: the matched set in hierarchy depth order
 	 * (parents before children), see `forEachHierarchyMatch` on the relation service. */
 	public forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,
 		cb: (entityId: EntityID) => void
 	): void {
 		this.requireRelations("query.hierarchy").forEachHierarchyMatch(
-			include,
-			exclude,
-			anyOf,
-			terms,
+			filter,
 			denseArchetypes,
 			relation,
 			maxDepth,
@@ -4140,20 +4098,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * one target. `Query.forEachRelatedTo` is the seam the user reaches. */
 	public forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void {
-		this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(
-			target,
-			include,
-			exclude,
-			anyOf,
-			terms,
-			cb
-		);
+		this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(target, filter, cb);
 	}
 
 	/** The sparse membership store a relation rides, which is how a query turns
