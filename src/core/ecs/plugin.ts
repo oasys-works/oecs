@@ -78,6 +78,10 @@ export interface SystemRoutePlanner {
 	 * plugin. The plugin validates its own config here, which is why a world
 	 * without the plugin validates none. */
 	plan(config: SystemConfig): object | undefined;
+	/** @internal The system of this plan was removed, so the route lets go of
+	 * what it holds for it. Not called on dispose, because `onDispose` ends
+	 * every plan at once. */
+	release?(plan: object): void;
 }
 
 /** What a route holds back from the world after it installs.

@@ -125,6 +125,24 @@ export function initEntityIndexRegion(view: DataView, regionOff: number, capacit
 	view.setUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.limit, 0, true);
 }
 
+/** Copy the index at `from` in `source` into the fresh region at `to` in `view`, which can
+ * have more slots. */
+export function copyEntityIndex(view: DataView, to: number, source: DataView, from: number): void {
+	const length = entityIndexLength(source, from);
+	const [capacity, oldCapacity] = [
+		entityIndexCapacity(view, to),
+		entityIndexCapacity(source, from)
+	];
+	setEntityIndexLength(view, to, length);
+	view.setUint32(to + ENTITY_INDEX_HEADER_OFFSETS.limit, entityIndexLimit(source, from), true);
+	const target = new Uint8Array(view.buffer, view.byteOffset);
+	const copy = (at: number, old: number): void =>
+		target.set(new Uint8Array(source.buffer, source.byteOffset + old, length * 4), at);
+	copy(entityIndexGenerationsOff(to), entityIndexGenerationsOff(from));
+	copy(entityIndexArchetypesOff(to, capacity), entityIndexArchetypesOff(from, oldCapacity));
+	copy(entityIndexRowsOff(to, capacity), entityIndexRowsOff(from, oldCapacity));
+}
+
 /** Read the region's current length (high-water index, ≤ capacity). */
 export function entityIndexLength(view: DataView, regionOff: number): number {
 	return view.getUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.length, true);

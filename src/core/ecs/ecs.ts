@@ -1330,6 +1330,24 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return descriptor;
 	}
 
+	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): this {
+		if (DEV) this._assertHoldsSystems(entries);
+		this._schedule.addSystems(phase, ...entries);
+		return this;
+	}
+
+	private _assertHoldsSystems(entries: readonly (SystemDescriptor | SystemEntry)[]): void {
+		this._assertNotDisposed("addSystems");
+		for (const entry of entries) {
+			const system = "system" in entry ? entry.system : entry;
+			if (this._systems.has(system)) continue;
+			throw new ECSError(
+				ECS_ERROR.SYSTEM_NOT_REGISTERED,
+				`addSystems: this world does not hold system '${system.name ?? `system_${system.id}`}'. It belongs to another world, or it was removed. Register it again with registerSystem`
+			);
+		}
+	}
+
 	public removeSystem(system: SystemDescriptor): this {
 		if (!this._systems.has(system)) {
 			if (DEV && !this._disposed) {
@@ -1341,6 +1359,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			return this;
 		}
 		this._schedule.removeSystem(system);
+		// Before `onRemoved`, because that hook can throw.
+		if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
 		system.onRemoved?.();
 		this._systems.delete(system);
 		return this;
@@ -1821,11 +1841,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		cb: (entityId: EntityID) => void
 	): void {
 		this._store.forEachHierarchyMatch(filter, denseArchetypes, relation, maxDepth, cb);
-	}
-
-	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): this {
-		this._schedule.addSystems(phase, ...entries);
-		return this;
 	}
 
 	/**

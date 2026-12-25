@@ -388,21 +388,13 @@ export class Schedule {
 
 	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): void {
 		const target = this._resolvePhase(phase);
+		if (DEV) this._assertEachOnce(entries);
 		for (const entry of entries) {
 			const isEntry = "system" in entry;
 			const descriptor = isEntry ? entry.system : entry;
 			const ordering = isEntry ? entry.ordering : undefined;
 			const conditions = isEntry ? toArray(entry.runIf) : EMPTY_ARRAY;
 			const sets = isEntry ? toArray(entry.set) : EMPTY_ARRAY;
-
-			if (DEV) {
-				if (this._phaseBySystem.has(descriptor)) {
-					throw new ECSError(
-						ECS_ERROR.DUPLICATE_SYSTEM,
-						`System ${descriptor.name ?? descriptor.id} is already scheduled`
-					);
-				}
-			}
 
 			const node: SystemNode = {
 				descriptor,
@@ -426,6 +418,21 @@ export class Schedule {
 				this._gatedSystems.set(descriptor, node);
 			}
 			target.plan = null;
+		}
+	}
+
+	private _assertEachOnce(entries: readonly (SystemDescriptor | SystemEntry)[]): void {
+		const named = new Set<SystemDescriptor>();
+		for (const entry of entries) {
+			const system = "system" in entry ? entry.system : entry;
+			const scheduled = this._phaseBySystem.has(system);
+			if (scheduled || named.has(system)) {
+				throw new ECSError(
+					ECS_ERROR.DUPLICATE_SYSTEM,
+					`System ${system.name ?? system.id} is ${scheduled ? "already scheduled" : "in this call two times"}`
+				);
+			}
+			named.add(system);
 		}
 	}
 

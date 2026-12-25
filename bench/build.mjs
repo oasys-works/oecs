@@ -72,27 +72,19 @@ export { events } from "./src/plugins/events/index.ts";
 export { relations, registerIsA, registerChildOf } from "./src/plugins/relations/index.ts";
 export { observers } from "./src/plugins/observers/index.ts";
 export { workers } from "./src/plugins/workers/index.ts";
-export { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "./src/shared.ts";
+import * as shared from "./src/shared.ts";
+export { fixedSabAllocator, growableSabAllocator } from "./src/shared.ts";
+// A version without this export must still build, so a tool sees it as undefined.
+const wasmMemory = Reflect.get(shared, "wasmMemoryAllocator");
+export { wasmMemory as wasmMemoryAllocator };
 export { createWorkerRuntime } from "./src/plugins/workers/worker_loop.ts";
 export { Editor } from "./src/plugins/editor/index.ts";
 `;
 
 export async function buildLib(outfile, { dev = false, from = root } = {}) {
-	const fs = await import("node:fs");
-	// Written beside `src/` so its relative specifiers resolve, and named so a
-	// stray copy reads as generated.
-	const shim = path.join(from, ".bench-entry.generated.ts");
-	fs.writeFileSync(shim, ENTRY_SHIM);
-	try {
-		return await buildFrom(shim, outfile, dev);
-	} finally {
-		fs.rmSync(shim, { force: true });
-	}
-}
-
-async function buildFrom(entry, outfile, dev) {
+	// No file holds the shim, so two builds side by side share nothing.
 	await esbuild.build({
-		entryPoints: [entry],
+		stdin: { contents: ENTRY_SHIM, resolveDir: from, loader: "ts" },
 		bundle: true,
 		format: "esm",
 		platform: "node",

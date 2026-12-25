@@ -759,6 +759,11 @@ export class Archetype implements ArchetypeView {
 		if (this.length + additional > this._rowCap) this._growRows(additional);
 	}
 
+	/** Whether the next row makes `reserveRows` grow. */
+	public get isFull(): boolean {
+		return this.length >= this._rowCap;
+	}
+
 	/** Cold half of `reserveRows`: the append genuinely doesn't fit, so grow.
 	 * Never called on the fast path, see the caller. */
 	private _growRows(additional: number): void {

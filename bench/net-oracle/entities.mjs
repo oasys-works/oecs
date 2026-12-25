@@ -22,14 +22,14 @@ const STOP = new Error("the frame threw on purpose");
 const isSparse = (name) => SHAPES[name].sparse === true;
 
 /** A difference. `kind` names the read, so a smaller case must fail in the same way. */
-class Difference extends Error {
+export class Difference extends Error {
 	constructor(kind, message) {
 		super(message);
 		this.kind = kind;
 	}
 }
 
-function differ(kind, message) {
+export function differ(kind, message) {
 	throw new Difference(kind, message);
 }
 
@@ -44,7 +44,7 @@ const QUERIES = [
 ];
 
 // ── the world of the engine ─────────────────────────────────────────────────
-class World {
+export class World {
 	constructor(lib, spec, path, stats) {
 		this.lib = lib;
 		this.spec = spec;
@@ -64,19 +64,28 @@ class World {
 		this.build();
 	}
 
+	memory() {
+		const { capacity, shared } = this.spec;
+		return { entities: 4096, columnCapacity: capacity, ...(shared ? { backing: "shared" } : {}) };
+	}
+
+	plugins() {
+		return [];
+	}
+
+	/** More systems, for a world that has them. */
+	schedule() {}
+
 	build() {
 		const { lib, spec } = this;
 		const ecs = lib.ECS.create({
 			deterministic: !spec.float,
-			memory: {
-				entities: 4096,
-				columnCapacity: spec.capacity,
-				...(spec.shared ? { backing: "shared" } : {})
-			},
+			memory: this.memory(),
 			plugins: [
 				lib.relations(),
 				...(spec.float ? [] : [lib.snapshots()]),
-				...(spec.observed ? [lib.observers()] : [])
+				...(spec.observed ? [lib.observers()] : []),
+				...this.plugins()
 			]
 		});
 		this.ecs = ecs;
@@ -125,6 +134,7 @@ class World {
 			}
 		});
 		ecs.addSystems(lib.SCHEDULE.UPDATE, system);
+		this.schedule();
 		ecs.startup();
 	}
 
@@ -513,6 +523,9 @@ class World {
 		if (after !== before) differ(what, `${what} is ${after}, and it was ${before}`);
 	}
 
+	/** After a load, before the look at the world. */
+	restored() {}
+
 	/** Save, run on, and load. A load gives the ids after the save out again. */
 	away({ ops, into }) {
 		this.settle();
@@ -527,9 +540,15 @@ class World {
 			this.build();
 		}
 		this.ecs.snapshots.restore(bytes);
+		this.restored();
 		this.sameHash("stateHash after a load", hash);
 		check(this);
 		this.stats.met[into === "new" ? "a load into a new world" : "a load into the same world"]++;
+	}
+
+	/** Whether an error of the engine is a right answer of this world. */
+	expects() {
+		return false;
 	}
 
 	/** A frame that throws in `transact`, so nothing of it stays. */
@@ -548,7 +567,9 @@ class World {
 		} catch (err) {
 			thrown = err;
 		}
-		if (thrown !== STOP) throw thrown ?? new Error("transact did not throw");
+		if (thrown !== STOP && !this.expects(thrown)) {
+			throw thrown ?? new Error("transact did not throw");
+		}
 		back();
 		this.flushed();
 		this.sameHash("stateHash after a rollback", hash);
@@ -570,8 +591,9 @@ class World {
 
 // ── the comparison ──────────────────────────────────────────────────────────
 const sorted = (list) => [...list].sort((a, b) => a - b);
+const put = (map, key) => map.set(key, []).get(key);
 
-function check(w) {
+export function check(w) {
 	const { ecs, facts, def, ids, stats, spec } = w;
 	stats.checks++;
 	const same = (kind, key, got, want) => {
@@ -591,6 +613,13 @@ function check(w) {
 				"the id of an entity that never was",
 				`isAlive(${id}) gave true, and a load or a rollback took that entity back`
 			);
+		}
+	}
+	const sources = {};
+	for (const [key, e] of facts.live) {
+		for (const [r, targets] of Object.entries(e.links)) {
+			for (const target of targets)
+				((sources[r] ??= new Map()).get(target) ?? put(sources[r], target)).push(ids.get(key));
 		}
 	}
 	for (const [key, e] of facts.live) {
@@ -629,9 +658,8 @@ function check(w) {
 			const want = sorted([...targets].map((t) => ids.get(t))).join();
 			same(`targetsOf ${r}`, key, sorted(ecs.relations.targetsOf(id, relation)).join(), want);
 			same(`has ${r}`, key, ecs.relations.has(id, relation), targets.size > 0);
-			const sources = [...facts.live.keys()].filter((k) => facts.live.get(k).links[r].has(key));
 			const got = sorted(ecs.relations.sourcesOf(id, relation)).join();
-			same(`sourcesOf ${r}`, key, got, sorted(sources.map((k) => ids.get(k))).join());
+			same(`sourcesOf ${r}`, key, got, sorted(sources[r]?.get(key) ?? []).join());
 		}
 	}
 	const bare = [...facts.live.keys()].find((k) => facts.dense(k).length === 0);
@@ -848,8 +876,11 @@ function runHistory(lib, { world, script }, stats) {
 		let w = null;
 		try {
 			w = new World(lib, world, path, stats);
-			if (world.twin) runWithTwin(lib, world, path, script, stats, w);
-			else w.run(script);
+			if (world.twin) {
+				const quiet = { ...stats, met: { ...stats.met } };
+				const other = { ...world, shared: !world.shared };
+				runWithTwin(w, new World(lib, other, path, quiet), script, stats);
+			} else w.run(script);
 		} catch (err) {
 			if (err instanceof Difference) err.message = `on the ${path} path, ${err.message}`;
 			throw err;
@@ -858,11 +889,9 @@ function runHistory(lib, { world, script }, stats) {
 	}
 }
 
-/** The second world has the other backing, and none of the loads and rollbacks. Its
- * content is the same at each comparison, so its ids and its hash must be the same. */
-function runWithTwin(lib, world, path, script, stats, w) {
-	const quiet = { ...stats, met: { ...stats.met } };
-	const twin = new World(lib, { ...world, shared: !world.shared }, path, quiet);
+/** The twin runs none of the loads and rollbacks. Its content is the same at each
+ * comparison, so its ids and its hash must be the same. */
+export function runWithTwin(w, twin, script, stats) {
 	for (const op of script) {
 		if (op.op !== "look") {
 			w.do(op);
@@ -1007,7 +1036,7 @@ function runLife(lib, { seed, spawns, commands }, stats) {
 }
 
 // ── the families ────────────────────────────────────────────────────────────
-const PATHS = ["host", "commands", "queue"];
+export const PATHS = ["host", "commands", "queue"];
 const VIEWS = [
 	"a view of the same entity",
 	"a view of another entity",
@@ -1141,21 +1170,26 @@ const newStats = (dev) => ({
 	)
 });
 
+/** An error of the engine as a difference. */
+export function asDifference(err) {
+	if (err instanceof Difference) return err;
+	const kind = `threw ${err.category ?? err.name}`;
+	const from = err.stack?.split("\n").find((line) => line.trim().startsWith("at ")) ?? "";
+	return new Difference(kind, `${kind}: ${err.message}${err.category ? "" : `, ${from.trim()}`}`);
+}
+
 function attempt(lib, family, made, stats) {
 	try {
 		ENTITY_FAMILIES[family].run(lib, made, stats);
 		return null;
 	} catch (err) {
-		if (err instanceof Difference) return err;
-		const kind = `threw ${err.category ?? err.name}`;
-		const from = err.stack?.split("\n").find((line) => line.trim().startsWith("at ")) ?? "";
-		return new Difference(kind, `${kind}: ${err.message}${err.category ? "" : `, ${from.trim()}`}`);
+		return asDifference(err);
 	}
 }
 
 // ── a smaller case with the same difference ─────────────────────────────────
 /** Each cut of `made` that makes it smaller, as a change to `made` itself. */
-function* cuts({ world, script }) {
+export function* cuts({ world, script }) {
 	for (let i = 0; world.paths.length > 1 && i < world.paths.length; i++) {
 		yield () => world.paths.splice(i, 1);
 	}
@@ -1188,7 +1222,12 @@ function* cuts({ world, script }) {
 	}
 }
 
-function shrink(lib, family, made, first, { shrinkMs = 6000, dev }) {
+function shrink(lib, family, made, first, { shrinkMs, dev }) {
+	return smaller(made, first, (copy) => attempt(lib, family, copy, newStats(dev)), { shrinkMs });
+}
+
+/** The smallest case that `again` still fails in the same way. */
+export function smaller(made, first, again, { shrinkMs = 6000, cutsOf = cuts } = {}) {
 	let best = made;
 	let error = first;
 	const end = performance.now() + shrinkMs;
@@ -1196,13 +1235,13 @@ function shrink(lib, family, made, first, { shrinkMs = 6000, dev }) {
 		progress = false;
 		for (let i = 0; performance.now() < end;) {
 			const copy = structuredClone(best);
-			const cut = [...cuts(copy)][i];
+			const cut = [...cutsOf(copy)][i];
 			if (cut === undefined) break;
 			cut();
-			const again = attempt(lib, family, copy, newStats(dev));
-			if (again !== null && again.kind === error.kind) {
+			const found = again(copy);
+			if (found !== null && found.kind === error.kind) {
 				best = copy;
-				error = again;
+				error = found;
 				progress = true;
 			} else i++;
 		}
@@ -1210,14 +1249,17 @@ function shrink(lib, family, made, first, { shrinkMs = 6000, dev }) {
 	return { made: best, error };
 }
 
-function print({ world, script }) {
+export function print({ world, script }) {
 	const facts = new Facts(world);
-	const traits = ["float", "shared", "observed"].filter((name) => world[name]);
+	const traits = ["float", "shared", "observed", "worn"].filter((name) => world[name]);
 	const lines = [
 		`the ${world.paths.join(", ")} path, columnCapacity ${world.capacity}${traits.map((t) => `, ${t}`).join("")}`
 	];
 	for (const op of script) {
-		if (["look", "away", "fail", "forge"].includes(op.op) || facts.apply(op) !== null) {
+		if (
+			["look", "away", "fail", "forge", "outside", "load", "fill", "touch"].includes(op.op) ||
+			facts.apply(op) !== null
+		) {
 			lines.push(showOp(op));
 		}
 	}

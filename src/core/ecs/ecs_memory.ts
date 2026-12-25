@@ -51,8 +51,11 @@ import {
 	growableSabAllocator,
 	wasmMemoryAllocator,
 	heapArrayBufferAllocator,
+	allocatorLimit,
+	limitAllocator,
 	alignUp,
 	STORE_BASE_ALIGNMENT,
+	STORE_MAX_BYTE_OFFSET,
 	ENTITY_INDEX_DEFAULT_CAPACITY,
 	ENTITY_INDEX_BYTES_PER_SLOT,
 	type InPlaceBufferAllocator
@@ -124,11 +127,6 @@ export function storeBaseAbove(exports: Record<string, unknown>, extraBytes = 0)
 	// floor whatever the module reports.
 	return Math.max(WASM_STORE_BASE_BYTES, above);
 }
-
-/** Default byte ceiling of every backing, mirrors `growableSabAllocator`'s
- * default (see its doc comment for the measured footprint analysis that makes
- * 256 MiB structurally unreachable). */
-export const DEFAULT_ECS_CAP_BYTES = 256 * MiB;
 
 /** Headroom multiplier applied to an entity count's live column bytes: capacity
  * doubling plus abandoned in-place holes bound the worst-case footprint at
@@ -208,11 +206,17 @@ export interface ECSMemoryOptions {
 	/** Average fully-populated row stride in bytes. Shapes the derived cap only.
 	 * Needs `entities`. Default `BUDGET_DEFAULT_BYTES_PER_ENTITY`. */
 	readonly bytesPerEntity?: number;
-	/** Byte ceiling of the backing, with hard-ceiling semantics and no
-	 * grow-beyond fallback. Wins over a cap derived from `entities`. For the
-	 * allocator backing this is a declaration: the allocator owns the real
-	 * ceiling, but the index derivation believes this number. Default
-	 * `DEFAULT_ECS_CAP_BYTES` (256 MiB). */
+	/** Byte ceiling of every backing, counted from its byte 0, with hard-ceiling
+	 * semantics and no grow-beyond fallback. Wins over a cap derived from
+	 * `entities`. At most 2 GiB. Default 2 GiB, or less when the runtime
+	 * refuses to reserve that much, and `ecs.memoryPlan.capBytes` says how
+	 * much. The allocator backing and your own `WebAssembly.Memory` keep their
+	 * own ceiling instead.
+	 *
+	 * The heap backing reserves the ceiling as address space and not as memory.
+	 * Chrome gives all fixed buffers of a page about 16 GiB of it together, and
+	 * V8 can run a full garbage collection for each new buffer of 2 GiB. So give
+	 * `maxBytes` when a page holds many worlds, or makes them often. */
 	readonly maxBytes?: number;
 	/** Exact initial rows per archetype column. Overrides the derived value. */
 	readonly columnCapacity?: number;
@@ -315,6 +319,17 @@ function assertPositiveInt(name: string, n: number): void {
 	}
 }
 
+const MAX_WASM_PAGES = STORE_MAX_BYTE_OFFSET / WASM_PAGE_BYTES;
+
+function assertUsable(name: string, value: number, most: number): void {
+	if (value <= most) return;
+	throw new ECSError(
+		ECS_ERROR.INVALID_MEMORY_OPTIONS,
+		`memory.${name} is ${value}, and the most that a world can use is ${most} (2 GiB). ` +
+			`Give ${most} or less, or divide the entities over more worlds.`
+	);
+}
+
 /**
  * The pre-0.6 arms, and how each one is spelled now.
  *
@@ -362,7 +377,10 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 	const storeBase = resolveStoreBase(opts?.storeBase, isWasmBacking);
 
 	if (pinnedColumns !== undefined) assertPositiveInt("columnCapacity", pinnedColumns);
-	if (declaredCap !== undefined) assertPositiveInt("maxBytes", declaredCap);
+	if (declaredCap !== undefined) {
+		assertPositiveInt("maxBytes", declaredCap);
+		assertUsable("maxBytes", declaredCap, STORE_MAX_BYTE_OFFSET);
+	}
 
 	// `archetypes` and `bytesPerEntity` shape a derivation that only runs when
 	// there is an entity count. Alone they do nothing, and a caller who wrote one
@@ -384,6 +402,7 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 	let entityIndexCapacity: number;
 	// The cap an entity count implies. `null` when there is no count.
 	let derivedCap: number | null = null;
+	let neededBytes = 0;
 	const sizeTrace: string[] = [];
 
 	if (entities !== undefined) {
@@ -408,10 +427,9 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 		entityIndexCapacity = clamp(ceilPow2(entities * 2), 1 << 12, 1 << 20);
 		const indexBytes = entityIndexCapacity * ENTITY_INDEX_BYTES_PER_SLOT;
 		const columnBytes = entities * bytesPerEntity * BUDGET_GROWTH_HEADROOM;
-		derivedCap = alignUp(
-			Math.max(indexBytes + columnBytes, BUDGET_CAP_FLOOR_BYTES),
-			WASM_PAGE_BYTES
-		);
+		neededBytes = Math.max(indexBytes + columnBytes, BUDGET_CAP_FLOOR_BYTES);
+		const lowered = neededBytes > STORE_MAX_BYTE_OFFSET - WASM_PAGE_BYTES;
+		derivedCap = lowered ? STORE_MAX_BYTE_OFFSET : alignUp(neededBytes, WASM_PAGE_BYTES);
 		sizeTrace.push(
 			`columnCapacity = ${pinnedColumns !== undefined ? `${columnCapacity} (pinned)` : `pow2(${entities}/${archetypes} per archetype) = ${columnCapacity}`}`,
 			`entityIndex = pow2(2 × ${entities}) = ${entityIndexCapacity} slots × ${ENTITY_INDEX_BYTES_PER_SLOT} B = ${fmtBytes(indexBytes)}`,
@@ -451,7 +469,19 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 	const capTraceFor = (cap: number): string =>
 		declaredCap !== undefined
 			? `${fmtBytes(cap)} (caller-declared maxBytes; the ${fmtBytes(derivedCap ?? cap)} the entity count implies is overridden)`
-			: `align64K(max(index + columns, ${fmtBytes(BUDGET_CAP_FLOOR_BYTES)} floor)) = ${fmtBytes(cap)}`;
+			: `align64K(max(index + columns, ${fmtBytes(BUDGET_CAP_FLOOR_BYTES)} floor)) = ${fmtBytes(cap)}` +
+				(neededBytes > cap
+					? `, lowered from ${fmtBytes(neededBytes)}, because a world can use no more`
+					: "");
+
+	const defaultCapTrace = (cap: number): string[] => {
+		if (sizing !== "default") return [];
+		const why =
+			cap < STORE_MAX_BYTE_OFFSET
+				? "because the runtime refused to reserve more"
+				: "the most that a world can use";
+		return [`cap = ${fmtBytes(cap)}, ${why}`];
+	};
 
 	/** Finish a plan for a backing that does not own its own ceiling. */
 	const withCap = (
@@ -503,39 +533,43 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 						"substrate requires a SharedArrayBuffer-backed WebAssembly.Memory"
 				);
 			}
-			// The store promises to write only inside its span, so this arm needs a
-			// cap. The Memory's own `maximum` is not readable from JS, so the cap
-			// is the caller's `maxBytes` or the default. The caller must build the
-			// Memory large enough for `storeBase` plus that cap.
-			const callerCap = declaredCap ?? DEFAULT_ECS_CAP_BYTES;
-			if (entities === undefined) {
-				entityIndexCapacity = indexFromCap(Math.max(callerCap - storeBase, 0));
-			}
+			// The Memory's own `maximum` is not readable from JS. Without `maxBytes`
+			// the index is sized for all that a world can use, and it grows on demand.
+			const roomForIndex =
+				declaredCap === undefined ? STORE_MAX_BYTE_OFFSET : Math.max(declaredCap - storeBase, 0);
+			if (entities === undefined) entityIndexCapacity = indexFromCap(roomForIndex);
 			return {
 				source: "wasm",
 				sizing,
-				allocator: wasmMemoryAllocator(arm.memory),
+				allocator: limitAllocator(
+					wasmMemoryAllocator(arm.memory),
+					declaredCap ?? storeBase + STORE_MAX_BYTE_OFFSET
+				),
 				columnCapacity,
 				entityIndexCapacity,
-				capBytes: callerCap,
+				capBytes: declaredCap ?? null,
 				storeBase,
-				intentLabel: `caller-supplied WebAssembly.Memory (declared cap ${fmtBytes(callerCap)})`,
+				intentLabel:
+					declaredCap !== undefined
+						? `caller-supplied WebAssembly.Memory (declared cap ${fmtBytes(declaredCap)})`
+						: "caller-supplied WebAssembly.Memory (no memory.maxBytes, so its own maximum is the limit)",
 				budgetEntities: entities ?? null,
 				derivation: [
 					"backing = wasm_memory_allocator(memory), zero-copy with a WASM compute backend (is_in_place ✓)",
 					declaredCap !== undefined
-						? `cap = ${fmtBytes(callerCap)} (caller-declared maxBytes; the Memory's own maximum is not readable from JS)`
-						: `cap = ${fmtBytes(callerCap)} (default; the Memory's own maximum is not readable from JS)`,
+						? `cap = ${fmtBytes(declaredCap)} (caller-declared maxBytes; the Memory's own maximum is not readable from JS)`
+						: "no cap from memory.maxBytes, the Memory's own maximum is the limit",
 					`storeBase = ${fmtBytes(storeBase)}, the module owns every byte below it`,
 					...sizeTrace,
 					entities === undefined
-						? `entityIndex = floor_pow2((cap - storeBase)/4 ÷ ${ENTITY_INDEX_BYTES_PER_SLOT} B) = ${entityIndexCapacity} slots`
+						? `entityIndex = floor_pow2(${fmtBytes(roomForIndex)}/4 ÷ ${ENTITY_INDEX_BYTES_PER_SLOT} B) = ${entityIndexCapacity} slots`
 						: `entityIndex sized from the entity count above`
 				],
 				wasmMemory: arm.memory
 			};
 		}
 		assertPositiveInt("backing.wasm.maximumPages", arm.maximumPages);
+		assertUsable("backing.wasm.maximumPages", arm.maximumPages, MAX_WASM_PAGES);
 		const initialPages = arm.initialPages ?? Math.min(32, arm.maximumPages);
 		assertPositiveInt("backing.wasm.initialPages", initialPages);
 		if (initialPages > arm.maximumPages) {
@@ -565,7 +599,7 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 		return {
 			source: "wasm",
 			sizing,
-			allocator: wasmMemoryAllocator(memory),
+			allocator: limitAllocator(wasmMemoryAllocator(memory), capBytes),
 			columnCapacity,
 			entityIndexCapacity,
 			capBytes,
@@ -595,21 +629,20 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 				"memory.backing.allocator must declare `isInPlace: true`. A live Store's flush " +
 					"loops hoist entity-index views across grows, so an allocator that is not " +
 					"in-place (DEFAULT_SAB_ALLOCATOR, for example) corrupts the entity→row mapping. " +
-					"Use growableSabAllocator, fixedSabAllocator or wasmMemoryAllocator. An " +
-					"allocator that is not in-place is for snapshot and test sizing only."
+					"Use growableSabAllocator or fixedSabAllocator, or " +
+					"`backing: { wasm: { memory } }` for a WebAssembly.Memory. An allocator that is not in-place is for snapshot and test sizing only."
 			);
 		}
-		// The caller's allocator owns the real ceiling, so `capBytes` stays a
-		// declaration. It is not only a label: with no entity count it is the only
-		// input the index derivation has, and before 0.6 this branch ignored it and
-		// always reserved the full EntityID space, which made any allocator with a
-		// cap under about 12.6 MiB fail to construct a world at all.
+		// With no entity count the cap is the only input the index derivation has,
+		// and before 0.6 this branch ignored it and always reserved the full
+		// EntityID space, which made any allocator with a cap under about 12.6 MiB
+		// fail to construct a world at all.
 		const cap = declaredCap ?? null;
 		if (entities === undefined && cap !== null) entityIndexCapacity = indexFromCap(cap);
 		return {
 			source: "allocator",
 			sizing,
-			allocator: backing.allocator,
+			allocator: cap !== null ? limitAllocator(backing.allocator, cap) : backing.allocator,
 			columnCapacity,
 			entityIndexCapacity,
 			capBytes: cap,
@@ -622,7 +655,7 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 			derivation: [
 				"backing = caller allocator (is_in_place ✓ checked at construction)",
 				cap !== null
-					? `cap = ${fmtBytes(cap)} (caller-declared; the allocator owns the real ceiling)`
+					? `cap = ${fmtBytes(cap)} (caller-declared; the allocator can stop sooner)`
 					: "cap = allocator-owned (no maxBytes declared)",
 				...sizeTrace,
 				entities !== undefined
@@ -637,17 +670,19 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 
 	// --- shared: opt-in SharedArrayBuffer (worker offload and WASM backend) ----
 	if (backing === "shared") {
-		const capBytes = declaredCap ?? derivedCap ?? DEFAULT_ECS_CAP_BYTES;
-		// `growableSabAllocator` throws SabUnavailableError at Store construction
-		// if `SharedArrayBuffer` is absent (no cross-origin isolation).
+		// `growableSabAllocator` throws SabUnavailableError if `SharedArrayBuffer`
+		// is absent (no cross-origin isolation).
+		const allocator = growableSabAllocator(declaredCap ?? derivedCap ?? undefined);
+		const capBytes = allocatorLimit(allocator)!;
 		return withCap(
 			capBytes,
 			"shared",
-			growableSabAllocator(capBytes),
+			allocator,
 			`shared SharedArrayBuffer backing (${fmtBytes(capBytes)} growable cap, needs COOP and COEP)`,
 			[
 				`backing = growable_sab_allocator(${fmtBytes(capBytes)}), growable SharedArrayBuffer (is_in_place ✓), needs cross-origin isolation`,
-				"enables worker offload + a WASM compute backend (transferable SharedArrayBuffer)"
+				"enables worker offload + a WASM compute backend (transferable SharedArrayBuffer)",
+				...defaultCapTrace(capBytes)
 			]
 		);
 	}
@@ -660,11 +695,12 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 	}
 
 	// --- heap: pure-TS fixed ArrayBuffer, no SharedArrayBuffer (default) -----
-	const capBytes = declaredCap ?? derivedCap ?? DEFAULT_ECS_CAP_BYTES;
+	const allocator = heapArrayBufferAllocator(declaredCap ?? derivedCap ?? undefined);
+	const capBytes = allocatorLimit(allocator)!;
 	return withCap(
 		capBytes,
 		"heap",
-		heapArrayBufferAllocator(capBytes),
+		allocator,
 		sizing === "default"
 			? `default sizing (${fmtBytes(capBytes)} reserved cap)`
 			: entities !== undefined
@@ -672,7 +708,8 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 				: `explicit cap of ${fmtBytes(capBytes)}`,
 		[
 			`backing = heap_arraybuffer_allocator(${fmtBytes(capBytes)}), fixed ArrayBuffer reserved at the cap, no SAB and no COOP+COEP (is_in_place ✓)`,
-			"trade-off: no worker offload and no WASM backend (both need a transferable SharedArrayBuffer)"
+			"trade-off: no worker offload and no WASM backend (both need a transferable SharedArrayBuffer)",
+			...defaultCapTrace(capBytes)
 		]
 	);
 }

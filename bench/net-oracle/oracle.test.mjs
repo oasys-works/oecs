@@ -42,7 +42,7 @@ import { workers } from "../../src/plugins/workers";
 import { solid } from "../../src/plugins/solid";
 import { createEffect, createRoot } from "solid-js";
 import { Editor } from "../../src/plugins/editor";
-import { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "../../src/shared";
+import * as shared from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
 import {
 	confluence,
@@ -58,6 +58,9 @@ import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
+import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
+import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { PROBES } from "./surface.mjs";
 import { withSolid } from "./solid.mjs";
@@ -74,9 +77,10 @@ const lib = {
 	Editor,
 	registerIsA,
 	registerChildOf,
-	fixedSabAllocator,
-	growableSabAllocator,
-	wasmMemoryAllocator
+	fixedSabAllocator: shared.fixedSabAllocator,
+	growableSabAllocator: shared.growableSabAllocator,
+	// A version without this export leaves it undefined.
+	wasmMemoryAllocator: Reflect.get(shared, "wasmMemoryAllocator")
 };
 
 describe("interaction-net oracle (deterministic simulation, lockstep vs reference)", () => {
@@ -542,6 +546,38 @@ describe("the random changes", () => {
 		expect(failures.map((failure) => describeChangeFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
+});
+
+describe("the random limits", () => {
+	it.each(Object.keys(LIMIT_FAMILIES))("%s: a refused call changes nothing", (family) => {
+		const { cases, failures } = limitArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeLimitFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random systems", () => {
+	it.each(Object.keys(SYSTEM_FAMILIES))("%s: a world runs the systems that it holds", (family) => {
+		const { cases, failures } = systemArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeSystemFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random pools", () => {
+	it.each(Object.keys(POOL_FAMILIES))(
+		"%s: each call and each thread follows the model",
+		async (family) => {
+			const { cases, failures } = await poolArms(lib, {
+				families: [family],
+				scale: 0.25,
+				dev: true,
+				workerUrl: WORKER_URL
+			});
+			expect(failures.map((failure) => describePoolFailure(failure)).join("\n")).toBe("");
+			expect(cases).toBeGreaterThan(0);
+		}
+	);
 });
 
 // ── the probes for the API surface ──────────────────────────────────────────

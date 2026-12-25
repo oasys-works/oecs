@@ -48,6 +48,7 @@ interface WorldOptions {
 	/** Where the store header sits. A compiled kernel module owns the low
 	 * addresses, so a world that runs one puts the store above them. */
 	storeBase?: number;
+	initialPages?: number;
 }
 
 /** The maximum every checked-in kernel module declares. A world that runs one
@@ -57,10 +58,12 @@ export const KERNEL_MAX_PAGES = 512;
 function memoryFor(
 	backing: Backing,
 	columnCapacity?: number,
-	storeBase?: number
+	storeBase?: number,
+	initialPages?: number
 ): ECSMemoryOptions {
 	if (backing === "wasm") {
-		return { backing: { wasm: { maximumPages: KERNEL_MAX_PAGES } }, columnCapacity, storeBase };
+		const wasm = { maximumPages: KERNEL_MAX_PAGES, initialPages };
+		return { backing: { wasm }, columnCapacity, storeBase };
 	}
 	return { backing: "shared", columnCapacity, maxBytes: 64 * 1024 * 1024 };
 }
@@ -74,7 +77,12 @@ export function buildWorld(options: WorldOptions): ParallelWorld {
 	const tag: Tag = deterministic ? "i32" : "f32";
 	const ecs = ECS.create({
 		deterministic,
-		memory: memoryFor(options.backing, options.columnCapacity, options.storeBase),
+		memory: memoryFor(
+			options.backing,
+			options.columnCapacity,
+			options.storeBase,
+			options.initialPages
+		),
 		plugins: [snapshots(), workers()]
 	});
 	const Pos = ecs.registerComponent({ x: tag, y: tag }, { name: "Pos" });

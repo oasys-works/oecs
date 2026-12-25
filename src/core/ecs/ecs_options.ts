@@ -53,7 +53,8 @@ export interface ECSOptions {
 	 * expert escape hatch, in-place-typed).
 	 *
 	 * `columnCapacity` pins the rows per archetype column on any combination.
-	 * Omitted ⇒ heap backing, a fixed 256 MiB reservation and 1024-row columns.
+	 * Omitted ⇒ heap backing, a fixed reservation of all that a world can use
+	 * (2 GiB), and 1024-row columns.
 	 * The resolved plan is exposed as `ECS.memoryPlan`. */
 	memory?: ECSMemoryOptions;
 	/** Consumer-declared SAB regions, forwarded to `Store`. Each

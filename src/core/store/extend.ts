@@ -39,10 +39,8 @@ import {
 import type { BufferAllocator } from "./allocator";
 import { TYPE_TAG_STRIDE, archetypeDescriptorBytes, writeArchetypeDescriptor } from "./descriptor";
 import {
-	growBufferInPlace,
-	layoutColumnsAtTail,
+	placeColumnsAtTail,
 	reallocAndRepublish,
-	tailCursorBytes,
 	type ArchetypeGrowSpec,
 	type TailArchetypeLayout
 } from "./layout_ops";
@@ -269,10 +267,8 @@ function extendColumnStoreInPlace(
 	usedRegion: number,
 	newRegion: number
 ): ExtendResult {
-	// 1. Compute new column byte_offs at the SAB tail, `tailCursorBytes(old)`
-	//    is the live extent (header `capacity` for the fixed heap buffer,
-	//    `buffer.byteLength` for the growable-SAB and wasm backings). New columns
-	//    have no prior stride, so it's derived from the type tag here.
+	// 1. Compute new column byte_offs at the store's tail, see `tailCursor`. New
+	//    columns have no prior stride, so it's derived from the type tag here.
 	const tailLayouts: TailArchetypeLayout[] = new Array(newArchetypes.length);
 	for (let i = 0; i < newArchetypes.length; i++) {
 		const spec = newArchetypes[i];
@@ -288,21 +284,17 @@ function extendColumnStoreInPlace(
 			}))
 		};
 	}
-	// Tail cursor = the backing's live extent (see `tailCursorBytes`): the header
-	// `capacity` for the fixed heap ArrayBuffer, or `buffer.byteLength` for the
-	// growable-SAB and wasm backings (the wasm fast path deliberately lands new
-	// regions past its page-rounded tail, unchanged here).
-	const { descriptors: newDescriptors, newTotal } = layoutColumnsAtTail(
-		tailCursorBytes(old),
-		tailLayouts
-	);
-
-	// 2. Grow the storage to fit the new tail, see `growBufferInPlace`.
+	// 2. Grow the storage to fit the new tail, see `claimTail`.
 	//    Header + descriptor writes below all stay within the pre-grow byte
 	//    range (the fast path requires descriptor-region headroom suffices
 	//    for the new descriptors), but tracking the live SAB on
 	//    `newStore.view` keeps future grows and extends well-formed.
-	const { grownBuffer, newView } = growBufferInPlace(old, newTotal);
+	const {
+		descriptors: newDescriptors,
+		newTotal,
+		grownBuffer,
+		newView
+	} = placeColumnsAtTail(old, tailLayouts);
 
 	// 3. Append the new descriptor entries into the reserved descriptor
 	//    region slack (after the existing entries, before the unused
@@ -361,7 +353,7 @@ function extendColumnStoreInPlace(
 		// in-place slack is exhausted) re-reserves the same margin.
 		_reservedDescriptorBytes: old._reservedDescriptorBytes,
 		_usedDescriptorBytes: usedRegion + newRegion,
-		_shrunk: old._shrunk
+		_layoutFloor: old._layoutFloor
 	};
 
 	// Fast path: existing ArchetypeViews carried forward unchanged, so

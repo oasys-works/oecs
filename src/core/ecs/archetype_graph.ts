@@ -52,8 +52,9 @@ export interface ArchetypeGraphHost {
 	/** Row capacity for a new archetype's column region. */
 	readonly initialCapacity: () => number;
 	/** Extend the SAB with the new archetypes' column regions (one call for
-	 * the whole batch, the bulk path's O(N²)→O(N) win). */
-	readonly extendStore: (specs: ArchetypeSpec[]) => void;
+	 * the whole batch, the bulk path's O(N²)→O(N) win). In the same step, make the
+	 * room that `room` asks for in archetypes that exist, and `slots` entity slots. */
+	readonly extendStore: (specs: ArchetypeSpec[], room?: readonly RowRoom[], slots?: number) => void;
 	/** Materialise the `Archetype` over the live column store and attach the
 	 * store's grow handler. */
 	readonly materialize: (
@@ -64,6 +65,12 @@ export interface ArchetypeGraphHost {
 	/** Push a newly-installed archetype into every registered query whose
 	 * masks it satisfies. */
 	readonly fanIntoQueries: (archetype: Archetype) => void;
+}
+
+/** `rows` more rows for `arch`. */
+export interface RowRoom {
+	readonly arch: Archetype;
+	readonly rows: number;
 }
 
 function canonicalPosition(
@@ -94,6 +101,14 @@ export function insertCanonical(list: Archetype[], archetype: Archetype): void {
 		0,
 		archetype
 	);
+}
+
+/** `capacity` doubled until it holds `rows`. */
+export function doubledCapacity(capacity: number, rows: number): number {
+	if (rows <= capacity) return capacity;
+	let doubled = capacity > 0 ? capacity : 1;
+	while (doubled < rows) doubled *= 2;
+	return doubled;
 }
 
 export class ArchetypeGraph {
@@ -165,14 +180,23 @@ export class ArchetypeGraph {
 	 * Masks already in the map are skipped. Returns the resolved
 	 * `ArchetypeID` per input mask in input order, callers that don't need
 	 * the ids can ignore the return value.
+	 *
+	 * `rows` is the room for new rows that the archetype of mask `i` needs, and
+	 * `slots` the entity slots that the caller needs. The store makes all of it or
+	 * nothing.
 	 */
-	public getOrCreateFromMasks(masks: readonly BitSet[]): ArchetypeID[] {
+	public getOrCreateFromMasks(
+		masks: readonly BitSet[],
+		rows?: (i: number, arch: Archetype | null) => number,
+		slots = 0
+	): ArchetypeID[] {
 		const out: ArchetypeID[] = new Array(masks.length);
 		const newMasks: BitSet[] = [];
 		const newHashes: number[] = [];
 		const newLayouts: ArchetypeColumnLayout[][] = [];
 		const newIds: ArchetypeID[] = [];
 		const outIndices: number[] = [];
+		const room: RowRoom[] = [];
 
 		// Pass 1: classify, existing vs. new. Existing get their id straight
 		// from the lookup. New ones get a fresh id and queued specs.
@@ -182,6 +206,8 @@ export class ArchetypeGraph {
 			const found = this._lookup(mask, hash);
 			if (found !== null) {
 				out[i] = found;
+				const arch = this.archetypes[found];
+				if (rows !== undefined) room.push({ arch, rows: rows(i, arch) });
 				continue;
 			}
 			// Also skip duplicates within the input, the second occurrence
@@ -205,21 +231,23 @@ export class ArchetypeGraph {
 			outIndices.push(i);
 		}
 
-		if (newMasks.length === 0) return out;
+		if (newMasks.length === 0 && room.length === 0 && slots === 0) return out;
 
 		const newSpecs: ArchetypeSpec[] = new Array(newMasks.length);
+		const initial = this._host.initialCapacity();
 		for (let i = 0; i < newMasks.length; i++) {
+			const needed = newLayouts[i].length > 0 ? (rows?.(outIndices[i], null) ?? 0) : 0;
 			newSpecs[i] = storeSpecFromLayouts(
 				newIds[i],
 				newMasks[i],
 				newLayouts[i],
-				this._host.initialCapacity()
+				doubledCapacity(initial, needed)
 			);
 		}
 
 		// One extend covers every new archetype's column region, existing
 		// rows get copied forward once, not once per new archetype.
-		this._host.extendStore(newSpecs);
+		this._host.extendStore(newSpecs, room, slots);
 		for (let i = 0; i < newMasks.length; i++) {
 			this._install(newIds[i], newMasks[i], newLayouts[i], newHashes[i]);
 		}
@@ -227,7 +255,12 @@ export class ArchetypeGraph {
 	}
 
 	public has(mask: BitSet): boolean {
-		return this._lookup(mask, mask.hash()) !== null;
+		return this.find(mask) !== null;
+	}
+
+	public find(mask: BitSet): Archetype | null {
+		const id = this._lookup(mask, mask.hash());
+		return id === null ? null : this.archetypes[id];
 	}
 
 	/** Hash-bucketed mask → ArchetypeID lookup. Null when the mask isn't planted. */

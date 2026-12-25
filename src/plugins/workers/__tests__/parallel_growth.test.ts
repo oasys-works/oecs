@@ -36,7 +36,8 @@ function integrateWorld(backing: Backing) {
 	const world = buildWorld({
 		entities: 64,
 		backing,
-		columnCapacity: COLUMN_CAPACITY
+		columnCapacity: COLUMN_CAPACITY,
+		initialPages: 1
 	});
 	const { ecs, Pos, Vel, Frozen } = world;
 	const query = ecs.query(Pos, Vel).not(Frozen);
@@ -71,7 +72,7 @@ function integrateWorld(backing: Backing) {
 function growPastCapacity(world: ReturnType<typeof integrateWorld>): void {
 	const { ecs, Pos, Vel } = world;
 	const template = ecs.template(Pos({ x: 0, y: 0 } as never), Vel({ vx: 0, vy: 0 } as never));
-	for (let i = 0; i < 600; i++) ecs.spawn(template);
+	for (let i = 0; i < 3000; i++) ecs.spawn(template);
 	seed(ecs, Pos, Vel);
 	ecs.publishRowCounts();
 }

@@ -73,7 +73,8 @@ export enum ECS_ERROR {
 	/** `ecs.update()` ran before `ecs.startup()`, on a world with a startup system
 	 * or an `onAdded` hook that would never run. Dev-only. */
 	STARTUP_SKIPPED = "STARTUP_SKIPPED",
-	/** A call that needs a live world ran after `ecs.dispose()`. Dev-only. */
+	/** A call that needs a live world ran after `ecs.dispose()`. Dev-only, except
+	 * for `workers.attach`. */
 	WORLD_DISPOSED = "WORLD_DISPOSED",
 	/** A system id is not an integer >= 0. The schedule and the observers plugin
 	 * mint ids from a counter, so this catches a forged id. Dev-only. */
@@ -119,6 +120,9 @@ export enum ECS_ERROR {
 	/** `workers.attach` ran on a world that already holds a pool. One pool per
 	 * world, because one control buffer carries one barrier. */
 	WORKERS_ATTACHED = "WORKERS_ATTACHED",
+	/** `workers.detach` ran while `workers.attach` was still starting the
+	 * workers, so the start was stopped and the world holds no pool. */
+	WORKERS_DETACHED = "WORKERS_DETACHED",
 	/** `workers.attach` ran on a world whose bytes a worker cannot reach. A
 	 * worker needs a `SharedArrayBuffer` or a shared `WebAssembly.Memory`. */
 	WORKERS_NEED_SHARED_BACKING = "WORKERS_NEED_SHARED_BACKING",

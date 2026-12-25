@@ -78,8 +78,6 @@ export interface SnapshotHost {
 	readonly columnStore: () => ColumnStore;
 	/** The most live entities, see `Store._entityLimit`. */
 	readonly entityLimit: () => number;
-	/** Make the entity index hold at least `slots` slots, or throw. */
-	readonly reserveSlots: (slots: number) => void;
 	readonly tick: () => number;
 	readonly setTick: (tick: number) => void;
 	readonly frameClock: () => FrameClock;
@@ -87,8 +85,13 @@ export interface SnapshotHost {
 	 * reader of the snapshot sees self-consistent counts. */
 	readonly publishRowCounts: () => void;
 	readonly layoutsFor: (mask: BitSet) => ArchetypeColumnLayout[] | null;
-	/** Find or create the archetype of each mask. */
-	readonly archetypesFor: (masks: readonly BitSet[]) => ArchetypeID[];
+	/** Find or create the archetype of each mask, with room for `rows[i]` rows, and make the
+	 * entity index hold `slots` slots. All of it or, with a throw, nothing. */
+	readonly archetypesFor: (
+		masks: readonly BitSet[],
+		rows: readonly number[],
+		slots: number
+	) => ArchetypeID[];
 	/** Every archetype's membership only changed, bump the query epoch and
 	 * force the next descriptor publish. */
 	readonly invalidateCaches: () => void;

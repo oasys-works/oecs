@@ -20,10 +20,14 @@
  *
  * The park has one hole and `joinTimeoutMs` closes it. A kernel that throws is
  * caught in the worker and reported through the failed word. A worker that dies
- * outright, or spins, reports nothing and never adds to the done word, and the
- * host has no way to observe its exit from inside the park. So the host waits
- * with a deadline, fails the pass, and answers every later dispatch with false
- * until `detach`.
+ * outright, or spins, reports nothing and never adds to the done word. So the
+ * host waits with a deadline, fails the pass, and answers every later dispatch
+ * with false until `detach`.
+ *
+ * A worker that missed the join can still write. So the failed pass ends every
+ * thread, and waits until each one is gone. A thread that doesn't go, or that
+ * the runtime can't report on, keeps the bytes it knows, and the world moves
+ * its columns to new ones.
  *
  * The main thread computes no plan. Each worker derives its own row range from
  * the published row counts, its index and the worker count, with the same
@@ -48,6 +52,7 @@ import {
 	CTL_HAS_EXCLUDE,
 	CTL_INCLUDE,
 	CTL_KERNEL,
+	CTL_MOVED,
 	JOB_STOP,
 	JOB_YIELD,
 	KERNEL_STACK_ALIGN,
@@ -67,8 +72,13 @@ export interface PoolWorld {
 	/** Tell the store that a component's row ticks changed outside the dirty
 	 * list, so the next entity-level drain scans the plane. */
 	noteScan(componentId: number): void;
-	/** Every parallel plan the world has registered so far. */
-	plans(): readonly ParallelPlan[];
+	/** Move the columns of these archetypes, and never use their old bytes again.
+	 * Throws when the backing has no room. */
+	leaveColumns(archetypes: readonly Archetype[]): void;
+	/** The plan of every parallel system that the world holds now. */
+	plans(): ReadonlySet<ParallelPlan>;
+	/** Every worker holds its kernels, so the schedule may run on the pool. */
+	started(pool: WorkerPool): void;
 	/** The pool has stopped, so the world drops it and the schedule goes back to
 	 * the sequential path. */
 	released(): void;
@@ -85,6 +95,10 @@ export interface PoolWorld {
  * sooner, never to bound a frame.
  */
 export const DEFAULT_JOIN_TIMEOUT_MS = 30_000;
+
+/** How long a failed pass waits for its threads to end before it moves the
+ * columns. Node ends a thread within this, unless one built-in call runs longer. */
+const THREAD_END_MS = 100;
 
 export interface AttachWorkersOptions {
 	/** Workers to start. Defaults to one below the reported parallelism, floor
@@ -162,14 +176,28 @@ interface PoolWorker {
 	/** Resolve on the next reply of `type`, and on the matching `slot` when one
 	 * is given. */
 	expect(type: WorkerReply["type"], slot?: number): Promise<WorkerReply>;
+	/** End the thread, and answer every reply that is still expected with an
+	 * error. */
 	terminate(): Promise<unknown>;
+	/** Whether the thread has ended, as far as a blocked host can see.
+	 * `undefined` when this runtime can't tell. */
+	ended(): boolean | undefined;
 }
 
-/** `failed` is the state a join timeout leaves. A worker that missed its join is
- * still running somewhere, so nothing may release it again. The pool answers
- * every later dispatch with false, the schedule runs the sequential body, and
- * `detach` is the only way out. */
-type PoolState = "idle" | "running" | "failed" | "detached";
+/** `starting` lasts until every worker is ready. `failed` is the state a join
+ * timeout leaves. A worker that missed its join may still be running somewhere,
+ * so nothing may release it again. The pool answers every later dispatch with
+ * false, the schedule runs the sequential body, and `detach` is the only way
+ * out. */
+type PoolState = "starting" | "idle" | "running" | "failed" | "detached";
+
+/** Every `attach` that a `detach` stopped rejects with this. */
+function attachStopped(): ECSError {
+	return new ECSError(
+		ECS_ERROR.WORKERS_DETACHED,
+		"workers.attach: detach() was called before the workers had started. Call workers.attach() again to start them."
+	);
+}
 
 /** Whether this host can block on `Atomics.wait`. A browser main thread refuses
  * it, every other supported host allows it. The probe compares against a value
@@ -265,56 +293,75 @@ class ReplyRouter {
 	}
 }
 
-async function startNodeWorkers(
-	url: URL | string,
-	starts: readonly WorkerStart[]
-): Promise<PoolWorker[]> {
-	const threads = await loadNodeThreads();
-	return starts.map((start) => {
-		const worker = new threads.Worker(url as URL, { workerData: start });
-		const router = new ReplyRouter();
-		worker.on("message", (reply: WorkerReply) => router.deliver(reply));
-		worker.on("error", (error: Error) => router.fail(error.message));
-		return {
-			post: (message) => worker.postMessage(message),
-			expect: (type, slot) => router.expect(type, slot),
-			terminate: () => worker.terminate()
-		};
-	});
+type NodeThreads = Awaited<ReturnType<typeof loadNodeThreads>>;
+type NodeWorker = InstanceType<NodeThreads["Worker"]>;
+
+/** Node reports an idle time of -1 once a thread has left its last script, and
+ * it does so while the host is blocked. Deno has no such call, and Bun prints a
+ * warning for it. */
+function loopTime(worker: NodeWorker): { idle: number; active: number } | undefined {
+	if (typeof process.versions.bun === "string") return undefined;
+	return worker.performance?.eventLoopUtilization?.();
 }
 
-function startBrowserWorkers(url: URL | string, starts: readonly WorkerStart[]): PoolWorker[] {
-	return starts.map((start) => {
-		const worker = new Worker(url as URL, { type: "module" });
-		const router = new ReplyRouter();
-		worker.addEventListener("message", (event: MessageEvent) =>
-			router.deliver(event.data as WorkerReply)
-		);
-		// A worker whose script does not load answers nothing at all, and the
-		// browser reports it here. Without this the attach waits for a `ready`
-		// that never comes, which is a hang and not a fault.
-		//
-		// A script that fails to fetch raises a plain `Event`, not an
-		// `ErrorEvent`, so there is no message to read. Only a script that threw
-		// while it ran carries one. The URL is the fact worth reporting either way.
-		worker.addEventListener("error", (event: Event) => {
-			const thrown = (event as ErrorEvent).message;
-			router.fail(
-				typeof thrown === "string" && thrown !== ""
-					? thrown
-					: `the script at '${String(url)}' did not load`
-			);
-		});
-		worker.postMessage(start);
-		return {
-			post: (message) => worker.postMessage(message),
-			expect: (type, slot) => router.expect(type, slot),
-			terminate: () => {
-				worker.terminate();
-				return Promise.resolve();
-			}
-		};
+function startNodeWorker(threads: NodeThreads, url: URL | string, start: WorkerStart): PoolWorker {
+	const worker = new threads.Worker(url as URL, { workerData: start });
+	const router = new ReplyRouter();
+	let exited = false;
+	let reports = false;
+	worker.on("message", (reply: WorkerReply) => {
+		// Node gives the time only if it was read once while the thread ran.
+		if (reply.type === "ready") reports = (loopTime(worker)?.active ?? 0) > 0;
+		router.deliver(reply);
 	});
+	worker.on("error", (error: Error) => router.fail(error.message));
+	worker.on("exit", () => {
+		exited = true;
+	});
+	return {
+		post: (message) => worker.postMessage(message),
+		expect: (type, slot) => router.expect(type, slot),
+		terminate: () => {
+			router.fail("the pool ended it");
+			return worker.terminate();
+		},
+		// Deno emits `exit` for a thread that runs on, so the event alone proves nothing.
+		ended: () => (reports ? exited || loopTime(worker)?.idle === -1 : undefined)
+	};
+}
+
+function startBrowserWorker(url: URL | string, start: WorkerStart): PoolWorker {
+	const worker = new Worker(url as URL, { type: "module" });
+	const router = new ReplyRouter();
+	worker.addEventListener("message", (event: MessageEvent) =>
+		router.deliver(event.data as WorkerReply)
+	);
+	// A worker whose script does not load answers nothing at all, and the
+	// browser reports it here. Without this the attach waits for a `ready`
+	// that never comes, which is a hang and not a fault.
+	//
+	// A script that fails to fetch raises a plain `Event`, not an
+	// `ErrorEvent`, so there is no message to read. Only a script that threw
+	// while it ran carries one. The URL is the fact worth reporting either way.
+	worker.addEventListener("error", (event: Event) => {
+		const thrown = (event as ErrorEvent).message;
+		router.fail(
+			typeof thrown === "string" && thrown !== ""
+				? thrown
+				: `the script at '${String(url)}' did not load`
+		);
+	});
+	worker.postMessage(start);
+	return {
+		post: (message) => worker.postMessage(message),
+		expect: (type, slot) => router.expect(type, slot),
+		terminate: () => {
+			router.fail("the pool ended it");
+			worker.terminate();
+			return Promise.resolve();
+		},
+		ended: () => undefined
+	};
 }
 
 /**
@@ -323,24 +370,35 @@ function startBrowserWorkers(url: URL | string, starts: readonly WorkerStart[]):
  */
 export class WorkerPool {
 	private readonly _world: PoolWorld;
-	private readonly _workers: PoolWorker[];
+	private readonly _url: URL | string;
+	private readonly _starts: readonly WorkerStart[];
+	private readonly _workers: PoolWorker[] = [];
 	private readonly _ctl: Int32Array;
 	private readonly _ctlF64: Float64Array;
 	private readonly _joinTimeoutMs: number;
-	private _state: PoolState = "idle";
+	private _state: PoolState = "starting";
 	private _epoch = 0;
 	private _nextSlot = 0;
+	/** Slots of kernels whose systems are gone. */
+	private readonly _freeSlots: number[] = [];
+	/** The plan whose kernel the workers were asked for last, until it is ready. */
+	private _loading: ParallelPlan | null = null;
+	private _skipLoad: () => void = () => {};
 	private _pending: ParallelPlan[] = [];
 	private _syncing: Promise<void> = Promise.resolve();
+	private _ending: Promise<unknown> | null = null;
+	private _detaching: Promise<void> | null = null;
 
 	private constructor(
 		world: PoolWorld,
-		workers: PoolWorker[],
+		url: URL | string,
+		starts: readonly WorkerStart[],
 		control: SharedArrayBuffer,
 		joinTimeoutMs: number
 	) {
 		this._world = world;
-		this._workers = workers;
+		this._url = url;
+		this._starts = starts;
 		this._ctl = new Int32Array(control);
 		this._ctlF64 = new Float64Array(control);
 		this._joinTimeoutMs = joinTimeoutMs;
@@ -363,6 +421,14 @@ export class WorkerPool {
 		world: PoolWorld,
 		options?: AttachWorkersOptions
 	): Promise<WorkerPool> {
+		const pool = WorkerPool.prepare(world, options);
+		await pool.start();
+		return pool;
+	}
+
+	/** @internal Check the options and make a pool with no threads yet, so that
+	 * the world holds it before the first await. */
+	public static prepare(world: PoolWorld, options?: AttachWorkersOptions): WorkerPool {
 		if (!hostCanPark()) {
 			throw new ECSError(
 				ECS_ERROR.WORKERS_HOST_CANNOT_PARK,
@@ -397,44 +463,76 @@ export class WorkerPool {
 			});
 		}
 		const url = options?.workerUrl ?? defaultWorkerUrl();
-		const workers = usesNodeWorkers()
-			? await startNodeWorkers(url, starts)
-			: startBrowserWorkers(url, starts);
-		const ready = await Promise.all(workers.map((worker) => worker.expect("ready")));
+		return new WorkerPool(world, url, starts, control, joinTimeoutMs);
+	}
+
+	/** @internal A start that fails, or that a `detach` stops, rejects after its
+	 * last thread has ended. A live worker thread keeps a process alive. */
+	public async start(): Promise<void> {
+		try {
+			await this._start();
+		} catch (error) {
+			const fault = this._stopped() ? attachStopped() : error;
+			await this.detach();
+			throw fault;
+		}
+	}
+
+	private async _start(): Promise<void> {
+		const url = this._url;
+		const threads = usesNodeWorkers() ? await loadNodeThreads() : null;
+		if (this._stopped()) throw attachStopped();
+		for (const start of this._starts) {
+			this._workers.push(
+				threads === null ? startBrowserWorker(url, start) : startNodeWorker(threads, url, start)
+			);
+		}
+		const ready = await Promise.all(this._workers.map((worker) => worker.expect("ready")));
+		if (this._stopped()) throw attachStopped();
 		for (let i = 0; i < ready.length; i++) {
 			const error = ready[i].error;
 			if (error === undefined) continue;
-			await Promise.all(workers.map((worker) => worker.terminate()));
 			throw new ECSError(
 				ECS_ERROR.WORKERS_ENTRY_UNREACHABLE,
 				`workers.attach: worker ${i} did not start from '${String(url)}': ${error}. Pass workerUrl with the URL your bundler emits for the '@oasys/oecs/worker' entry.`
 			);
 		}
 
-		const pool = new WorkerPool(world, workers, control, joinTimeoutMs);
-		for (const plan of world.plans()) pool._pending.push(plan);
+		this._state = "idle";
+		for (const plan of this._world.plans()) this._pending.push(plan);
 		// Kicked even with nothing pending, so the pool always ends up parked on
 		// the barrier. A pool left in the message loop would take a later kernel
 		// without a yield, and the yield path would then never run in a world that
 		// declared no parallel system before the attach.
-		pool._kick();
-		try {
-			await pool.settled();
-		} catch (error) {
-			// A kernel that will not load rejects the attach. The workers are already
-			// running, and a live worker thread keeps a process alive, so the pool
-			// ends them before the fault leaves.
-			await pool.detach();
-			throw error;
-		}
-		return pool;
+		this._kick();
+		let settled;
+		do {
+			settled = this._syncing;
+			await settled;
+		} while (settled !== this._syncing);
+		if (this._stopped()) throw attachStopped();
+		this._world.started(this);
+	}
+
+	private _stopped(): boolean {
+		return this._state === "detached";
 	}
 
 	/** Take one kernel. The system runs `fn` until every worker holds it. */
 	public register(plan: ParallelPlan): void {
-		if (this._state === "detached" || this._state === "failed") return;
+		// A pool that is starting reads every plan of the world when its workers are ready.
+		if (this._state !== "idle" && this._state !== "running") return;
 		this._pending.push(plan);
 		this._kick();
+	}
+
+	/** Let go of one kernel, because its system is gone. The workers keep it
+	 * until another one takes its slot. */
+	public release(plan: ParallelPlan): void {
+		if (plan.ready) this._freeSlots.push(plan.slot);
+		plan.ready = false;
+		plan.slot = -1;
+		if (this._loading === plan) this._skipLoad();
 	}
 
 	private _kick(): void {
@@ -450,26 +548,16 @@ export class WorkerPool {
 	private async _sync(): Promise<void> {
 		// A failed pool holds a worker that never answered its join. A yield
 		// would wait on that same worker, so nothing releases it again.
-		if (this._state === "detached" || this._state === "failed") return;
+		if (this._state !== "idle" && this._state !== "running") return;
 		const pending = this._pending;
 		this._pending = [];
 		if (pending.length > 0 && this._state === "running") await this._park();
 		for (const plan of pending) {
-			plan.slot = this._nextSlot++;
-			const message: HostMessage = {
-				type: "kernel",
-				slot: plan.slot,
-				wasm: plan.kernel.wasm,
-				js: plan.kernel.js,
-				exportName: plan.exportName,
-				specs: plan.specs
-			};
-			const replies = await Promise.all(
-				this._workers.map((worker) => {
-					worker.post(message);
-					return worker.expect("kernel", plan.slot);
-				})
-			);
+			if (this._stopped()) return;
+			if (!this._world.plans().has(plan)) continue;
+			const replies = await this._load(plan);
+			if (this._stopped()) return;
+			if (!this._world.plans().has(plan)) continue;
 			for (let i = 0; i < replies.length; i++) {
 				const error = replies[i].error;
 				if (error !== undefined) {
@@ -480,8 +568,39 @@ export class WorkerPool {
 				}
 			}
 			plan.ready = true;
+			this._loading = null;
 		}
 		this._resume();
+	}
+
+	/** The answer of every worker. A module can load for ever, so this ends early,
+	 * with no answers, when the system goes. */
+	private _load(plan: ParallelPlan): Promise<readonly WorkerReply[]> {
+		const slot = this._freeSlots.pop() ?? this._nextSlot++;
+		plan.slot = slot;
+		const message: HostMessage = {
+			type: "kernel",
+			slot,
+			wasm: plan.kernel.wasm,
+			js: plan.kernel.js,
+			exportName: plan.exportName,
+			specs: plan.specs
+		};
+		const answered = Promise.all(
+			this._workers.map((worker) => {
+				worker.post(message);
+				return worker.expect("kernel", slot);
+			})
+		);
+		const skipped = new Promise<readonly WorkerReply[]>((resolve) => {
+			this._skipLoad = () => {
+				resolve([]);
+				// A late answer names this slot, so no other kernel gets it before.
+				void answered.then(() => this._freeSlots.push(slot));
+			};
+		});
+		this._loading = plan;
+		return Promise.race([answered, skipped]);
 	}
 
 	/** Release every worker out of the barrier loop, so each can take a message
@@ -511,7 +630,8 @@ export class WorkerPool {
 	 *
 	 * Throws `PARALLEL_KERNEL_FAILED` when a kernel throws, and when a worker
 	 * misses the join inside `joinTimeoutMs`. The second case is a dead or hung
-	 * worker, which reports nothing, so the pool fails the pass itself.
+	 * worker, which reports nothing, so the pool fails the pass itself. No worker
+	 * changes the world after that.
 	 *
 	 * Hot path. The host parks for the length of the pass, so no structural
 	 * change can overlap it.
@@ -561,10 +681,10 @@ export class WorkerPool {
 				// The pass wrote rows before it stalled, and the join is the only
 				// place that reports them. Stamping too much is the safe direction.
 				this._stamp(plan, runTick);
-				this._state = "failed";
+				const danger = this._cutOff(plan);
 				throw new ECSError(
 					ECS_ERROR.PARALLEL_KERNEL_FAILED,
-					`a worker did not reach the join of the kernel export '${plan.exportName}' within joinTimeoutMs of ${this._joinTimeoutMs}. The world holds whatever the pass wrote, and every later frame runs the sequential body. Detach the pool and fix the kernel.`
+					`a worker did not reach the join of the kernel export '${plan.exportName}' within joinTimeoutMs of ${this._joinTimeoutMs}.${danger} The world holds whatever the pass wrote, and every later frame runs the sequential body. Detach the pool and fix the kernel.`
 				);
 			}
 			Atomics.wait(ctl, CTL_DONE, done, left);
@@ -613,30 +733,68 @@ export class WorkerPool {
 		for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id as number);
 	}
 
-	/**
-	 * Stop every worker and release the pool. Idempotent.
-	 *
-	 * `terminate` ends a worker that is spinning inside a kernel, so this is the
-	 * way out of a pool a join timeout failed. A failed pool is never released
-	 * back into the barrier, so no stop job is written for it.
-	 */
-	public async detach(): Promise<void> {
-		if (this._state === "detached") return;
+	/** Make sure that no worker of a failed pass changes the world any more.
+	 * Returns what the caller has to know when that isn't possible. */
+	private _cutOff(plan: ParallelPlan): string {
+		this._state = "failed";
+		void this._endThreads();
+		if (this._waitForThreads(THREAD_END_MS)) return "";
+		// A write, and not a store: with the worker's own write after its bind, it
+		// puts every bind that a kernel uses before the move.
+		Atomics.or(this._ctl, CTL_MOVED, 1);
 		try {
-			await this._syncing;
-		} catch {
-			// A kernel that would not load already surfaced through `settled`.
+			this._world.leaveColumns(plan.query.archetypes as unknown as readonly Archetype[]);
+			return "";
+		} catch (error) {
+			if (this._waitForThreads(this._joinTimeoutMs)) return "";
+			return ` That worker may still write to the world, because its columns could not move: ${String(error).replace(/\.$/, "")}. Don't use this world until that thread has ended. In Node, workers.detach() waits for it.`;
 		}
+	}
+
+	/** Block until every thread has ended. False when one runs on, or when the
+	 * runtime can't tell. */
+	private _waitForThreads(ms: number): boolean {
+		const sleep = new Int32Array(new SharedArrayBuffer(4));
+		const deadline = performance.now() + ms;
+		for (;;) {
+			const ended = this._workers.map((worker) => worker.ended());
+			if (ended.every((is) => is === true)) return true;
+			if (ended.includes(undefined) || performance.now() >= deadline) return false;
+			Atomics.wait(sleep, 0, 0, 1);
+		}
+	}
+
+	private _endThreads(): Promise<unknown> {
+		this._ending ??= Promise.all(this._workers.map((worker) => worker.terminate()));
+		return this._ending;
+	}
+
+	/**
+	 * Stop every worker and release the pool. Every call resolves when the last
+	 * thread has ended.
+	 *
+	 * `terminate` ends a worker that is spinning inside a kernel, or that waits
+	 * for a kernel module. A failed pool is never released back into the barrier,
+	 * so no stop job is written for it.
+	 */
+	public detach(): Promise<void> {
+		this._detaching ??= this._detach();
+		return this._detaching;
+	}
+
+	private async _detach(): Promise<void> {
 		const running = this._state === "running";
 		this._state = "detached";
 		this._pending.length = 0;
+		// A kernel that would not load already surfaced through `settled`.
+		this._syncing.catch(() => {});
 		if (running) {
 			const ctl = this._ctl;
 			Atomics.store(ctl, CTL_KERNEL, JOB_STOP);
 			Atomics.store(ctl, CTL_EPOCH, ++this._epoch);
 			Atomics.notify(ctl, CTL_EPOCH);
 		}
-		await Promise.all(this._workers.map((worker) => worker.terminate()));
+		await this._endThreads();
 		for (const plan of this._world.plans()) {
 			plan.ready = false;
 			plan.slot = -1;

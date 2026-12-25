@@ -16,7 +16,6 @@
 // constants document the budget arm's derivation inputs.
 export {
 	resolveECSMemory,
-	DEFAULT_ECS_CAP_BYTES,
 	WASM_STORE_BASE_BYTES,
 	BUDGET_GROWTH_HEADROOM,
 	BUDGET_DEFAULT_BYTES_PER_ENTITY,

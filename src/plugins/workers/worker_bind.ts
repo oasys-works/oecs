@@ -55,6 +55,8 @@ export interface BoundArchetype {
 	/** Where this archetype's descriptor starts, so the enabled row count can be
 	 * re-read each frame without another walk. */
 	readonly descriptorOff: number;
+	/** How many rows each bound column has room for. */
+	readonly rowCapacity: number;
 	/** A typed array over each declared column, spanning the whole archetype.
 	 * Empty for a wasm kernel, which addresses bytes instead. */
 	readonly views: ColumnView[];
@@ -157,7 +159,7 @@ export function bindArchetypes(
 				found++;
 			}
 		}
-		if (found === wantCount) out.push({ descriptorOff: off, views, offsets });
+		if (found === wantCount) out.push({ descriptorOff: off, rowCapacity, views, offsets });
 		off = next;
 	}
 	return out;

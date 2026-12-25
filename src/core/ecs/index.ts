@@ -12,7 +12,6 @@ export type { ECSResources, ECSSnapshots } from "./facades";
 // ECS. The constants document the budget arm's derivation inputs.
 export {
 	resolveECSMemory,
-	DEFAULT_ECS_CAP_BYTES,
 	WASM_STORE_BASE_BYTES,
 	storeBaseAbove,
 	BUDGET_GROWTH_HEADROOM,

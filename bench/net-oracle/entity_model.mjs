@@ -323,6 +323,14 @@ export function showOp(op) {
 			return "compare";
 		case "forge":
 			return "ids that nobody gave out";
+		case "load":
+			return `load the save of a world that ran [${op.ops.map(showOp).join("; ")}]`;
+		case "fill":
+			return `make an archetype that leaves about ${op.left} bytes for the descriptors of new ones`;
+		case "touch":
+			return `write ${op.value} to x of every row of A, through its columns`;
+		case "outside":
+			return `something else grows the memory by ${op.pages} pages`;
 		case "away":
 			return `save, [${op.ops.map(showOp).join("; ")}], load into ${op.into === "new" ? "a new world" : "the same world"}`;
 		case "fail":
@@ -345,11 +353,25 @@ const some = (rand, list, chance) => list.filter(() => rand() < chance);
  *   sources  the share of values that come from a ref or a cursor
  *   strips   how much it removes the last dense component of a disabled entity
  *   unset    leave entity fields out
+ *   batches  the share of calls that move a whole group
+ *   drops    the share of calls that take one dense component away, in the queue
+ *   leaves   the share of calls that take A from an entity whose group without A has rows
+ *   bundles  the share of spawns that name the components of a known kind in a new order
  */
 export class Author {
 	constructor(rand, world, rules) {
 		this.rand = rand;
-		this.rules = { sources: 0, strips: 0, unset: false, toggles: 0.12, ...rules };
+		this.rules = {
+			sources: 0,
+			strips: 0,
+			unset: false,
+			toggles: 0.12,
+			batches: 0,
+			bundles: 0,
+			leaves: 0,
+			drops: 0,
+			...rules
+		};
 		this.facts = new Facts(world);
 		this.next = 0;
 		// The parts of templates that later spawns use again.
@@ -359,6 +381,11 @@ export class Author {
 			const dense = some(rand, DENSE, 0.4);
 			return [...(dense.length > 0 ? dense : ["A"]), ...some(rand, ["S", "R", "Q"], 0.35)];
 		});
+		if (this.rules.leaves > 0) {
+			const rest = this.kinds[0].filter((name) => name !== "A");
+			this.kinds[1] = rest.some((name) => DENSE.includes(name)) ? rest : ["B", ...rest];
+			this.kinds[0] = ["A", ...this.kinds[1]];
+		}
 	}
 
 	key() {
@@ -469,8 +496,22 @@ export class Author {
 		const size = facts.live.size;
 		if (size < 4 || (size < 26 && rand() < 0.2)) return this.spawn();
 		if (rules.strips > 0 && rand() < rules.strips) return this.strip();
+		if (rules.bundles > 0 && rand() < rules.bundles) {
+			const kind = [...pick(rand, this.kinds)].sort(() => rand() - 0.5);
+			const parts = kind.map((name) => [name, this.source(name)]);
+			return { op: "spawn", key: this.next, how: "bundle", parts };
+		}
 		const key = this.key();
 		const held = [...facts.live.get(key).held];
+		if (rules.leaves > 0 && held.includes("A") && rand() < rules.leaves) {
+			if (rand() < 0.2) return { op: "batchDrop", key, name: "A" };
+			return { op: "drop", key, names: ["A"], now: false };
+		}
+		const dense = held.filter((name) => DENSE.includes(name));
+		if (rules.drops > 0 && dense.length > 0 && rand() < rules.drops) {
+			return { op: "drop", key, names: [pick(rand, dense)], now: false };
+		}
+		if (rules.batches > 0 && rand() < rules.batches) return this.batch(key, held);
 		const roll = rand();
 		if (roll < 0.17) return { op: "despawn", key };
 		if (roll < 0.47) {
@@ -482,12 +523,7 @@ export class Author {
 			const names = rand() < 0.6 ? [pick(rand, NAMES)] : some(rand, NAMES, 0.4);
 			return { op: "drop", key, names, now: rand() < 0.3 };
 		}
-		if (roll < 0.66) {
-			const name = pick(rand, DENSE);
-			if (held.includes(name)) return { op: "batchDrop", key, name };
-			const tag = fieldsOf(name).length === 0;
-			return { op: "batchAdd", key, name, src: tag ? null : this.plain(name, { complete: true }) };
-		}
+		if (roll < 0.66) return this.batch(key, held);
 		if (roll < 0.78) {
 			const name = pick(rand, VALUED);
 			const field = pick(rand, fieldsOf(name));
@@ -498,6 +534,13 @@ export class Author {
 		const relation = pick(rand, Object.keys(RELATIONS));
 		if (rand() < 0.75) return { op: "link", key, relation, target: this.key() };
 		return { op: "unlink", key, relation };
+	}
+
+	batch(key, held) {
+		const name = pick(this.rand, DENSE);
+		if (held.includes(name)) return { op: "batchDrop", key, name };
+		const tag = fieldsOf(name).length === 0;
+		return { op: "batchAdd", key, name, src: tag ? null : this.plain(name, { complete: true }) };
 	}
 
 	/** Walk one entity to the end of its dense components while it is disabled, and on. */
@@ -523,6 +566,34 @@ export class Author {
 		return { op: "off", key: pick(rand, keys) };
 	}
 
+	/** Many entities of the first kind at once. */
+	crowd(count) {
+		const parts = this.kinds[0].map((name) => [name, this.plain(name)]);
+		const op = { op: "many", key: this.next, count, parts };
+		if (this.facts.apply(op) === null) return [];
+		this.next += count;
+		return [op, { op: "look" }];
+	}
+
+	/** Entities that get the same two dense components, one after the other. The archetype of the
+	 * first one stays almost empty, and the archetype of both gets full. */
+	line(count) {
+		const [first, second] = [...DENSE].sort(() => this.rand() - 0.5);
+		const script = [];
+		const take = (op) => {
+			if (this.facts.apply(op) === null) return;
+			if (op.op === "spawn") this.next++;
+			script.push(op, { op: "look" });
+		};
+		for (let i = 0; i < count; i++) {
+			const key = this.next;
+			take({ op: "spawn", key, how: "bundle", parts: [["S", this.plain("S")]] });
+			const parts = [first, second].map((name) => [name, this.plain(name)]);
+			take({ op: "add", key, parts, now: false });
+		}
+		return script;
+	}
+
 	/** Some operations, and a mark where the worlds get compared. */
 	run(steps, most = 4) {
 		const script = [];
@@ -534,10 +605,10 @@ export class Author {
 	}
 
 	/** Operations that the world must forget again. */
-	aside(steps) {
+	aside(steps, make = () => this.run(steps)) {
 		const { facts } = this;
 		this.facts = facts.copy();
-		const ops = this.run(steps);
+		const ops = make();
 		this.facts = facts;
 		return ops;
 	}

@@ -144,6 +144,9 @@
  *   node bench/net-oracle/run.mjs --queries --family=where --seed=3   # one case of one family
  *   node bench/net-oracle/run.mjs --entities           # random entity histories against plain data
  *   node bench/net-oracle/run.mjs --changes            # each writer against each reader of changes
+ *   node bench/net-oracle/run.mjs --limits             # entity histories with too little memory
+ *   node bench/net-oracle/run.mjs --pools              # random lives of a pool, and late kernels
+ *   node bench/net-oracle/run.mjs --systems            # systems that come, go and change worlds
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -204,6 +207,19 @@
  *                  and life.
  *                  `--seed` and `--soak` work as they do for the random queries.
  *   --entities=0   omit the random entity histories from the suite and from the soak
+ *   --limits       run the random limits alone. `--family=name[,name]` picks from refused,
+ *                  exact, loads, mixed, given, grown, fits, crowd, worn, huge, derived,
+ *                  defaults, brink, zero, aimed, alike and moved. `--seed` and `--soak` work as
+ *                  they do for the random queries.
+ *   --limits=0     omit the random limits from the suite and from the soak
+ *   --pools        run the random pools alone. `--family=name[,name]` picks from calm, wasm,
+ *                  stacks, heap, overlaps, stops, leaves, buried, detaches, joins, broken,
+ *                  gone, races, late, late-wasm, late-tight and late-crowd. `--seed` and
+ *                  `--soak` work as they do above.
+ *   --pools=0      omit the random pools from the suite and from the soak
+ *   --systems      run the random systems alone. Their one family is lives. `--seed` and
+ *                  `--soak` work as they do above.
+ *   --systems=0    omit the random systems from the suite and from the soak
  *   --quiet        less per-case detail. The random layers then stop at the first
  *                  difference, and make no smaller case of it
  *
@@ -234,6 +250,9 @@ import {
 } from "./driver.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
+import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
+import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { buildSolid, withSolid } from "./solid.mjs";
 import { runSurface } from "./surface.mjs";
@@ -530,6 +549,83 @@ async function runChangeArms(lib) {
 }
 const WITH_CHANGES = flag("changes", "1") !== "0";
 
+/** The histories of `limits.mjs`, in worlds that have too little memory. */
+function runLimitArms(lib) {
+	const one = argv.includes("--limits") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = limitArms(lib, {
+		families: pickedFamilies(LIMIT_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} limits`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.refusals} refusals and ${stats.checks} comparisons, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeLimitFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_LIMITS = flag("limits", "1") !== "0";
+
+/** The histories of `systems.mjs`, with two worlds and the systems of both. */
+function runSystemArms(lib) {
+	const one = argv.includes("--systems") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = systemArms(lib, {
+		families: pickedFamilies(SYSTEM_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} of systems`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.ops} steps, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeSystemFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_SYSTEMS = flag("systems", "1") !== "0";
+
+/** The lives and the late kernels of `pools.mjs`. */
+async function runPoolArms(lib) {
+	const one = argv.includes("--pools") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await poolArms(lib, {
+		families: pickedFamilies(POOL_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		prod: OPT.prod,
+		workerUrl: WORKER_ENTRY,
+		guard: true,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} pools`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.threads} threads and ${stats.checks} comparisons, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describePoolFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_POOLS = flag("pools", "1") !== "0";
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -570,6 +666,15 @@ try {
 	} else if (argv.includes("--changes")) {
 		console.log(`net-oracle changes (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runChangeArms(lib)).cases;
+	} else if (argv.includes("--limits")) {
+		console.log(`net-oracle limits (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runLimitArms(lib).cases;
+	} else if (argv.includes("--pools")) {
+		console.log(`net-oracle pools (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runPoolArms(lib)).cases;
+	} else if (argv.includes("--systems")) {
+		console.log(`net-oracle systems (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runSystemArms(lib).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -718,6 +823,9 @@ try {
 		if (WITH_QUERIES) cases += (await runQueryArms(lib)).cases;
 		if (WITH_ENTITIES) cases += runEntityArms(lib).cases;
 		if (WITH_CHANGES) cases += (await runChangeArms(lib)).cases;
+		if (WITH_LIMITS) cases += runLimitArms(lib).cases;
+		if (WITH_POOLS) cases += (await runPoolArms(lib)).cases;
+		if (WITH_SYSTEMS) cases += runSystemArms(lib).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -1016,19 +1124,33 @@ try {
 			console.log(`\n[9] random changes, each writer against each reader`);
 			cases += (await runChangeArms(lib)).cases;
 		}
+		if (WITH_LIMITS) {
+			console.log(`\n[10] random limits, in worlds with too little memory`);
+			cases += runLimitArms(lib).cases;
+		}
+		if (WITH_POOLS) {
+			console.log(`\n[11] random pools, and kernels that miss their join`);
+			cases += (await runPoolArms(lib)).cases;
+		}
+		if (WITH_SYSTEMS) {
+			console.log(`\n[12] random systems, in two worlds`);
+			cases += runSystemArms(lib).cases;
+		}
 	}
 
 	const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 	console.log(`\nok, ${cases} cases, ${(ms / 1000).toFixed(1)}s`);
 } catch (err) {
-	if (err instanceof Divergence) {
-		console.error(`\nDIVERGENCE\n  ${err.message}\n`);
-		if (err.repeats) process.exit(1);
+	if (!(err instanceof Divergence)) throw err;
+	console.error(`\nDIVERGENCE\n  ${err.message}\n`);
+	if (!err.repeats) {
 		console.error(`reproduce with a per-rewrite batch for exact attribution:`);
 		console.error(
 			`  node bench/net-oracle/run.mjs --net=${OPT.net ?? "<case>"} --seed=${OPT.seed} --batch=1 --verify=1`
 		);
-		process.exit(1);
 	}
-	throw err;
+	// `process.exit` can wait for good on a compiler thread of V8 that waits for a collection.
+	// So the process ends by itself, and the timer ends it when a worker is still alive.
+	process.exitCode = 1;
+	setTimeout(() => process.exit(1), 3000).unref();
 }

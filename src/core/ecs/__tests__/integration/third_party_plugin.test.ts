@@ -104,6 +104,7 @@ interface DetourPlugin {
 class Detour {
 	public ran = 0;
 	public disposed = 0;
+	public readonly released: object[] = [];
 	public control: RouteControl | null = null;
 
 	/** The registration seam. `undefined` leaves the system on its own `fn`. */
@@ -111,6 +112,11 @@ class Detour {
 		const name = config.name;
 		if (name === undefined || !name.startsWith("detour.")) return undefined;
 		return { label: name };
+	}
+
+	/** The removal seam. It gets the plan that `plan` made. */
+	public release(plan: object): void {
+		this.released.push(plan);
 	}
 
 	/** The dispatch seam. True means this route ran the body. */
@@ -237,6 +243,22 @@ describe("a plugin written outside this package", () => {
 		expect(route.ran).toBe(1);
 		expect(own).toBe(2);
 		expect(plain).toBe(3);
+	});
+
+	it("tells a route once when a system it claims is removed", () => {
+		const world = ECS.create({ plugins: [detour()] });
+		const route = world.detour;
+		const body = { reads: [], writes: [], fn: () => {} };
+		const claimed = world.registerSystem({ ...body, name: "detour.claimed" });
+		const stays = world.registerSystem({ ...body, name: "detour.stays" });
+		const kept = world.registerSystem({ ...body, name: "kept" });
+		world.addSystems(SCHEDULE.UPDATE, claimed, stays, kept);
+		world.removeSystem(kept);
+		expect(route.released).toEqual([]);
+		world.removeSystem(claimed);
+		expect(route.released).toEqual([{ label: "detour.claimed" }]);
+		world.dispose();
+		expect(route.released.length).toBe(1);
 	});
 
 	it("runs a plugin's dispose hook when the world goes away", () => {

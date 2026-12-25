@@ -55,9 +55,12 @@
  *
  * `--only=id[,id]` runs the named mutants and no others. Use it while you write
  * one. A gate runs the whole list, because a run that names a subset says nothing
- * about the rest. `--all` runs each case against each mutant, and names every case
- * that catches it. Without it a mutant stops at its first catch. `--jobs=N` runs N
- * mutants at a time. The default is half of the cores.
+ * about the rest. It checks a case without a mutant only when a mutant needs it.
+ * `--all` runs each case against each mutant, and names every case that catches it.
+ * Without it a mutant stops at its first catch.
+ * `--small` runs only the mutants that name a family in `by`, against that family
+ * alone. It is a fast check of the random limits, the random pools and the random systems.
+ * `--jobs=N` runs N mutants at a time. The default is half of the cores.
  * `--from=DIR` reads the engine from another directory with a `src/`. Use it when the
  * battery needs a fix that this tree does not have.
  */
@@ -81,6 +84,7 @@ const PROD = process.argv.includes("--prod");
 const onlyArg = process.argv.find((a) => a.startsWith("--only="));
 const ONLY = onlyArg === undefined ? null : new Set(onlyArg.slice("--only=".length).split(","));
 const ALL = process.argv.includes("--all");
+const SMALL = process.argv.includes("--small");
 const jobsArg = process.argv.find((a) => a.startsWith("--jobs="));
 const JOBS =
 	jobsArg === undefined
@@ -1324,13 +1328,6 @@ const MUTANTS = [
 		to: `      const moved = false;`
 	},
 	{
-		id: "a-shrunk-store-grows-from-the-buffer-end",
-		what: "a store that gave memory back places the next column at the end of the buffer",
-		first: "transact",
-		find: `  if (old._shrunk === true || `,
-		to: `  if (`
-	},
-	{
 		id: "the-hash-folds-an-empty-archetype",
 		what: "`stateHash` counts an archetype that holds no entity",
 		first: "transact",
@@ -2279,9 +2276,11 @@ const MUTANTS = [
 		id: "a-remove-drops-the-record",
 		first: "changes",
 		what: "a remove in a frame that scans drops the write from before",
-		find: `    if (t !== void 0 && t[row] > meta.drainTick) this._dirtyLists[cid].push(eid);
+		find: `    if (target.materializesRows) target.reserveRows(1);
+    this._dirtyLists[cid].push(eid);
 `,
-		to: ``
+		to: `    if (target.materializesRows) target.reserveRows(1);
+`
 	},
 	{
 		id: "a-sparse-remove-drops-the-record",
@@ -2454,6 +2453,937 @@ const MUTANTS = [
 		what: "an archetype Solid view misses a write right after it is made",
 		find: `    this._baseline = host.store.advanceChangeTick() - 1;`,
 		to: `    this._baseline = host.store.advanceChangeTick();`
+	},
+	{
+		id: "a-refused-archetype-uses-up-its-id",
+		by: "limits:refused",
+		what: "an archetype takes its id before the store has room for it",
+		find: `    const id = asArchetypeId(this.archetypes.length);
+    const layouts`,
+		to: `    this._used = Math.max(this._used ?? 0, this.archetypes.length);
+    const id = asArchetypeId(this._used++);
+    const layouts`
+	},
+	{
+		id: "a-limit-gives-one-byte-more",
+		by: "limits:fits",
+		what: "an allocator takes one byte past its limit",
+		find: `    if (bytes > maxBytes) {`,
+		to: `    if (bytes > maxBytes + 1) {`
+	},
+	{
+		id: "a-limit-is-one-byte-short",
+		by: "limits:fits",
+		what: "an allocator refuses the last byte of its limit",
+		find: `    if (bytes > maxBytes) {`,
+		to: `    if (bytes >= maxBytes) {`
+	},
+	{
+		id: "a-wasm-memory-gets-one-page-more",
+		by: "limits:refused",
+		what: "the memory that the engine makes can grow one page past maximumPages",
+		find: `      maximum: arm.maximumPages,
+      shared: true
+    });
+    const capBytes2 = arm.maximumPages * WASM_PAGE_BYTES2;`,
+		to: `      maximum: arm.maximumPages + 1,
+      shared: true
+    });
+    const capBytes2 = (arm.maximumPages + 1) * WASM_PAGE_BYTES2;`
+	},
+	{
+		id: "a-refused-flush-keeps-half-an-entity",
+		by: "limits:refused",
+		what: "an entity stays when the flush that makes it is refused",
+		find: `    for (const [id, done] of finished) if (!done && this.isAlive(id)) out.push(id);
+`,
+		to: ``
+	},
+	{
+		id: "a-refused-spawn-many-keeps-a-slot",
+		by: "limits:refused",
+		what: "spawnMany takes an entity slot before its rows have room",
+		find: `    if (placed) this._reserveNew(arch, count);
+    else this._assertEntityIndexCapacity(count);
+`,
+		to: `    if (placed) try {
+      this._reserveNew(arch, count);
+    } catch (error) {
+      this._entityAllocator.alloc();
+      throw error;
+    }
+    else this._assertEntityIndexCapacity(count);
+`
+	},
+	{
+		id: "a-bundle-that-writes-before-it-has-a-slot",
+		by: "limits:aimed",
+		what: "a spawnBundle that no slot is left for has already written its values into a free row",
+		find: `    if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
+    return arch.stageRow();`,
+		to: `    if (arch.isFull) this._reserveNew(arch, 1);
+    return arch.stageRow();`
+	},
+	{
+		id: "overrides-that-write-before-they-have-a-slot",
+		by: "limits:aimed",
+		what: "a spawn with overrides that no slot is left for has already written its values into a free row",
+		find: `    if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
+    const staged`,
+		to: `    if (arch.isFull) this._reserveNew(arch, 1);
+    const staged`
+	},
+	{
+		id: "a-spawn-that-asks-for-rows-and-slots-apart",
+		by: "limits:aimed",
+		what: "a spawn makes room for its row first and for its entity slot later, so a refused one keeps the row",
+		find: `    if (slots > 0) this._resize([], [{ arch, rows: count }], slots);
+`,
+		to: ``
+	},
+	{
+		id: "a-refused-spawn-many-of-too-many",
+		by: "limits:crowd",
+		what: "spawnMany counts the free slots twice, so a full world takes some of the entities",
+		find: `    const fresh = count - this._freeIndices.length;
+    if (fresh <= 0 || this._highWater`,
+		to: `    const fresh = count - 2 * this._freeIndices.length;
+    if (fresh <= 0 || this._highWater`
+	},
+	{
+		id: "a-worn-slot-comes-back",
+		by: "limits:worn",
+		what: "a slot goes on after its last generation",
+		find: `    if (nextGen < RETIRED_GENERATION) {`,
+		to: `    if (nextGen <= RETIRED_GENERATION) {`
+	},
+	{
+		id: "a-join-that-ignores-one-worker",
+		by: "pools:calm",
+		what: "the host waits for all workers but one",
+		find: `    const expected = this._workers.length;`,
+		to: `    const expected = Math.max(1, this._workers.length - 1);`
+	},
+	{
+		id: "a-join-with-no-wake",
+		by: "pools:calm",
+		what: "the last worker does not wake the host, so each pass takes the whole joinTimeoutMs",
+		find: `      if (Atomics.add(ctl, CTL_DONE, 1) === count - 1) Atomics.notify(ctl, CTL_DONE);`,
+		to: `      Atomics.add(ctl, CTL_DONE, 1);`
+	},
+	{
+		id: "a-pass-with-no-wake",
+		by: "pools:calm",
+		what: "the host writes the epoch of a pass and wakes no worker",
+		find: `    Atomics.notify(ctl, CTL_EPOCH);
+    const expected`,
+		to: `    const expected`
+	},
+	{
+		id: "a-missed-join-that-never-ends",
+		by: "pools:late",
+		what: "the host waits for a worker with no limit",
+		find: `      Atomics.wait(ctl, CTL_DONE, done, left);`,
+		to: `      Atomics.wait(ctl, CTL_DONE, done);`
+	},
+	{
+		id: "a-kernel-that-throws-says-nothing",
+		by: "pools:late",
+		what: "a worker does not report that its kernel threw",
+		find: `        Atomics.compareExchange(ctl, CTL_FAILED, 0, index + 1);
+`,
+		to: ``
+	},
+	{
+		id: "a-settled-that-does-not-wait",
+		by: "pools:calm",
+		what: "settled() resolves before the workers have the new kernel",
+		find: `  settled() {
+    return this._syncing;`,
+		to: `  settled() {
+    if (this._opened) return Promise.resolve();
+    this._opened = true;
+    return this._syncing;`
+	},
+	{
+		id: "worker-stacks-overlap",
+		by: "pools:stacks",
+		what: "the stack regions of two workers share their last bytes",
+		find: `    pointer.value = storeBase - index * region;`,
+		to: `    pointer.value = storeBase - index * (region - 16);`
+	},
+	{
+		id: "a-worker-stack-in-the-store",
+		by: "pools:stacks",
+		what: "the stack of the first worker starts inside the store",
+		find: `    pointer.value = storeBase - index * region;`,
+		to: `    pointer.value = storeBase + 16 - index * region;`
+	},
+	{
+		id: "a-pass-on-too-few-rows",
+		by: "pools:calm",
+		what: "a pass with minRows less one goes to the pool",
+		find: `    if (plan.query.entityCount < plan.minRows) return false;`,
+		to: `    if (plan.query.entityCount < plan.minRows - 1) return false;`
+	},
+	{
+		id: "a-failed-pool-goes-on",
+		by: "pools:late",
+		what: "a pool takes the next pass after a missed join",
+		find: `    this._state = "failed";
+`,
+		to: ``
+	},
+	{
+		id: "a-stop-that-leaves-one-thread",
+		by: "pools:calm",
+		what: "detach() ends all threads but the first",
+		find: `    this._ending ??= Promise.all(this._workers.map((worker) => worker.terminate()));`,
+		to: `    this._ending ??= Promise.all(this._workers.slice(1).map((worker) => worker.terminate()));`
+	},
+	{
+		id: "a-stop-that-does-not-wait",
+		by: "pools:calm",
+		what: "detach() resolves while its threads still end",
+		find: `    await this._endThreads();
+`,
+		to: `    void this._endThreads();
+`
+	},
+	{
+		id: "a-failed-start-that-leaves-its-threads",
+		by: "pools:broken",
+		what: "an attach() that gets no kernel leaves its threads",
+		find: `      await this.detach();
+      throw fault;`,
+		to: `      throw fault;`
+	},
+	{
+		id: "a-dispose-that-leaves-the-pool",
+		by: "pools:calm",
+		what: "dispose() does not stop the pool",
+		find: `    void this._held?.detach();
+`,
+		to: ``
+	},
+	{
+		id: "a-late-system-stays-off-the-pool",
+		by: "pools:calm",
+		what: "a system that comes after attach() never reaches the pool",
+		find: `    this._held?.register(plan);
+`,
+		to: ``
+	},
+	{
+		id: "a-second-pool-takes-the-first",
+		by: "pools:calm",
+		what: "attach() on a world that holds a pool makes one more",
+		find: `    if (this._held !== null) {
+      throw new ECSError(
+        "WORKERS_ATTACHED"`,
+		to: `    if (false) {
+      throw new ECSError(
+        "WORKERS_ATTACHED"`
+	},
+	{
+		id: "a-pool-that-the-world-holds-too-late",
+		by: "pools:overlaps",
+		what: "the world holds its pool only after the last await of attach()",
+		find: `    this._held = pool;
+    try {
+      await pool.start();
+    } catch (error) {
+      throw this._disposed ? worldDisposed() : error;
+    }
+`,
+		to: `    try {
+      await pool.start();
+    } catch (error) {
+      throw this._disposed ? worldDisposed() : error;
+    }
+    this._held = pool;
+`
+	},
+	{
+		id: "a-second-detach-returns-early",
+		by: "pools:detaches",
+		what: "a second detach() does not wait for the threads",
+		find: `    this._detaching ??= this._detach();
+    return this._detaching;`,
+		to: `    if (this._detaching !== null) return Promise.resolve();
+    this._detaching = this._detach();
+    return this._detaching;`
+	},
+	{
+		id: "a-detach-that-forgets-a-start",
+		by: "pools:stops",
+		what: "a detach() during attach() leaves the threads",
+		find: `    const running = this._state === "running";
+    this._state = "detached";`,
+		to: `    const running = this._state === "running";
+    if (this._state === "starting") {
+      this._state = "detached";
+      this._world.released();
+      return;
+    }
+    this._state = "detached";`
+	},
+	{
+		id: "a-stop-that-leaves-a-wait-for-a-reply",
+		by: "pools:stops",
+		what: "a detach() during attach() ends the threads, and attach() waits for their answers for good",
+		find: `    terminate: () => {
+      router.fail("the pool ended it");
+      return worker.terminate();`,
+		to: `    terminate: () => {
+      return worker.terminate();`
+	},
+	{
+		id: "a-pool-for-a-disposed-world",
+		by: "pools:buried",
+		what: "attach() works after dispose()",
+		find: `    if (this._disposed) throw worldDisposed();
+`,
+		to: ``
+	},
+	{
+		id: "a-start-that-does-not-name-the-dispose",
+		by: "pools:leaves",
+		what: "an attach() that dispose() stopped says that detach() did it",
+		find: `      throw this._disposed ? worldDisposed() : error;`,
+		to: `      throw error;`
+	},
+	{
+		id: "a-start-that-forgets-a-new-system",
+		by: "pools:joins",
+		what: "a system that is registered during attach() never reaches the pool",
+		find: `    this._held?.register(plan);
+`,
+		to: `    this._pool?.register(plan);
+`
+	},
+	{
+		id: "a-removed-system-leaves-its-plan",
+		by: "pools:gone",
+		what: "the plan of a system stays after removeSystem()",
+		find: `    this._plans.delete(plan);
+`,
+		to: ``
+	},
+	{
+		id: "a-kernel-for-a-removed-system",
+		by: "pools:gone",
+		what: "the pool loads the kernel of a system that went while it waited",
+		find: `      if (this._stopped()) return;
+      if (!this._world.plans().has(plan)) continue;
+      const replies = await this._load(plan);`,
+		to: `      if (this._stopped()) return;
+      const replies = await this._load(plan);`
+	},
+	{
+		id: "an-attach-that-waits-for-a-removed-system",
+		by: "pools:gone",
+		what: "attach() waits for the kernel of a system that went",
+		find: `    if (this._loading === plan) this._skipLoad();
+`,
+		to: ``
+	},
+	{
+		id: "a-slot-that-is-free-too-soon",
+		by: "pools:gone",
+		what: "a slot goes to the next kernel before the late answer for the last one",
+		find: `        void answered.then(() => this._freeSlots.push(slot));`,
+		to: `        this._freeSlots.push(slot);`
+	},
+	{
+		id: "a-removed-system-keeps-its-kernel",
+		by: "pools:gone",
+		prodOnly: true,
+		what: "a system that was removed and scheduled again runs on the workers, with the kernel that has its slot now",
+		find: `    if (plan.ready) this._freeSlots.push(plan.slot);
+    plan.ready = false;
+    plan.slot = -1;`,
+		to: `    if (plan.ready) this._freeSlots.push(plan.slot);`
+	},
+	{
+		id: "a-missed-join-that-ends-no-thread",
+		by: "pools:late",
+		what: "a missed join leaves the threads until detach()",
+		find: `    void this._endThreads();
+    if`,
+		to: `    if`
+	},
+	{
+		id: "a-late-worker-keeps-the-columns",
+		by: "pools:late",
+		what: "the columns stay when nobody can prove that the thread ended",
+		find: `      this._world.leaveColumns(plan.query.archetypes);
+`,
+		to: ``
+	},
+	{
+		id: "an-exit-event-is-no-proof",
+		by: "pools:late",
+		what: "the pool trusts the exit event of a runtime that sends it for a thread that goes on",
+		find: `    ended: () => reports ? exited || loopTime(worker)?.idle === -1 : void 0`,
+		to: `    ended: () => exited || loopTime(worker)?.idle === -1`
+	},
+	{
+		id: "one-ended-thread-speaks-for-all",
+		by: "pools:late",
+		what: "the pool stops to wait when its first thread has ended",
+		find: `      if (ended.every((is) => is === true)) return true;`,
+		to: `      if (ended.some((is) => is === true)) return true;`
+	},
+	{
+		id: "a-move-that-sets-no-boundary",
+		by: "pools:late",
+		what: "a later layout can use the bytes that a late worker writes",
+		find: `  return { ...store, _layoutFloor: floor };`,
+		to: `  return store;`
+	},
+	{
+		id: "a-grow-that-forgets-the-boundary",
+		by: "pools:late",
+		what: "the boundary of a move goes when a column grows",
+		find: `    _layoutFloor: old._layoutFloor
+  };
+  const grownArchetypeIds`,
+		to: `    _layoutFloor: void 0
+  };
+  const grownArchetypeIds`
+	},
+	{
+		id: "an-extend-that-forgets-the-boundary",
+		by: "pools:late",
+		what: "the boundary of a move goes when an archetype comes",
+		find: `    _layoutFloor: old._layoutFloor
+  };
+  return { store: newStore`,
+		to: `    _layoutFloor: void 0
+  };
+  return { store: newStore`
+	},
+	{
+		id: "a-new-layout-that-forgets-the-boundary",
+		by: "pools:late",
+		what: "a store that lays out everything again starts below the boundary of a move",
+		find: `  if (isColumnStoreInternal(old)) options.layoutFloor = old._layoutFloor;
+`,
+		to: ``
+	},
+	{
+		id: "a-new-layout-that-ignores-the-boundary",
+		by: "pools:late",
+		what: "a new store knows the boundary of a move, and puts its first regions below it",
+		find: `  let cursor = STORE_HEADER_BYTES + alignUp(options.layoutFloor ?? 0, STORE_BASE_ALIGNMENT);`,
+		to: `  let cursor = STORE_HEADER_BYTES;`
+	},
+	{
+		id: "a-new-store-that-forgets-the-boundary",
+		by: "pools:late",
+		what: "the boundary of a move goes with the first new layout, so the second one starts below it",
+		find: `    _layoutFloor: options.layoutFloor
+`,
+		to: `    _layoutFloor: void 0
+`
+	},
+	{
+		id: "a-shrink-over-the-boundary",
+		by: "pools:late",
+		what: "a rollback puts the columns back on the bytes that a late worker writes",
+		find: `  const columnsOff = Math.max(regionOff + old._regionBytes, old._layoutFloor ?? 0);`,
+		to: `  const columnsOff = regionOff + old._regionBytes;`
+	},
+	{
+		id: "a-worker-that-ignores-the-move",
+		by: "pools:late",
+		what: "a worker that looks for its columns after the move writes to the new ones",
+		find: `      if (Atomics.or(ctl, CTL_MOVED, 0) !== 0) return;
+`,
+		to: ``
+	},
+	{
+		id: "a-host-that-does-not-say-that-it-moved",
+		by: "pools:late",
+		what: "the host moves the columns and sets no flag for the workers",
+		find: `    Atomics.or(this._ctl, CTL_MOVED, 1);
+`,
+		to: ``
+	},
+	{
+		id: "a-worker-that-trusts-the-row-count",
+		by: "pools:late-crowd",
+		what: "a late worker takes a row count past the room of its old columns",
+		find: `      const rows = Math.min(readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity);`,
+		to: `      const rows = readEnabledCount(buffer, bound[b].descriptorOff);`
+	},
+	{
+		id: "a-move-that-leaves-empty-columns",
+		by: "pools:late-wasm",
+		what: "the columns with no row stay, and a late worker finds the rows that come later",
+		find: `    const moved = archetypes.filter((arch) => arch.isBufferBacked && arch.hasColumns);`,
+		to: `    const moved = archetypes.filter((arch) => arch.isBufferBacked && arch.hasColumns && arch.length > 0);`
+	},
+	{
+		id: "a-move-that-forgets-the-row-counts",
+		by: "pools:late",
+		what: "the workers of the next pool see no row in the columns that moved",
+		find: `    for (const arch of moved) arch.refreshViews(this._columnStore);
+    this._rowCountsDirty = true;`,
+		to: `    for (const arch of moved) arch.refreshViews(this._columnStore);`
+	},
+	{
+		id: "a-refused-move-says-nothing",
+		by: "pools:late-tight",
+		what: "the columns could not move, and the error does not say that the world is not safe",
+		find: `      if (this._waitForThreads(this._joinTimeoutMs)) return "";
+      return `,
+		to: `      if (this._waitForThreads(this._joinTimeoutMs)) return "";
+      if (true) return "";
+      return `
+	},
+	{
+		id: "a-refused-move-that-does-not-wait",
+		by: "pools:late-tight",
+		what: "the columns could not move, and the pool calls the world unsafe although its thread ends in time",
+		find: `      if (this._waitForThreads(this._joinTimeoutMs)) return "";
+`,
+		to: ``
+	},
+	{
+		id: "an-own-memory-with-no-limit",
+		by: "limits:given",
+		what: "maxBytes does not hold on a WebAssembly.Memory of the caller",
+		find: `        allocator: limitAllocator(
+          wasmMemoryAllocator(arm.memory),
+          declaredCap ?? storeBase + STORE_MAX_BYTE_OFFSET
+        ),`,
+		to: `        allocator: wasmMemoryAllocator(arm.memory),`
+	},
+	{
+		id: "an-own-allocator-with-no-limit",
+		by: "limits:given",
+		what: "maxBytes does not hold on an allocator of the caller",
+		find: `cap !== null ? limitAllocator(backing.allocator, cap) : backing.allocator`,
+		to: `backing.allocator`
+	},
+	{
+		id: "a-given-limit-of-one-page-more",
+		by: "limits:given",
+		what: "maxBytes on memory of the caller gives one page more",
+		find: `    if (bytes > limitBytes) {`,
+		to: `    if (bytes > limitBytes + 65536) {`
+	},
+	{
+		id: "a-given-limit-that-is-one-byte-short",
+		by: "limits:fits",
+		what: "maxBytes on memory of the caller refuses its last byte",
+		find: `    if (bytes > limitBytes) {`,
+		to: `    if (bytes >= limitBytes) {`
+	},
+	{
+		id: "a-limit-that-no-store-can-use",
+		by: "limits:huge",
+		what: "maxBytes takes twice the bytes that a store can use",
+		find: `  if (value <= most) return;`,
+		to: `  if (value <= 2 * most) return;`
+	},
+	{
+		id: "a-derived-limit-that-no-store-can-use",
+		by: "limits:derived",
+		what: "the limit that comes from the entities can pass 2 GiB",
+		find: `    derivedCap = lowered ? STORE_MAX_BYTE_OFFSET : alignUp(neededBytes`,
+		to: `    derivedCap = false ? STORE_MAX_BYTE_OFFSET : alignUp(neededBytes`
+	},
+	{
+		id: "a-refusal-near-2-gib-with-no-code",
+		by: "limits:brink",
+		what: "a store that would pass 2 GiB throws an error with no code",
+		find: `cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError ? this._capExceededError(cause)`,
+		to: `cause instanceof StoreCapExceededError ? this._capExceededError(cause)`
+	},
+	{
+		id: "a-world-at-byte-0-of-a-wasm-memory",
+		by: "limits:zero",
+		what: "a wasm memory takes a store base of 0",
+		find: `  if (wasmBacking && given === 0) {`,
+		to: `  if (false) {`
+	},
+	{
+		id: "columns-over-the-pages-of-a-module",
+		by: "limits:grown",
+		what: "the store places columns over pages that something else added",
+		find: `    if (base + cursor < to && base + spanFrom(cursor) > from) cursor = to - base;`,
+		to: `    void [from, to, spanFrom];`
+	},
+	{
+		id: "a-new-layout-over-the-pages-of-a-module",
+		by: "limits:grown",
+		what: "a store that lays out everything again covers pages that something else added",
+		find: `  if (holdsForeignPage(allocator, storeBase, storeBase + totalBytes)) {`,
+		to: `  if (false) {`
+	},
+	{
+		id: "a-shrink-clears-the-pages-of-a-module",
+		by: "limits:grown",
+		what: "a rollback clears pages that something else added",
+		find: `  for (const [from, to] of foreignPages(old._allocator)) {
+    if (from - storeBase`,
+		to: `  for (const [from, to] of []) {
+    if (from - storeBase`
+	},
+	{
+		id: "a-shrink-over-the-pages-of-a-module",
+		by: "limits:grown",
+		what: "a rollback places columns over pages that something else added",
+		find: `  if (holdsForeignPage(old._allocator, storeBase + columnsOff, storeBase + newTotal)) return null;
+`,
+		to: ``
+	},
+	{
+		id: "a-load-that-makes-its-archetypes-first",
+		by: "limits:loads",
+		what: "a load asks for the archetypes and then for the rows, so a refused one keeps the archetypes",
+		find: `          (i, arch) => rows[i] - (arch === null ? 0 : arch.length),`,
+		to: `          () => 0,`
+	},
+	{
+		id: "a-batch-call-that-makes-its-archetype-first",
+		by: "limits:aimed",
+		what: "a batch call asks for its archetype and then for the rows, so a refused one keeps the archetype",
+		find: `    this._archGraph.getOrCreateFromMasks([mask], () => src.length);`,
+		to: `    this._archGraph.getOrCreateFromMasks([mask]);`
+	},
+	{
+		id: "a-bundle-that-makes-its-archetypes-first",
+		by: "limits:aimed",
+		what: "spawnBundle asks for its archetypes and then for the row, so a refused one keeps the archetypes",
+		find: `    this._archGraph.getOrCreateFromMasks(masks, (i) => i === last ? 1 : 0, slots);`,
+		to: `    this._archGraph.getOrCreateFromMasks(masks);`
+	},
+	{
+		id: "a-queued-spawn-that-asks-only-for-its-first-step",
+		by: "limits:aimed",
+		what: "a refused queued spawn keeps a new archetype when the archetype of its first component exists",
+		find: `    for (; end < addLen && addIds[end] === eid; end++) {
+      if (at === null) continue;`,
+		to: `    for (; end < addLen && addIds[end] === eid; end++) {
+      if (at === null || end > from) continue;`
+	},
+	{
+		id: "a-queued-spawn-that-makes-its-archetypes-one-by-one",
+		by: "limits:aimed",
+		what: "a queued spawn asks for one archetype at a time, so a refused one keeps the first ones",
+		find: `    if (at === null) {
+      const masks = this._masksOnTheWay(src, addDefs.slice(from, end));`,
+		to: `    if (false) {
+      const masks = this._masksOnTheWay(src, addDefs.slice(from, end));`
+	},
+	{
+		id: "adds-that-ask-for-archetypes-and-not-for-rows",
+		by: "limits:aimed",
+		what: "a queued add of two components lands in part when the second archetype has no free row",
+		find: `at = archs[next].isFull ? null : archs[next];`,
+		to: `at = archs[next];`
+	},
+	{
+		id: "only-a-queued-spawn-lands-whole",
+		by: "limits:aimed",
+		what: "a queued add to an entity that has components can land in part",
+		find: `if (nextId === eid && i >= reserved && i + 1 < n) {`,
+		to: `if (nextId === eid && i >= reserved && i + 1 < n && entArch[idx] === this._emptyArchetypeId) {`
+	},
+	{
+		id: "the-sparse-part-of-a-remove-goes-first",
+		by: "limits:mixed",
+		what: "a refused remove of dense and sparse components has taken the sparse ones",
+		find: `        this._sparseStoreOf(def);
+        sparse = true;`,
+		to: `        this._sparseStoreOf(def).removeFrom(entityIndex, entityId);
+        sparse = true;`
+	},
+	{
+		id: "a-resize-that-does-not-ask-for-the-longer-columns",
+		by: "limits:aimed",
+		what: "a resize asks for the new archetypes and leaves out the longer columns of the old ones",
+		find: `    ...grown.map((spec) => ({
+      rowCapacity: spec.newRowCapacity,`,
+		to: `    ...[].map((spec) => ({
+      rowCapacity: spec.newRowCapacity,`
+	},
+	{
+		id: "a-slot-index-copied-with-the-old-capacity",
+		by: "limits:moved",
+		what: "a slot index that grows gets its rows at the place of the old capacity",
+		find: `  copy(entityIndexRowsOff(to, capacity), entityIndexRowsOff(from, oldCapacity));`,
+		to: `  copy(entityIndexRowsOff(to, oldCapacity), entityIndexRowsOff(from, oldCapacity));`
+	},
+	{
+		id: "a-moved-store-that-forgets-the-longer-columns",
+		by: "limits:aimed",
+		what: "a resize that moves the store as a whole gives a column its old length",
+		find: `      rowCapacity: grown.get(archetypeId) ?? arch.rowCapacity,`,
+		to: `      rowCapacity: arch.rowCapacity,`
+	},
+	{
+		id: "a-moved-store-with-the-old-columns",
+		by: "limits:moved",
+		what: "a resize moves the store as a whole, and the archetypes keep their old columns",
+		find: `  const { store } = reallocAndRepublish(old, specs, rows, allocator, plan.indexCapacity);
+  return { store, viewsPreserved: false };`,
+		to: `  const { store } = reallocAndRepublish(old, specs, rows, allocator, plan.indexCapacity);
+  return { store, viewsPreserved: true };`
+	},
+	{
+		id: "adds-that-keep-the-old-archetypes",
+		by: "limits:moved",
+		what: "the queued adds go on with the old archetypes of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "a-reservation-that-keeps-the-old-archetypes",
+		by: "limits:moved",
+		what: "the adds of one entity go on with the old archetypes of the entities after their archetypes moved the store",
+		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "adds-that-keep-the-old-rows",
+		by: "limits:moved",
+		what: "the queued adds go on with the old rows of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "a-reservation-that-keeps-the-old-rows",
+		by: "limits:moved",
+		what: "the adds of one entity go on with the old rows of the entities after their archetypes moved the store",
+		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entArch = this._entityArchetypes;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "adds-that-keep-the-old-generations",
+		by: "limits:moved",
+		what: "the queued adds go on with the old generations of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveAdd(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+`
+	},
+	{
+		id: "a-reservation-that-keeps-the-old-generations",
+		by: "limits:moved",
+		what: "the adds of one entity go on with the old generations of the entities after their archetypes moved the store",
+		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+`
+	},
+	{
+		id: "removes-that-keep-the-old-archetypes",
+		by: "limits:moved",
+		what: "the queued removes go on with the old archetypes of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "removes-that-keep-the-old-rows",
+		by: "limits:moved",
+		what: "the queued removes go on with the old rows of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "removes-that-keep-the-old-generations",
+		by: "limits:moved",
+		what: "the queued removes go on with the old generations of the entities after an archetype moved the store",
+		find: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        tgtId = this._archResolveRemove(srcArchId, compId);
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+`
+	},
+	// a world that names no limit
+	{
+		id: "a-default-limit-of-256-mib",
+		by: "limits:defaults",
+		what: "a world with no `maxBytes` stops at 256 MiB",
+		find: `for (let maxBytes = STORE_MAX_BYTE_OFFSET; ; maxBytes /= 2) {`,
+		to: `for (let maxBytes = 2 ** 28; ; maxBytes /= 2) {`
+	},
+	{
+		id: "no-smaller-limit-when-the-runtime-refuses",
+		by: "limits:defaults",
+		what: "a world does not start in a runtime that refuses to reserve 2 GiB",
+		find: `if (!(error instanceof RangeError) || maxBytes <= LEAST_RESERVED_BYTES) throw error;`,
+		to: `throw error;`
+	},
+	{
+		id: "a-limit-far-below-what-the-runtime-gives",
+		by: "limits:defaults",
+		what: "a world takes a small part of what the runtime gives",
+		find: `for (let maxBytes = STORE_MAX_BYTE_OFFSET; ; maxBytes /= 2) {`,
+		to: `for (let maxBytes = STORE_MAX_BYTE_OFFSET; ; maxBytes /= 16) {`
+	},
+	{
+		id: "a-cap-that-the-runtime-did-not-give",
+		by: "limits:defaults",
+		what: "`memoryPlan.capBytes` says 2 GiB when the runtime gave less",
+		find: `return { buffer: strategy.create(0, maxBytes), maxBytes };`,
+		to: `return { buffer: strategy.create(0, maxBytes), maxBytes: STORE_MAX_BYTE_OFFSET };`
+	},
+	{
+		id: "a-given-limit-that-gets-lower",
+		by: "limits:defaults",
+		what: "a `maxBytes` of the caller gets lower when the runtime refuses it",
+		find: `  const most = givenMaxBytes === void 0 ? reserveMost(strategy) : null;
+`,
+		to: `  let most = givenMaxBytes === void 0 ? reserveMost(strategy) : null;
+  try {
+    if (most === null) strategy.create(0, givenMaxBytes);
+  } catch {
+    most = reserveMost(strategy);
+  }
+`
+	},
+	// the bytes of a history on WASM memory
+	{
+		id: "each-archetype-on-a-new-page",
+		by: "limits:alike",
+		what: "a new archetype on WASM memory starts at the end of the last page",
+		find: `  let cursor = old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
+  for (const [from, to] of foreignPages`,
+		to: `  let cursor = isReservedAtCap(old) ? old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true) : old.buffer.byteLength - base;
+  for (const [from, to] of foreignPages`
+	},
+	// one queued command, whole or not at all
+	{
+		id: "a-queued-add-with-no-room-for-its-rows",
+		by: "limits:aimed",
+		what: "a `commands.add` asks for its archetypes and not for their rows, so a refused one leaves a part",
+		find: `      this._archGraph.getOrCreateFromMasks(masks, () => 1);
+    }
+    return end;`,
+		to: `      this._archGraph.getOrCreateFromMasks(masks);
+    }
+    return end;`
+	},
+	{
+		id: "a-sparse-part-that-lands-first",
+		by: "limits:aimed",
+		what: "a refused `commands.add` leaves the sparse component that comes before the dense ones",
+		find: `if (nextId === eid && i >= reserved && i + 1 < n) {`,
+		to: `if (false) {`
+	},
+	// the systems that a world does not hold, or holds already
+	{
+		id: "a-world-that-takes-any-system",
+		by: "pools:gone",
+		devOnly: true,
+		what: "a removed system goes back into the schedule",
+		find: `    if (DEV) this._assertHoldsSystems(entries);
+`,
+		to: ``
+	},
+	{
+		id: "an-entry-that-nobody-checks",
+		by: "systems:lives",
+		devOnly: true,
+		what: "`addSystems` takes a removed or foreign system inside `{ system }`",
+		find: `      const system = "system" in entry ? entry.system : entry;
+      if (this._systems.has(system)) continue;`,
+		to: `      const system = "system" in entry ? entry.system : entry;
+      if ("system" in entry || this._systems.has(system)) continue;`
+	},
+	{
+		id: "fine-systems-that-stay-after-a-refused-call",
+		by: "systems:lives",
+		devOnly: true,
+		what: "`addSystems` adds the systems that come before the one it refuses",
+		find: `    if (DEV) this._assertHoldsSystems(entries);
+    this._schedule.addSystems(phase, ...entries);
+`,
+		to: `    this._schedule.addSystems(phase, ...entries);
+    if (DEV) this._assertHoldsSystems(entries);
+`
+	},
+	{
+		id: "a-call-that-names-a-system-two-times",
+		by: "systems:lives",
+		devOnly: true,
+		what: "`addSystems` runs a system two times when one call names it two times",
+		find: `      const scheduled = this._phaseBySystem.has(system);
+      if (scheduled || named.has(system)) {`,
+		to: `      const scheduled = this._phaseBySystem.has(system);
+      if (scheduled) {`
+	},
+	{
+		id: "a-scheduled-system-that-comes-again",
+		by: "systems:lives",
+		devOnly: true,
+		what: "`addSystems` runs a system two times when it is scheduled already",
+		find: `      const scheduled = this._phaseBySystem.has(system);
+      if (scheduled || named.has(system)) {`,
+		to: `      const scheduled = this._phaseBySystem.has(system);
+      if (named.has(system)) {`
 	}
 ];
 
@@ -2512,12 +3442,19 @@ const BATTERY = [
 	{ name: "entities", args: PROD ? ["--entities", "--prod"] : ["--entities"] },
 	// each writer against each reader of changes, with the Solid views among them.
 	{ name: "changes", args: PROD ? ["--changes", "--prod"] : ["--changes"] },
-	// the probes of the API surface. This case is last for a reason: each case above
+	// the probes of the API surface. This case comes late for a reason: each case above
 	// keeps the mechanism that it had, and this case adds the parts of the API that no
 	// simulation reaches. Before this case, each case named a `--net=`. Therefore
 	// `surface.mjs` never ran against a mutant, and no probe in it had evidence that
 	// it can fail.
-	{ name: "surface", args: ["--surface"] }
+	{ name: "surface", args: ["--surface"] },
+	// worlds with too little memory. This case and the ones after it come last, because each of
+	// their mutants names its family, and no other mutant must wait for them.
+	{ name: "limits", args: PROD ? ["--limits", "--prod"] : ["--limits"] },
+	// the lives of a pool, and workers that miss their join.
+	{ name: "pools", args: PROD ? ["--pools", "--prod"] : ["--pools"] },
+	// systems that come, go and change worlds.
+	{ name: "systems", args: PROD ? ["--systems", "--prod"] : ["--systems"] }
 ];
 
 function runOracle(libPath, args, solidPath = baseSolid) {
@@ -2582,29 +3519,43 @@ function reason(out) {
 
 // ── sanity: the unmutated bundle must pass the whole battery ────────────────
 console.log(`mutation test, ${PROD ? "production" : "development"} build, baseline first\n`);
-const baseline = await inParallel(BATTERY, (c) => runOracle(base, c.args));
-for (const [i, c] of BATTERY.entries()) {
-	const r = baseline[i];
-	if (!r.ok) {
-		console.error(`BASELINE FAILED on ${c.name}, fix the harness before trusting mutants`);
-		console.error(r.out);
-		process.exit(1);
-	}
-	console.log(`  baseline ${c.name.padEnd(12)} pass`);
+const baselines = new Map();
+/** Run a case one time against the bundle without a mutant. A failure ends the whole run. */
+function baseline(c) {
+	const known = baselines.get(c.name);
+	if (known !== undefined) return known;
+	const run = runOracle(base, c.args).then((r) => {
+		if (!r.ok) {
+			console.error(`BASELINE FAILED on ${c.name}, fix the harness before trusting mutants`);
+			console.error(r.out);
+			process.exit(1);
+		}
+		console.log(`  baseline ${c.name.padEnd(12)} pass`);
+	});
+	baselines.set(c.name, run);
+	return run;
 }
+/** The one family that a mutant names in `by`, as a case. */
+function smallCase({ by }) {
+	if (by === undefined) return null;
+	const [layer, family] = by.split(":");
+	return { name: by, args: [`--${layer}`, `--family=${family}`, ...(PROD ? ["--prod"] : [])] };
+}
+// With `--only` and `--small` a case waits for the first mutant that needs it.
+if (ONLY === null && !SMALL) await inParallel(BATTERY, baseline);
 
 // ── run every mutant ────────────────────────────────────────────────────────
+const selected = MUTANTS.filter(
+	(m) => (ONLY === null || ONLY.has(m.id)) && (!SMALL || m.by !== undefined)
+);
 console.log(
-	`\n${ONLY === null ? MUTANTS.length : ONLY.size} mutants x ${BATTERY.length} cases` +
+	`\n${selected.length} mutants x ${SMALL ? "their own family" : `${BATTERY.length} cases`}` +
 		`${ONLY === null ? "" : "  (--only)"}\n`
 );
 const escaped = [];
 const skipped = [];
 const byMechanism = { oracle: [], engine: [] };
-await inParallel(
-	MUTANTS.filter((m) => ONLY === null || ONLY.has(m.id)),
-	runMutant
-);
+await inParallel(selected, runMutant);
 
 async function runMutant(m) {
 	// A mutant that names a guard of a development build cannot fire in a
@@ -2638,10 +3589,15 @@ async function runMutant(m) {
 	let caughtBy = null;
 	const catchers = [];
 	const slow = [];
-	// `first` names the case that should catch this mutant. The rest still run when it
-	// does not, so the hint saves time and cannot hide an escape.
+	// `first` names the case that should catch this mutant, and `by` names one family of a
+	// layer, `layer:family`. The rest still run when it does not, so the hint saves time and
+	// cannot hide an escape.
+	const small = smallCase(m);
 	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
+	if (SMALL) cases.length = 0;
+	if (small !== null) cases.unshift(small);
 	for (const c of cases) {
+		await baseline(c);
 		const r =
 			m.solid === true ? await runOracle(base, c.args, file) : await runOracle(file, c.args);
 		if (r.timedOut) {
@@ -2672,7 +3628,6 @@ console.log("");
 // Both counts, always. "14 of 14 caught" is true and it is not the whole answer:
 // the mutants that only the engine found say nothing about the layers of the
 // oracle, and one of them needs a guard that the released package removes.
-const selected = ONLY === null ? MUTANTS : MUTANTS.filter((m) => ONLY.has(m.id));
 if (ONLY !== null) {
 	const unknown = [...ONLY].filter((id) => !MUTANTS.some((m) => m.id === id));
 	if (unknown.length > 0) {

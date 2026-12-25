@@ -134,7 +134,7 @@ import type { SaveState } from "./saved_state";
 import { storeRegionBytes } from "../store/store_regions";
 import type { FrameClock, SnapshotHooks, SnapshotHost } from "./snapshot";
 import type { StorageProvider } from "./storage_provider";
-import { ArchetypeGraph } from "./archetype_graph";
+import { ArchetypeGraph, doubledCapacity, type RowRoom } from "./archetype_graph";
 import { accessCheck } from "./access_check";
 import { assertNoValueRead, duringValues, enterValues, leaveValues } from "./value_read";
 import {
@@ -160,12 +160,15 @@ import {
 	growColumnStore,
 	growEntityIndex,
 	grownIndexSpan,
+	moveColumns,
+	resizeColumnStore,
 	shrinkColumnStore,
 	growableSabAllocator,
 	ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
 	ARCHETYPE_DESCRIPTOR_OFFSETS,
 	COLUMN_DESCRIPTOR_BYTES,
 	STORE_HEADER_OFFSETS,
+	STORE_MAX_BYTE_OFFSET,
 	StoreCapExceededError,
 	StoreLayoutOverflowError,
 	type ArchetypeGrowSpec,
@@ -566,7 +569,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			archetypes: () => this._archGraph.archetypes,
 			columnStore: () => this._columnStore,
 			entityLimit: () => this._entityLimit,
-			reserveSlots: (slots) => this._growEntityIndex(slots),
 			tick: () => this.tick,
 			setTick: (tick) => {
 				this.tick = tick;
@@ -574,7 +576,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			frameClock: () => this.frameClock,
 			publishRowCounts: () => this.publishRowCounts(),
 			layoutsFor: (mask) => this._archGraph.layoutsFor(mask),
-			archetypesFor: (masks) => this.archCreateManyFromMasks(masks),
+			archetypesFor: (masks, rows, slots) => {
+				if (DEV) assertNoValueRead("startup");
+				return this._archGraph.getOrCreateFromMasks(
+					masks,
+					(i, arch) => rows[i] - (arch === null ? 0 : arch.length),
+					slots
+				);
+			},
 			invalidateCaches: () => {
 				this.queryDirtyEpoch++;
 				this._rowCountsDirty = true;
@@ -877,16 +886,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				rowCount: a.hasColumns ? a.length : 0
 			});
 		}
-		// No cap-fallback, by design. If `_bufferAllocator` is the default
-		// `growableSabAllocator`, this call throws once the requested size
-		// crosses the allocator's 256 MiB cap. The throw propagates, rather than
-		// being caught to realloc into a fresh allocator or compact holes. A
-		// world sized for the default column capacity stays far below the cap,
-		// and the entity-ID space (`1<<20`) caps total entities below the point
-		// where columns could fill 256 MiB. So hitting the cap means runaway
-		// entity creation upstream, a defect to diagnose, not a limit to paper
-		// over. See `growableSabAllocator`'s doc comment for the footprint
-		// analysis.
+		// No cap-fallback, by design. This call throws once the requested size
+		// crosses the allocator's cap. The throw propagates, rather than being
+		// caught to realloc into a fresh allocator or compact holes.
 		// The catch below does not soften that: a cap hit is re-thrown, still
 		// fatal, with the caller's declared sizing intent attached so
 		// the failure is diagnosable in the caller's own terms.
@@ -898,8 +900,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				this._bufferAllocator
 			);
 		} catch (cause) {
-			if (cause instanceof StoreCapExceededError) throw this._capExceededError(cause);
-			throw cause;
+			throw this._explainRefusal(cause);
 		}
 		this._columnStore = growResult.store;
 		// In-place fast path (the grow-side analogue): only the grown
@@ -919,6 +920,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		this._handleBufferResized();
 	};
+
+	/** @internal Leave the bytes of these columns to a worker that may still write to them. Throws
+	 * when the backing has no room for new ones, and then nothing has moved. */
+	public leaveColumns(archetypes: readonly Archetype[]): void {
+		const moved = archetypes.filter((arch) => arch.isBufferBacked && arch.hasColumns);
+		this._columnStore = moveColumns(
+			this._columnStore,
+			moved.map((arch) => ({ archetypeId: arch.id as number, rowCount: arch.length }))
+		);
+		for (const arch of moved) arch.refreshViews(this._columnStore);
+		this._rowCountsDirty = true;
+		this._handleBufferResized();
+	}
 
 	private _notifyLayoutMoved(): void {
 		this._onBufferResized?.();
@@ -940,23 +954,45 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	/** Only retired slots push the index past its first capacity, so this runs
 	 * once for each doubling and never on the path of a live entity. */
 	private _growEntityIndex(slots: number): void {
-		const old = this._entityIndexCapacity;
-		if (slots <= old) return;
-		let capacity = old;
-		while (capacity < slots) capacity *= 2;
+		const capacity = this._indexCapacityFor(slots);
+		if (capacity === 0) return;
 		try {
-			this._columnStore = growEntityIndex(this._columnStore, Math.min(capacity, MAX_INDEX + 1));
+			this._columnStore = growEntityIndex(this._columnStore, capacity);
 		} catch (cause) {
-			if (!(cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError))
-				throw cause;
-			throw new ECSError(
-				ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
-				`This world needs more entity slots, and its memory limit leaves no room for them: ` +
-					`${this._entityAllocator.retiredCount} of its ${old} slots are retired. ${RETIRED_SLOT_REASON}. ` +
-					`Raise memory.maxBytes, or the maximum of the wasm memory. Caused by: ${cause.message}`
-			);
+			throw this._explainSlots(cause, capacity);
 		}
 		this._handleBufferResized();
+	}
+
+	/** The next capacity of an index that must hold `slots`, or 0 when it holds them. */
+	private _indexCapacityFor(slots: number): number {
+		let capacity = this._entityIndexCapacity;
+		if (slots <= capacity) return 0;
+		while (capacity < slots) capacity *= 2;
+		return Math.min(capacity, MAX_INDEX + 1);
+	}
+
+	private _explainSlots(cause: unknown, capacity: number): unknown {
+		if (!(cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError))
+			return cause;
+		const bytes = cause instanceof StoreCapExceededError ? cause.requestedBytes : Infinity;
+		const limit = (cause instanceof StoreCapExceededError ? cause.capBytes : null) ?? 0;
+		// The slots fit alone, so it is the columns that have no room.
+		if (this._storeBase + grownIndexSpan(this._columnStore, capacity) <= limit)
+			return this._explainRefusal(cause);
+		return new ECSError(
+			ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
+			`This world needs more entity slots, and its memory limit leaves no room for them: ` +
+				`${this._entityAllocator.retiredCount} of its ${this._entityIndexCapacity} slots are retired. ${RETIRED_SLOT_REASON}. ` +
+				`${this._howToGetSlots(bytes)}. ` +
+				`Caused by: ${cause.message}`
+		);
+	}
+
+	private _howToGetSlots(bytes: number): string {
+		return bytes > STORE_MAX_BYTE_OFFSET
+			? "A world cannot use more memory than this one has. Move the entities to a new world"
+			: "Raise memory.maxBytes, or the maximum of the wasm memory";
 	}
 
 	private _warnRetiredSlots(): void {
@@ -965,15 +1001,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (this._warnedRetired || retired * 2 < capacity) return;
 		const capBytes = this._capContext?.capBytes ?? Infinity;
 		const usedUp = capacity > MAX_INDEX;
-		if (!usedUp && this._storeBase + grownIndexSpan(this._columnStore, capacity * 2) <= capBytes)
-			return;
+		const span = usedUp ? 0 : grownIndexSpan(this._columnStore, capacity * 2);
+		const bytes = this._storeBase + span;
+		if (!usedUp && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
 		this._warnedRetired = true;
 		this._onWarn(
 			`${retired} of ${capacity} entity slots are retired, and this world cannot add slots. ${RETIRED_SLOT_REASON}. ` +
 				`Spawning stops when no slot is left. ` +
-				(usedUp
-					? "Move the entities to a new world before that"
-					: "Raise memory.maxBytes, or the maximum of the wasm memory")
+				(usedUp ? "Move the entities to a new world before that" : this._howToGetSlots(bytes))
 		);
 	}
 
@@ -983,12 +1018,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * names the live count as a multiple of the declared budget instead
 	 * of leaving the caller to reverse-engineer byte counts. Fatality is
 	 * unchanged (no grow-beyond-cap fallback). */
-	private _capExceededError(cause: StoreCapExceededError): ECSError {
+	private _capExceededError(cause: StoreCapExceededError | StoreLayoutOverflowError): ECSError {
 		const ctx = this._capContext;
-		const live = this._entityAllocator.aliveCount;
+		// The constructor can get here before it makes the entity allocator.
+		const live = (this._entityAllocator as EntityAllocator | undefined)?.aliveCount ?? 0;
 		const requested =
-			`SAB grow refused: requested ${cause.requestedBytes} bytes exceeds ` +
-			(cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`);
+			cause instanceof StoreLayoutOverflowError
+				? `SAB grow refused: a store cannot use more than ${STORE_MAX_BYTE_OFFSET} bytes.`
+				: `SAB grow refused: requested ${cause.requestedBytes} bytes exceeds ` +
+					(cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`);
 		let intent: string;
 		if (ctx === undefined) {
 			intent = ` The ECS holds ${live} live entities (no sizing intent declared).`;
@@ -1011,6 +1049,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		);
 	}
 
+	private _explainRefusal(cause: unknown): unknown {
+		return cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError
+			? this._capExceededError(cause)
+			: cause;
+	}
+
 	private readonly _bufferAllocator: InPlaceBufferAllocator;
 	private readonly _capContext: ECSMemoryCapContext | undefined;
 	private readonly _onBufferResized: (() => void) | undefined;
@@ -1029,11 +1073,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// hot extend path skips the realloc-and-republish work that
 		// dominated lazy archetype registration. Callers wanting the
 		// classical per-extend fresh-SAB behavior (or `wasmMemoryAllocator`
-		// for the WASM FFI) pass an explicit `bufferAllocator`. The default cap
-		// of 256 MiB sits well below browser per-origin SAB ceilings, and a
-		// larger cap is slower to construct, because V8 does per-byte
-		// bookkeeping at the `maxByteLength` reservation. See the allocator.ts
-		// header note.
+		// for the WASM FFI) pass an explicit `bufferAllocator`.
 		this._bufferAllocator = opts.bufferAllocator ?? growableSabAllocator();
 		// Enforced at the boundary: a live Store's flush loops
 		// hoist entity-index views across grows, which is only correct for an
@@ -1121,16 +1161,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// ECS option. Now an always-on engine region at the
 		// default capacity (like the command and event rings), so the public surface
 		// carries no ring-sizing knob. The TS→WASM action drain finds it present.
-		this._columnStore = createColumnStore([], this._bufferAllocator, {
-			storeBase: this._storeBase,
-			reservedDescriptorBytes: 64 * 1024,
-			entityIndexCapacity: this._entityLimit,
-			eventRingCapacitySlots: EVENT_RING_DEFAULT_CAPACITY_SLOTS,
-			commandRingCapacitySlots: COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
-			actionRingCapacitySlots: ACTION_RING_DEFAULT_CAPACITY_SLOTS,
-			regions: this._regions,
-			bindingsRegionBytes: this._bindingsRegionBytes
-		});
+		try {
+			this._columnStore = createColumnStore([], this._bufferAllocator, {
+				storeBase: this._storeBase,
+				reservedDescriptorBytes: 64 * 1024,
+				entityIndexCapacity: this._entityLimit,
+				eventRingCapacitySlots: EVENT_RING_DEFAULT_CAPACITY_SLOTS,
+				commandRingCapacitySlots: COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
+				actionRingCapacitySlots: ACTION_RING_DEFAULT_CAPACITY_SLOTS,
+				regions: this._regions,
+				bindingsRegionBytes: this._bindingsRegionBytes
+			});
+		} catch (cause) {
+			throw this._explainRefusal(cause);
+		}
 		// Build the initial Int32Array views over the SAB entity-index
 		// region. Mutated by every entity create, destroy and move. Refreshed
 		// inside `_handleBufferResized` after an extend and a grow.
@@ -1177,7 +1221,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._archGraph = new ArchetypeGraph({
 			componentMetas: () => this._componentMetas,
 			initialCapacity: () => this._initialCapacity,
-			extendStore: (specs) => this._extendStore(specs),
+			extendStore: (specs, room, slots) => this._extendStore(specs, room, slots),
 			materialize: (id, ownedMask, layouts) => this._materializeArchetype(id, ownedMask, layouts),
 			fanIntoQueries: (archetype) => this._queries.fanIn(archetype)
 		});
@@ -1652,43 +1696,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * every archetype on every extend made the cost of the N-th archetype grow
 	 * with N. The bulk variant makes one extend for many archetypes, so the
 	 * list is built at most one time for them all. */
-	private _extendStore(newSpecs: ArchetypeSpec[]): void {
-		const existing = (): ArchetypeGrowSpec[] => {
-			const list: ArchetypeGrowSpec[] = [];
-			const archs = this._archGraph.archetypes;
-			for (let i = 0; i < archs.length; i++) {
-				const a = archs[i];
-				const storeArch = this._columnStore.archetypes.get(a.id as number);
-				if (storeArch === undefined) continue;
-				list.push({
-					archetypeId: a.id as number,
-					// `newRowCapacity` is required by the shared `ArchetypeGrowSpec`
-					// shape but is ignored by `extendColumnStore` (extend never resizes
-					// existing rows. That's `growColumnStore`'s job). Carry the
-					// current capacity for clarity.
-					newRowCapacity: storeArch.rowCapacity,
-					// Tag-only archetypes' `length` lives on the heap-backed
-					// `_entityIds` and is allowed to exceed the SAB descriptor's
-					// `row_capacity` (which is meaningless when there are no
-					// columns). Report row_count=0 for them so extendColumnStore
-					// doesn't reject the spec on a vacuous bound check.
-					rowCount: a.hasColumns ? a.length : 0
-				});
-			}
-			return list;
-		};
+	private _extendStore(newSpecs: ArchetypeSpec[], room: readonly RowRoom[] = [], slots = 0): void {
+		if (room.length > 0 || slots > 0) {
+			this._resize(newSpecs, room, slots);
+			return;
+		}
 		// Like the grow path: a cap hit here stays fatal, it's only
 		// re-thrown with the declared sizing intent attached.
 		let extendResult;
 		try {
 			extendResult = extendColumnStore(
 				this._columnStore,
-				{ newArchetypes: newSpecs, existing },
+				{ newArchetypes: newSpecs, existing: () => this._liveRows() },
 				this._bufferAllocator
 			);
 		} catch (cause) {
-			if (cause instanceof StoreCapExceededError) throw this._capExceededError(cause);
-			throw cause;
+			throw this._explainRefusal(cause);
 		}
 		this._columnStore = extendResult.store;
 		// In-place fast path, generalised to the wasm allocator. When
@@ -1706,6 +1729,66 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
 			}
 		}
+		this._handleBufferResized();
+	}
+
+	/** Every archetype with its live rows, for a step that moves the whole store. */
+	private _liveRows(): ArchetypeGrowSpec[] {
+		const list: ArchetypeGrowSpec[] = [];
+		const archs = this._archGraph.archetypes;
+		for (let i = 0; i < archs.length; i++) {
+			const a = archs[i];
+			const storeArch = this._columnStore.archetypes.get(a.id as number);
+			if (storeArch === undefined) continue;
+			list.push({
+				archetypeId: a.id as number,
+				// `newRowCapacity` is required by the shared `ArchetypeGrowSpec`
+				// shape but is ignored by `extendColumnStore` (extend never resizes
+				// existing rows. That's `growColumnStore`'s job). Carry the
+				// current capacity for clarity.
+				newRowCapacity: storeArch.rowCapacity,
+				// Tag-only archetypes' `length` lives on the heap-backed
+				// `_entityIds` and is allowed to exceed the SAB descriptor's
+				// `row_capacity` (which is meaningless when there are no
+				// columns). Report row_count=0 for them so extendColumnStore
+				// doesn't reject the spec on a vacuous bound check.
+				rowCount: a.hasColumns ? a.length : 0
+			});
+		}
+		return list;
+	}
+
+	/** Make archetypes, rows and entity slots in one step. A refusal changes nothing. */
+	private _resize(newSpecs: ArchetypeSpec[], room: readonly RowRoom[], slots: number): void {
+		const grown: ArchetypeGrowSpec[] = [];
+		for (const { arch, rows } of room) {
+			const { rowCapacity } = this._columnStore.archetypes.get(arch.id as number)!;
+			if (!arch.hasColumns || arch.length + rows <= rowCapacity) continue;
+			grown.push({
+				archetypeId: arch.id as number,
+				newRowCapacity: doubledCapacity(rowCapacity, arch.length + rows),
+				rowCount: arch.length
+			});
+		}
+		const indexCapacity = this._indexCapacityFor(slots);
+		if (newSpecs.length === 0 && grown.length === 0 && indexCapacity === 0) return;
+		let resized;
+		try {
+			resized = resizeColumnStore(
+				this._columnStore,
+				{ newArchetypes: newSpecs, grown, indexCapacity, existing: () => this._liveRows() },
+				this._bufferAllocator
+			);
+		} catch (cause) {
+			throw indexCapacity > 0
+				? this._explainSlots(cause, indexCapacity)
+				: this._explainRefusal(cause);
+		}
+		this._columnStore = resized.store;
+		const moved = resized.viewsPreserved
+			? grown.map((spec) => this._archGet(spec.archetypeId as ArchetypeID))
+			: this._archGraph.archetypes;
+		for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
 		this._handleBufferResized();
 	}
 
@@ -1980,7 +2063,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// (slot committed, but `_entityArchetypes` and `_entityRows` never written, and
 		// `entityCount` over-counted). Mirrors the `addComponent` path, which
 		// grows before the row write. No-op for the empty or tag archetype.
-		if (arch.materializesRows) arch.reserveRows(1);
+		if (arch.materializesRows && arch.isFull) this._reserveNew(arch, 1);
 		const id = this._allocEntity();
 		const idx = this._entityAllocator.lastIndex;
 		// Empty template (no components): the spawned entity is component-less, so
@@ -2000,11 +2083,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return id;
 	}
 
+	/** Rows and entity slots for `count` new entities of `arch`, in one step. */
+	private _reserveNew(arch: Archetype, count: number): void {
+		const slots = this._entityAllocator.slotsFor(count);
+		if (slots > 0) this._resize([], [{ arch, rows: count }], slots);
+		arch.reserveRows(count);
+	}
+
 	private _spawnWith(
 		p: Template,
 		arch: Archetype,
 		overrides: Record<string, number | undefined>
 	): EntityID {
+		if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
 		const staged = arch.stageBits(p.flatBits);
 		this._applyOverrides(arch, staged, 1, p, overrides);
 		const id = this._allocEntity();
@@ -2039,18 +2130,37 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return next === null ? null : this._archGet(next);
 	}
 
-	/** Make every archetype that `nextArchetype` walks for `items`. */
+	/** Make every archetype that `nextArchetype` walks for `items`, with room for the entity. */
 	public plantBundle(items: readonly BundleOrDef[]): void {
 		let id = this._emptyArchetypeId;
+		const defs = items.map((item) => bundleDef(item));
+		const masks = this._masksOnTheWay(this._archGet(id), defs);
+		const last = masks.length - 1;
+		const slots = this._entityAllocator.slotsFor(1);
+		this._archGraph.getOrCreateFromMasks(masks, (i) => (i === last ? 1 : 0), slots);
 		for (let i = 0; i < items.length; i++) {
 			const def = bundleDef(items[i]);
 			if (!isSparseDef(def)) id = this._archResolveAdd(id, def.id);
 		}
 	}
 
+	/** The mask after each dense component of `defs` that is new to `from`. */
+	private _masksOnTheWay(from: Archetype, defs: readonly ComponentDef[]): BitSet[] {
+		const masks: BitSet[] = [];
+		let { mask } = from;
+		for (const def of defs) {
+			if (isSparseDef(def) || mask.has(def.id as number)) continue;
+			mask = mask.copyWithSet(def.id as number);
+			masks.push(mask);
+		}
+		return masks;
+	}
+
 	public stageBundle(arch: Archetype | null): number {
 		if (DEV) assertNoValueRead("spawnBundle");
-		return arch !== null && arch.materializesRows ? arch.stageRow() : NO_ROW;
+		if (arch === null || !arch.materializesRows) return NO_ROW;
+		if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
+		return arch.stageRow();
 	}
 
 	public stageBundleValues(
@@ -2130,8 +2240,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// slot. Either pre-check throws with the world untouched (no partial
 		// spawn), or neither the commit loop nor the append below can hit a cap,
 		// so `spawnMany` is all-or-nothing, never a partial or phantom-alive batch.
-		this._assertEntityIndexCapacity(count);
 		const placed = arch.materializesRows;
+		if (placed) this._reserveNew(arch, count);
+		else this._assertEntityIndexCapacity(count);
 		const start = placed ? arch.stageValues(count, p.flatValues) : 0;
 		if (placed && overrides !== undefined) this._applyOverrides(arch, start, count, p, overrides);
 		if (p.sparse !== null) this._stageSparseRows(p, overrides);
@@ -2976,9 +3087,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const vals = this._deferred.values;
 		const n = this._deferred.addLen;
 
-		const entArch = this._entityArchetypes;
-		const entRow = this._entityRows;
-		const entGens = this._entityAllocator.generations;
+		let entArch = this._entityArchetypes;
+		let entRow = this._entityRows;
+		let entGens = this._entityAllocator.generations;
 		const archs = this._archGraph.archetypes;
 		const metas = this._componentMetas;
 		const hw = this._entityAllocator.highWater;
@@ -2992,14 +3103,24 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const ev = this._obsEvents;
 		const settled = this._settledAdds;
 		this._settledAdds = null;
+		let reserved = 0;
+		let nextId = ids[0];
 
 		for (let i = 0; i < n; i++) {
-			const eid = ids[i];
+			const eid = nextId;
+			if (i + 1 < n) nextId = ids[i + 1];
 			// Inline entity ID unpacking
 			const idx = (eid as number) & INDEX_MASK;
 			const gen = (eid as number) >> INDEX_BITS;
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			if (nextId === eid && i >= reserved && i + 1 < n) {
+				reserved = this._reserveAdds(i, archs[entArch[idx]]);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
 			const def = defs[i];
 			if (isSparseDef(def)) {
 				const store = this._sparseStoreOf(def);
@@ -3021,9 +3142,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				continue;
 			}
 
-			const tgtId = this._archResolveAdd(srcArchId, compId);
-			const tgt = archs[tgtId];
 			const srcRow = entRow[idx];
+			let tgtId = src.getEdge(compId)?.add;
+			if (tgtId == null) {
+				tgtId = this._archResolveAdd(srcArchId, compId);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
+			const tgt = archs[tgtId];
 			const tagOnly = !tgt.hasColumns && !src.hasColumns;
 
 			// Record pre-counts for the 0-crossing detector before
@@ -3083,15 +3211,37 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._settleFlushDirty();
 	}
 
+	/** The queued adds of one entity that follow each other land together. So each archetype on
+	 * their way from `src` gets its row before the first write. Returns where the adds end. */
+	private _reserveAdds(from: number, src: Archetype): number {
+		const { addIds, addDefs, addLen } = this._deferred;
+		const archs = this._archGraph.archetypes;
+		const eid = addIds[from];
+		let at: Archetype | null = src;
+		let end = from;
+		for (; end < addLen && addIds[end] === eid; end++) {
+			if (at === null) continue;
+			const def = addDefs[end];
+			const next: ArchetypeID | null | undefined = at.getEdge(def.id)?.add;
+			if (next != null) at = archs[next].isFull ? null : archs[next];
+			else if (!isSparseDef(def) && !at.mask.has(def.id as number)) at = null;
+		}
+		if (at === null) {
+			const masks = this._masksOnTheWay(src, addDefs.slice(from, end));
+			this._archGraph.getOrCreateFromMasks(masks, () => 1);
+		}
+		return end;
+	}
+
 	/** Batch-apply all deferred component removals. */
 	private _flushRemoves(): void {
 		const ids = this._deferred.removeIds;
 		const defs = this._deferred.removeDefs;
 		const n = this._deferred.removeLen;
 
-		const entArch = this._entityArchetypes;
-		const entRow = this._entityRows;
-		const entGens = this._entityAllocator.generations;
+		let entArch = this._entityArchetypes;
+		let entRow = this._entityRows;
+		let entGens = this._entityAllocator.generations;
 		const archs = this._archGraph.archetypes;
 		const hw = this._entityAllocator.highWater;
 		const tick = this.changeTick;
@@ -3118,7 +3268,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 			if (!src.mask.has(compId as number)) continue;
 
-			const tgtId = this._archResolveRemove(srcArchId, compId);
+			let tgtId = src.getEdge(compId)?.remove;
+			if (tgtId == null) {
+				tgtId = this._archResolveRemove(srcArchId, compId);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
 			const tgt = archs[tgtId];
 			const srcRow = entRow[idx];
 			const tagOnly = !tgt.hasColumns && !src.hasColumns;
@@ -3142,7 +3299,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (tagOnly) {
 				tgt.moveEntityFromTag(src, srcRow, eid, entRow);
 			} else {
-				this._keepRecord(compId, src, srcRow, eid);
+				this._keepRecord(compId, src, srcRow, eid, tgt);
 				const edge = src.getEdge(compId)!;
 				tgt.moveEntityFrom(src, srcRow, eid, edge.removeMap!, tick, entRow);
 			}
@@ -3472,20 +3629,30 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	/** List the entity before a remove drops row `row` of `cid`. In a frame that
-	 * scans, the tick of the row is the only record, and it goes with the row. */
-	private _keepRecord(cid: number, arch: Archetype, row: number, eid: EntityID): void {
+	 * scans, the tick of the row is the only record, and it goes with the row.
+	 * `target` takes the row, and it can refuse it. */
+	private _keepRecord(
+		cid: number,
+		arch: Archetype,
+		row: number,
+		eid: EntityID,
+		target: Archetype
+	): void {
 		if (!this.anyDirtyTracked) return;
 		const meta = this._componentMetas[cid];
 		if (!meta.trackDirty || meta.scanTick <= meta.drainTick) return;
 		const t = arch.rowTicks[cid];
-		if (t !== undefined && t[row] > meta.drainTick) this._dirtyLists[cid]!.push(eid);
+		if (t === undefined || t[row] <= meta.drainTick) return;
+		if (target.materializesRows) target.reserveRows(1);
+		this._dirtyLists[cid]!.push(eid);
 	}
 
 	/** `_keepRecord` for every row of `arch`. */
-	private _keepRecords(cid: number, arch: Archetype): void {
+	private _keepRecords(cid: number, arch: Archetype, target: Archetype): void {
 		if (!this.anyDirtyTracked) return;
 		const eids = arch.entityIds;
-		for (let r = 0; r < arch.length; r++) this._keepRecord(cid, arch, r, eids[r] as EntityID);
+		for (let r = 0; r < arch.length; r++)
+			this._keepRecord(cid, arch, r, eids[r] as EntityID, target);
 	}
 
 	/** Record that a body outside the engine may have written every row of each
@@ -4819,7 +4986,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (tagOnly) {
 			targetArch.moveEntityFromTag(currentArch, srcRow, entityId, this._entityRows);
 		} else {
-			this._keepRecord(def.id, currentArch, srcRow, entityId);
+			this._keepRecord(def.id, currentArch, srcRow, entityId, targetArch);
 			targetArch.moveEntityFrom(
 				currentArch,
 				srcRow,
@@ -4874,10 +5041,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// to a no-op below. Scratch is owned by Store and reused across
 		// calls, see the matching comment in `addComponents`.
 		let targetMask: BitSet | null = null;
+		let sparse = false;
 		for (let i = 0; i < defs.length; i++) {
 			const def = defs[i];
 			if (isSparseDef(def)) {
-				this.removeSparse(entityId, def);
+				// The remove itself comes last, and this lookup throws for a foreign definition.
+				this._sparseStoreOf(def);
+				sparse = true;
 				continue;
 			}
 			const cid = def.id;
@@ -4889,9 +5059,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		// No effective removal, no transition.
-		if (targetMask === null) return;
+		if (targetMask !== null)
+			this._removeDense(entityId, entityIndex, currentArch, targetMask, defs);
+		if (!sparse) return;
+		for (const def of defs)
+			if (isSparseDef(def)) this._sparseStoreOf(def).removeFrom(entityIndex, entityId);
+	}
 
+	private _removeDense(
+		entityId: EntityID,
+		entityIndex: number,
+		currentArch: Archetype,
+		targetMask: BitSet,
+		defs: readonly ComponentDef[]
+	): void {
 		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
 		const targetArch = this._archGet(targetArchetypeId);
 		const srcRow = this._entityRows[entityIndex];
@@ -4899,7 +5080,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const tgtPreE = targetArch.enabledCount;
 
 		for (let i = 0; i < defs.length; i++)
-			if (!isSparseDef(defs[i])) this._keepRecord(defs[i].id, currentArch, srcRow, entityId);
+			if (!isSparseDef(defs[i]))
+				this._keepRecord(defs[i].id, currentArch, srcRow, entityId, targetArch);
 		const map = currentArch.transitionMapTo(targetArch);
 		targetArch.moveEntityFrom(
 			currentArch,
@@ -4951,18 +5133,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (srcArch.mask.has(compId as number)) return;
 
 		const plain = this.readValues(def, values);
-		const tgtId = this._archResolveAdd(srcArch.id, compId);
-		const tgt = this._archGet(tgtId);
+		const tgt = this._batchTarget(srcArch, compId, true);
+		const tgtId = tgt.id;
 		// The bulk move maintains the enabled and disabled partition only when the
 		// destination has no disabled rows. Disabled entities + whole-
 		// archetype batch ops is an exotic combination. Reject it loudly rather
 		// than corrupt the partition. Enable first, or use per-entity addComponent.
-		if (srcArch.disabledCount > 0 || tgt.disabledCount > 0) {
-			throw new ECSError(
-				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
-				"batchAddComponent is unsupported on archetypes with disabled entities, enable them first or use per-entity addComponent"
-			);
-		}
 		const edge = srcArch.getEdge(compId)!;
 		const count = srcArch.length;
 		// src always crosses to 0, because the guard at the top requires
@@ -4999,6 +5175,25 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._onArchGrow(tgt, tgtPre, tgtPreE);
 	}
 
+	/** The archetype that a batch call moves every row of `src` to. A new one has room for them. */
+	private _batchTarget(src: Archetype, compId: ComponentID, add: boolean): Archetype {
+		const mask = add
+			? src.mask.copyWithSet(compId as number)
+			: src.mask.copyWithClear(compId as number);
+		const found = this._archGraph.find(mask);
+		if (src.disabledCount > 0 || (found !== null && found.disabledCount > 0)) {
+			const op = add ? "addComponent" : "removeComponent";
+			throw new ECSError(
+				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
+				`batch${op[0].toUpperCase()}${op.slice(1)} is unsupported on archetypes with disabled entities, enable them first or use per-entity ${op}`
+			);
+		}
+		this._archGraph.getOrCreateFromMasks([mask], () => src.length);
+		return this._archGet(
+			add ? this._archResolveAdd(src.id, compId) : this._archResolveRemove(src.id, compId)
+		);
+	}
+
 	/**
 	 * Bulk remove a component from all entities in the given archetype.
 	 * Uses TypedArray.set() for O(columns) instead of O(N×columns).
@@ -5011,15 +5206,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const compId = def.id;
 		if (!srcArch.mask.has(compId as number)) return;
 
-		const tgtId = this._archResolveRemove(srcArch.id, compId);
-		const tgt = this._archGet(tgtId);
-		// See `batchAddComponent`: batch ops don't support disabled rows.
-		if (srcArch.disabledCount > 0 || tgt.disabledCount > 0) {
-			throw new ECSError(
-				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
-				"batchRemoveComponent is unsupported on archetypes with disabled entities, enable them first or use per-entity removeComponent"
-			);
-		}
+		const tgt = this._batchTarget(srcArch, compId, false);
+		const tgtId = tgt.id;
 		const edge = srcArch.getEdge(compId)!;
 		const count = srcArch.length;
 		// src always crosses to 0, because the guard at the top requires
@@ -5028,7 +5216,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// otherwise, so `enabledCount === length`.
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
-		this._keepRecords(compId, srcArch);
+		this._keepRecords(compId, srcArch, tgt);
 
 		// Removing the last component: every entity becomes component-less. The
 		// empty archetype is rowless, so unplace them all (`UNASSIGNED`) and clear

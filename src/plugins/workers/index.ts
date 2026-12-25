@@ -35,6 +35,7 @@ import type {
 	RouteControl,
 	SystemRoutePlanner
 } from "../../core/ecs/plugin";
+import type { Archetype } from "../../core/ecs/archetype";
 import type { ComponentDef } from "../../core/ecs/component";
 import type { Query } from "../../core/ecs/query";
 import type { SystemConfig } from "../../core/ecs/system";
@@ -48,9 +49,9 @@ export type { AttachWorkersOptions } from "./pool";
  * Start, report and stop the one pool a world runs its parallel systems on.
  *
  * It is also what the world calls back into. `plan` runs at registration, for
- * every system, and claims the ones that declare `parallel`. The dispose hook
- * runs with the world. Both are the plugin's half of the seam, not surface a
- * caller uses.
+ * every system, and claims the ones that declare `parallel`. `release` runs
+ * when one of those is removed, and the dispose hook runs with the world. All
+ * three are the plugin's half of the seam, not surface a caller uses.
  */
 export class ECSWorkers implements SystemRoutePlanner {
 	private readonly _memory: PluginMemory;
@@ -60,10 +61,16 @@ export class ECSWorkers implements SystemRoutePlanner {
 	 * entry of `queries` read as a with-only query. */
 	private readonly _resolveQuery: (defs: ComponentDef[]) => Query<any>;
 	private readonly _fieldId: (def: ComponentDef<any>, field: string) => number;
-	/** Every parallel plan, in registration order. The pool loads a kernel for
-	 * each and clears them all on detach. */
-	private readonly _plans: ParallelPlan[] = [];
+	/** The plan of every parallel system that the world holds, in registration
+	 * order. The pool loads a kernel for each and clears them all on detach. */
+	private readonly _plans: Set<ParallelPlan> = new Set();
+	/** The pool that the schedule runs on. */
 	private _pool: WorkerPool | null = null;
+	/** The one pool of the world, from the `attach` call until its last thread has
+	 * ended. */
+	private _held: WorkerPool | null = null;
+	private _disposed = false;
+	private readonly _leaveColumns: (archetypes: readonly Archetype[]) => void;
 
 	/** @internal Built by `workers()`, never by a caller. */
 	constructor(host: PluginHost) {
@@ -71,6 +78,7 @@ export class ECSWorkers implements SystemRoutePlanner {
 		const world = host.world;
 		this._resolveQuery = (defs) => world.query(...defs);
 		this._fieldId = (def, field) => store.fieldIdOf(def, field);
+		this._leaveColumns = (archetypes) => store.leaveColumns(archetypes);
 		this._memory = host.memory;
 		this._changes = host.changes;
 		// A live worker holds the store bytes and keeps the process alive, so
@@ -96,7 +104,9 @@ export class ECSWorkers implements SystemRoutePlanner {
 	 *
 	 * The world's backing must be `shared` or `wasm`, because a worker reads the
 	 * bytes directly. The host must be able to block on `Atomics.wait`, which a
-	 * browser main thread refuses. One pool per world.
+	 * browser main thread refuses. One pool per world, counted from this call. A
+	 * `detach` or a `dispose` that comes before the promise resolves stops the
+	 * start, and the promise rejects.
 	 *
 	 * The host parks on every pass, so a worker that dies would park it for the
 	 * life of the process. `joinTimeoutMs` bounds that wait, fails the frame
@@ -111,10 +121,11 @@ export class ECSWorkers implements SystemRoutePlanner {
 	 * await world.workers.detach();
 	 */
 	public async attach(options?: AttachWorkersOptions): Promise<WorkerPool> {
-		if (this._pool !== null) {
+		if (this._disposed) throw worldDisposed();
+		if (this._held !== null) {
 			throw new ECSError(
 				ECS_ERROR.WORKERS_ATTACHED,
-				"workers.attach: this world already holds a pool. One pool per world, detach it before you attach another."
+				"workers.attach: this world already holds a pool. One pool per world, so await workers.detach() before you attach another."
 			);
 		}
 		const store = this._memory.backing;
@@ -124,33 +135,39 @@ export class ECSWorkers implements SystemRoutePlanner {
 				`workers.attach: this world's backing is '${this._memory.backingSource}', and a worker cannot reach its bytes. Build the world with memory.backing "shared" or { wasm }.`
 			);
 		}
-		const pool = await WorkerPool.attach(
+		const pool = WorkerPool.prepare(
 			{
 				store,
 				storeBase: this._memory.storeBase,
 				noteScan: (componentId: number) => this._changes.noteScan(componentId),
+				leaveColumns: this._leaveColumns,
 				plans: () => this._plans,
+				started: (pool) => {
+					this._pool = pool;
+					this._control.route(pool);
+				},
 				released: () => {
+					this._held = null;
 					this._pool = null;
 					this._control.route(null);
 				}
 			},
 			options
 		);
-		// A detach that raced this line would leave the schedule holding a dead
-		// pool, so the assignment happens after `attach` resolves and never
-		// before.
-		this._pool = pool;
-		this._control.route(pool);
+		this._held = pool;
+		try {
+			await pool.start();
+		} catch (error) {
+			throw this._disposed ? worldDisposed() : error;
+		}
 		return pool;
 	}
 
-	/** Stop the workers and put every parallel system back on its `fn`.
-	 * Resolves at once on a world that holds no pool. */
+	/** Stop the workers and put every parallel system back on its `fn`. An
+	 * `attach` that is still running rejects. Resolves when the last thread has
+	 * ended, and at once on a world that holds no pool. */
 	public async detach(): Promise<void> {
-		const pool = this._pool;
-		if (pool === null) return;
-		await pool.detach();
+		await this._held?.detach();
 	}
 
 	/** @internal The registration seam. Resolves one `parallel` config into the
@@ -174,20 +191,35 @@ export class ECSWorkers implements SystemRoutePlanner {
 		assertParallelQuery(config, query);
 		if (DEV) assertParallelConfig(config, query);
 		const plan = createParallelPlan(parallel, query, config.writes, this._fieldId);
-		this._plans.push(plan);
+		this._plans.add(plan);
 		// A pool that is already attached takes the kernel now. The system runs
 		// `fn` until every worker holds it, which `pool.settled()` awaits.
-		this._pool?.register(plan);
+		this._held?.register(plan);
 		return plan;
+	}
+
+	/** @internal The system is gone, so no pool loads its kernel any more. An
+	 * `attach` that waits for that kernel goes on without it. */
+	public release(plan: ParallelPlan): void {
+		this._plans.delete(plan);
+		this._held?.release(plan);
 	}
 
 	/** @internal The world is going away. The workers hold the store bytes and
 	 * keep the process alive, so they stop with it. `ECS.dispose` is
 	 * synchronous and the stop is not, so this starts it and awaits nothing. */
 	public dispose(): void {
-		void this._pool?.detach();
-		this._plans.length = 0;
+		this._disposed = true;
+		void this._held?.detach();
+		for (const plan of this._plans) this.release(plan);
 	}
+}
+
+function worldDisposed(): ECSError {
+	return new ECSError(
+		ECS_ERROR.WORLD_DISPOSED,
+		"workers.attach: this world is disposed, so it gets no pool. Make a new world with ECS.create."
+	);
 }
 
 /** The world surface this plugin adds. */

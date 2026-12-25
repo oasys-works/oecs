@@ -314,11 +314,14 @@ export class SnapshotService implements SnapshotHooks {
 			sections.order === null ? null : this._checkOrder(parseVisitOrder(sections.order), sparse);
 		const storageSections = this._matchStorageSections(sections.storage);
 
-		// A new archetype and a reserved row hold no game state, so a memory limit
-		// that throws here leaves the world as it was.
-		const ids = this._host.archetypesFor(saved.archetypes.map((a) => a.mask)) as number[];
+		// One request takes all the memory, so a limit that throws here leaves the
+		// world as it was. The loop below only makes room on the heap.
+		const ids = this._host.archetypesFor(
+			saved.archetypes.map((a) => a.mask),
+			saved.archetypes.map((a) => a.ids.length),
+			saved.generations.length
+		) as number[];
 		const archs = this._host.archetypes();
-		this._host.reserveSlots(saved.generations.length);
 		for (let i = 0; i < ids.length; i++) {
 			const arch = archs[ids[i]];
 			arch.reserveRows(Math.max(0, saved.archetypes[i].ids.length - arch.length));

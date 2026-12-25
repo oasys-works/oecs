@@ -18,6 +18,7 @@ import {
 	randomQuery
 } from "./change_model.mjs";
 import { World } from "./change_world.mjs";
+import { INDEX_MOVED } from "./moving.mjs";
 
 const HOOKS = ["onAdd", "onRemove", "onDisable", "onEnable"];
 
@@ -162,6 +163,30 @@ export const CHANGE_FAMILIES = {
 		rules: { loops: true },
 		readers: { observers: true, callbacks: true },
 		needs: ["a flush in a loop"]
+	},
+	// The store moves as a whole while a flush, an observer or a frame holds a view of it.
+	moved: {
+		seeds: 250,
+		moving: true,
+		rules: { returns: true, cascade: true },
+		readers: { observers: true, callbacks: true },
+		aside: 0.1,
+		fail: 0.1,
+		needs: [
+			"a store that moved in a frame",
+			"a store that moved in an immediate call",
+			INDEX_MOVED,
+			"a structural call",
+			"an entity report",
+			"a load"
+		]
+	},
+	"moved-workers": {
+		seeds: 5,
+		moving: true,
+		readers: { observers: true },
+		passes: "worker",
+		needs: ["a store that moved in a frame", INDEX_MOVED, "a worker pass"]
 	}
 };
 
@@ -169,7 +194,7 @@ const FRAMES = 12;
 
 export function changeCase(family, seed) {
 	const { rules = {}, readers = {}, passes = null } = CHANGE_FAMILIES[family];
-	const { aside = 0, fail = 0, early = false } = CHANGE_FAMILIES[family];
+	const { aside = 0, fail = 0, early = false, moving = false } = CHANGE_FAMILIES[family];
 	const salt = Math.imul(Object.keys(CHANGE_FAMILIES).indexOf(family) + 1, 0x85ebca6b);
 	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ salt) >>> 0);
 	const author = new Author(rand, rules);
@@ -321,8 +346,10 @@ export function changeCase(family, seed) {
 	});
 	const rhythm = upTo(3);
 	const share = 0.6;
+	const fill = () => (rand() < 0.5 ? { fill: Math.floor(rand() ** 2 * 900) } : {});
 	return {
 		world: {
+			...(moving ? { moving, worn: rand() < 0.6 } : {}),
 			tracked,
 			queries,
 			systems,
@@ -339,6 +366,7 @@ export function changeCase(family, seed) {
 		},
 		frames: frames.map((id) => ({
 			id,
+			...(moving ? fill() : {}),
 			dt: pick(rand, [1, 1, 1, 2, 3]),
 			ops: author.ops("host", 3, [id], share)[id] ?? [],
 			aside: rand() < aside ? pick(rand, ["save", "load"]) : null,

@@ -134,9 +134,27 @@ export class EntityAllocator {
 		if (fresh > 0 && this._highWater + fresh > this._limit) this._makeRoom(count, fresh);
 	}
 
+	/** Whether the next entity needs `slotsFor`. */
+	public get isSpent(): boolean {
+		return this._freeIndices.length === 0 && this._highWater >= this._limit;
+	}
+
+	/** The slots that the index must hold for `count` more entities, or 0 when it has them. */
+	public slotsFor(count: number): number {
+		const fresh = count - this._freeIndices.length;
+		if (fresh <= 0 || this._highWater + fresh <= this._limit) return 0;
+		const needed = this._slotsWith(count, fresh);
+		return needed > this._generations.length ? needed : 0;
+	}
+
+	private _makeRoom(count: number, fresh: number): void {
+		const needed = this._slotsWith(count, fresh);
+		if (needed > this._generations.length) this._host.grow(needed);
+	}
+
 	/** Cold. A free or live slot counts against the limit, and a retired one does
 	 * not, so the slots can go past the limit up to the end of the index bits. */
-	private _makeRoom(count: number, fresh: number): void {
+	private _slotsWith(count: number, fresh: number): number {
 		const alive = this._aliveCount;
 		if (alive + this._freeIndices.length + fresh > this._limit) {
 			const help =
@@ -156,7 +174,7 @@ export class EntityAllocator {
 					`A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them. A despawn does not bring it back. Move the entities to a new world`
 			);
 		}
-		if (needed > this._generations.length) this._host.grow(needed);
+		return needed;
 	}
 
 	/** Slots that used up their generations. */

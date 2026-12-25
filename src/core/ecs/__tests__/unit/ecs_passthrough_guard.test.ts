@@ -199,7 +199,7 @@ describe("ECS pass-through band", () => {
 		// Spot-check members that must live in the band today. `observe` used to
 		// be here and is not any more: it arrives with the observers plugin,
 		// so a world that never installs one has no such member to delegate.
-		for (const expected of ["archetypeCount", "isAlive", "flush", "addSystems"]) {
+		for (const expected of ["archetypeCount", "isAlive", "flush", "configureSet"]) {
 			expect(names.has(expected), `expected ${expected} in the band`).toBe(true);
 		}
 	});

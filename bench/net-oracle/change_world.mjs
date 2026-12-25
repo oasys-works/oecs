@@ -18,6 +18,7 @@ import {
 	matches,
 	showQuery
 } from "./change_model.mjs";
+import { fillTable, layoutOf, movesOf, registerFill, wear } from "./moving.mjs";
 
 const KERNELS_URL = new URL("./kernels.mjs", import.meta.url).href;
 const STOP = new Error("the frame threw on purpose");
@@ -108,7 +109,7 @@ export class World {
 			deterministic: true,
 			fixedTimestep: 1,
 			memory: {
-				entities: 4096,
+				entities: spec.worn ? 2048 : 4096,
 				columnCapacity: spec.capacity,
 				...(spec.shared ? { backing: "shared" } : {})
 			},
@@ -121,6 +122,8 @@ export class World {
 			const schema = SHAPES[name].valued ? { x: "i32" } : {};
 			this.def[name] = ecs.registerComponent(schema, options);
 		}
+		if (spec.moving) this.fill = registerFill(ecs);
+		if (spec.moving && spec.worn) wear(lib, "changes", ecs);
 		for (const name of spec.tracked) ecs.trackRows(this.def[name]);
 		this.all = Object.fromEntries(COLUMNS.map((n) => [n, ecs.query(this.def[n])]));
 		this.queries = spec.queries.map(({ all, none, any, disabled }) => {
@@ -1187,7 +1190,11 @@ export class World {
 		this.log?.(`── frame ${frame.id}`);
 		ledger.by = "the host";
 		if (frame.aside !== null) this.aside(frame.aside);
+		if (frame.fill !== undefined) fillTable(ecs, this.fill, frame.fill);
+		let layout = layoutOf(ecs);
 		for (const op of frame.ops) this.perform(op, "host");
+		movesOf(layout, layoutOf(ecs), "an immediate call").forEach((what) => this.met(what));
+		layout = layoutOf(ecs);
 		this.hostLooks(frame.before);
 		const kept = frame.transact ? this.keep() : null;
 		const mark = this.waiting.length;
@@ -1203,6 +1210,7 @@ export class World {
 			threw = true;
 		}
 		this.inUpdate = false;
+		movesOf(layout, layoutOf(ecs), "a frame").forEach((what) => this.met(what));
 		if (!threw) this.finishSettle();
 		else {
 			this.met("a frame that throws");

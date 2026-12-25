@@ -40,6 +40,7 @@ import {
 	CTL_HAS_EXCLUDE,
 	CTL_INCLUDE,
 	CTL_KERNEL,
+	CTL_MOVED,
 	JOB_STOP,
 	JOB_YIELD,
 	KERNEL_STACK_ALIGN,
@@ -325,6 +326,8 @@ export function createWorkerRuntime(
 			);
 			kernel.buffer = buffer;
 			kernel.stamp = stamp;
+			// A write, and not a load: it puts every read of the bind before the host's move.
+			if (Atomics.or(ctl, CTL_MOVED, 0) !== 0) return;
 		}
 
 		const dt = ctlF64[CTL_DT];
@@ -332,7 +335,8 @@ export function createWorkerRuntime(
 		const args = kernel.args;
 		const columns = kernel.specs.length >> 1;
 		for (let b = 0; b < bound.length; b++) {
-			const rows = readEnabledCount(buffer, bound[b].descriptorOff);
+			// A late worker can read the row count of columns that have moved since.
+			const rows = Math.min(readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity);
 			const begin = Math.floor((rows * index) / count);
 			const end = Math.floor((rows * (index + 1)) / count);
 			if (end <= begin) continue;

@@ -5,58 +5,39 @@
  * together are smaller than the last region.
  */
 
-import {
-	alignUp,
-	isColumnStoreInternal,
-	STORE_MAX_BYTE_OFFSET,
-	StoreLayoutOverflowError,
-	type ColumnStore,
-	type ColumnStoreInternal
-} from "./column_store";
-import {
-	ENTITY_INDEX_HEADER_OFFSETS,
-	entityIndexArchetypesOff,
-	entityIndexCapacity,
-	entityIndexGenerationsOff,
-	entityIndexLength,
-	entityIndexLimit,
-	entityIndexRegionBytes,
-	entityIndexRowsOff,
-	initEntityIndexRegion,
-	setEntityIndexLength
-} from "./entity_index";
+import { isColumnStoreInternal, type ColumnStore, type ColumnStoreInternal } from "./column_store";
+import { copyEntityIndex, entityIndexRegionBytes, initEntityIndexRegion } from "./entity_index";
 import { STORE_HEADER_OFFSETS } from "./header";
-import { growBufferInPlace, tailCursorBytes } from "./layout_ops";
+import { claimTail, tailCursor } from "./layout_ops";
 
 const REGION_ALIGN = 16;
 
-/** The store span after a growth to `capacity` slots. */
-export function grownIndexSpan(old: ColumnStore, capacity: number): number {
+function inPlaceStore(old: ColumnStore): ColumnStoreInternal {
 	if (!isColumnStoreInternal(old) || old._allocator.isInPlace !== true)
 		throw new Error("growEntityIndex needs a store with an in-place allocator");
-	return alignUp(tailCursorBytes(old), REGION_ALIGN) + entityIndexRegionBytes(capacity);
+	return old;
 }
+
+/** The store span after a growth to `capacity` slots. */
+export function grownIndexSpan(old: ColumnStore, capacity: number): number {
+	const spanFrom = indexSpanFrom(capacity);
+	return spanFrom(tailCursor(inPlaceStore(old), spanFrom));
+}
+
+export const indexSpanFrom =
+	(capacity: number) =>
+	(cursor: number): number =>
+		Math.ceil(cursor / REGION_ALIGN) * REGION_ALIGN + entityIndexRegionBytes(capacity);
 
 /** Every column view stays valid. The entity-index views do not. */
 export function growEntityIndex(old: ColumnStore, capacity: number): ColumnStore {
-	const span = grownIndexSpan(old, capacity);
-	if (span > STORE_MAX_BYTE_OFFSET) throw new StoreLayoutOverflowError(span);
-	const store = old as ColumnStoreInternal;
-	const { grownBuffer, newView: view } = growBufferInPlace(store, span);
+	const store = inPlaceStore(old);
+	const { newTotal: span, grownBuffer, newView: view } = claimTail(store, indexSpanFrom(capacity));
+	const to = span - entityIndexRegionBytes(capacity);
 
 	const from = view.getUint32(STORE_HEADER_OFFSETS.entity_index_off, true);
-	const to = span - entityIndexRegionBytes(capacity);
-	const oldCapacity = entityIndexCapacity(view, from);
-	const length = entityIndexLength(view, from);
 	initEntityIndexRegion(view, to, capacity);
-	setEntityIndexLength(view, to, length);
-	view.setUint32(to + ENTITY_INDEX_HEADER_OFFSETS.limit, entityIndexLimit(view, from), true);
-	const bytes = new Uint8Array(grownBuffer, store.storeBase, span);
-	const copy = (target: number, source: number): void =>
-		void bytes.copyWithin(target, source, source + length * 4);
-	copy(entityIndexGenerationsOff(to), entityIndexGenerationsOff(from));
-	copy(entityIndexArchetypesOff(to, capacity), entityIndexArchetypesOff(from, oldCapacity));
-	copy(entityIndexRowsOff(to, capacity), entityIndexRowsOff(from, oldCapacity));
+	copyEntityIndex(view, to, view, from);
 
 	const viewStamp = (view.getUint32(STORE_HEADER_OFFSETS.view_stamp, true) + 1) >>> 0;
 	view.setUint32(STORE_HEADER_OFFSETS.entity_index_off, to, true);

@@ -6,11 +6,13 @@
 
 import {
 	createArchetypeViews,
+	holdsForeignPage,
 	isColumnStoreInternal,
 	type ColumnStore,
 	alignUp,
 	type ColumnStoreInternal
 } from "./column_store";
+import { foreignPages } from "./allocator";
 import { writeArchetypeDescriptor } from "./descriptor";
 import { entityIndexCapacity, entityIndexRegionBytes } from "./entity_index";
 import { STORE_HEADER_OFFSETS } from "./header";
@@ -40,7 +42,7 @@ export function shrinkColumnStore(
 
 	const { view, storeBase } = old;
 	const regionOff = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
-	const columnsOff = regionOff + old._regionBytes;
+	const columnsOff = Math.max(regionOff + old._regionBytes, old._layoutFloor ?? 0);
 	const oldCapacity = view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
 	// An entity index that grew sits among the columns, so it goes first here.
 	const indexFrom = view.getUint32(STORE_HEADER_OFFSETS.entity_index_off, true);
@@ -52,10 +54,18 @@ export function shrinkColumnStore(
 		layouts
 	);
 	if (newTotal >= oldCapacity) return null;
+	if (holdsForeignPage(old._allocator, storeBase + columnsOff, storeBase + newTotal)) return null;
 	const index = new Uint8Array(old.buffer, storeBase + indexFrom, indexBytes).slice();
 
 	// A later column expects zeroed bytes, so the freed span is cleared as well.
-	new Uint8Array(old.buffer, storeBase + columnsOff, oldCapacity - columnsOff).fill(0);
+	const freed = new Uint8Array(old.buffer, storeBase, oldCapacity);
+	let clearFrom = columnsOff;
+	for (const [from, to] of foreignPages(old._allocator)) {
+		if (from - storeBase >= oldCapacity) break;
+		freed.fill(0, clearFrom, Math.max(clearFrom, from - storeBase));
+		clearFrom = Math.max(clearFrom, to - storeBase);
+	}
+	freed.fill(0, clearFrom);
 	new Uint8Array(old.buffer, storeBase + indexOff, indexBytes).set(index);
 	view.setUint32(STORE_HEADER_OFFSETS.entity_index_off, indexOff, true);
 	let off = regionOff;
@@ -69,8 +79,7 @@ export function shrinkColumnStore(
 	const store: ColumnStoreInternal = {
 		...old,
 		header: { ...old.header, entityIndexOff: indexOff, viewStamp, capacity: newTotal },
-		archetypes: createArchetypeViews(old.buffer, storeBase, descriptors),
-		_shrunk: true
+		archetypes: createArchetypeViews(old.buffer, storeBase, descriptors)
 	};
 	return store;
 }
