@@ -66,7 +66,12 @@ export const CHANGE_FAMILIES = {
 		readers: { sets: true },
 		aside: 0.1,
 		fail: 0.15,
-		needs: ["a gate that opened", "a gate that closed", "a frame that throws"]
+		needs: [
+			"members with a clock of their own",
+			"a gate that opened",
+			"a gate that closed",
+			"a frame that throws"
+		]
 	},
 	observers: {
 		seeds: 250,
@@ -151,6 +156,12 @@ export const CHANGE_FAMILIES = {
 		aside: 0.1,
 		fail: 0.1,
 		needs: ["an enable", "an overwrite", "a removal and an add"]
+	},
+	loops: {
+		seeds: 250,
+		rules: { loops: true },
+		readers: { observers: true, callbacks: true },
+		needs: ["a flush in a loop"]
 	}
 };
 
@@ -265,6 +276,10 @@ export function changeCase(family, seed) {
 		if (role === "writer") {
 			for (const list of Object.values(system.ops))
 				if (rand() < 0.25) list.splice(upTo(list.length), 0, { op: "flush" });
+			if (rules.loops) {
+				for (const list of Object.values(system.ops))
+					if (rand() < 0.6) list.unshift({ ...author.mut(), flushFor: author.any() });
+			}
 		}
 		if (rand() < 0.4) system.skips = frames.filter(() => rand() < 0.4);
 		if (readers.gates && rand() < 0.6) system.gate = gate("condition");

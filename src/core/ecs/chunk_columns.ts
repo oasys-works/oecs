@@ -39,7 +39,7 @@ export class ChunkColumns<
 	/** @internal */ arch!: Archetype;
 	// `arch` counts every row in an `includeDisabled()` walk. This is the real one.
 	private _arch!: Archetype;
-	/** The change tick this pass stamps. Store it into a row of `ticksMut(def)`
+	/** The change tick that the last `mut` or `ticksMut` stamped. Store it into a row of `ticksMut(def)`
 	 * to record that row for an entity-level `onSet`. */
 	tick = 0;
 	/** The change tick of the previous run of the system this pass runs in,
@@ -49,12 +49,20 @@ export class ChunkColumns<
 	since = 0;
 	/** @internal */ resolver!: QueryResolver;
 
+	/** A flush in the loop can run an observer, and a stamp from before it looks old to it. */
+	private _now(): number {
+		const now = this.resolver.getChangeTick();
+		if (now > this.tick) this.tick = now;
+		return this.tick;
+	}
+
 	/** Mutable column group, `const { x, y } = cols.mut(Pos)`. Stamps the tick.
+	 * After a `ctx.flush()` in the loop, take it again before the next write.
 	 * `def` must be a term of the iterating query. */
 	public mut<D extends ComponentDef<any>>(
 		def: D & DeclaredQueryTerm<Defs, D>
 	): MutableColumnsForSchema<SchemaOf<D>> {
-		return this._arch.columnGroupMut(def, this.tick);
+		return this._arch.columnGroupMut(def, this._now());
 	}
 
 	/** Read-only column group, `const { vx, vy } = cols.read(Vel)`. No tick bump.
@@ -80,7 +88,7 @@ export class ChunkColumns<
 		const t = arch.rowTicks[cid];
 		if (t === undefined) throw rowTicksNotTrackedError("cols.ticksMut", def, cid);
 		if (DEV) accessCheck.assertWrite(def);
-		arch.changedTick[cid] = this.tick;
+		arch.changedTick[cid] = this._now();
 		this.resolver.noteScan(cid);
 		return t;
 	}

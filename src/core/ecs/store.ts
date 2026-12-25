@@ -2229,14 +2229,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		if (row >= 0) {
 			const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
-			const preLen = arch.length;
 			// Partition-aware swap-remove: keeps the enabled prefix contiguous
 			// and owns its own _entityRows updates for any relocated rows.
 			arch.removeRow(row, this._entityRows);
 			// Dirty bookkeeping: previously this path
 			// only flagged row counts, leaving query caches stale if the entity
 			// was the last in its archetype. Pure shrink, no enabled-crossing test.
-			this._onArchShrink(arch, preLen);
+			this._onArchShrink(arch);
 		}
 
 		this._entityArchetypes[index] = UNASSIGNED;
@@ -2324,23 +2323,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._entityAllocator.aliveCount;
 	}
 
-	/** An archetype's row count moved from `preLen` to its current
-	 * `arch.length` on a **shrink** (rows removed: the source of a transition, a
-	 * destroy, a batch-source drain). Always marks SAB row counts dirty
-	 * (the descriptor walk only needs "something moved"). It bumps the
-	 * query-dirty epoch only when `length` crosses zero, the only case where
-	 * `Query._nonEmptyArchetypes` can change on a shrink. Mutations that
-	 * move row counts within the same side (6→5) leave the non-empty set unchanged
-	 * and skip the bump.
-	 *
-	 * A shrink does **not** need the `enabledCount` crossing test. The only
-	 * enabled-count move it can make is 1→0, when the last enabled row leaves an
-	 * archetype that keeps disabled rows. That leaves the archetype in a default
-	 * query's non-empty list as a harmless stale *inclusion*. `count` and
-	 * `forEachArchetype` bound on `enabledCount` (now 0), so they iterate it zero times.
-	 * Only a **grow** into
-	 * an all-disabled archetype can stale-*exclude* a live row, so the enabled
-	 * crossing lives in `_onArchGrow`, off this path.
+	/** Rows left an archetype: the source of a transition, a destroy, a
+	 * batch-source drain. Always marks SAB row counts dirty (the descriptor walk
+	 * only needs "something moved"). It bumps the query-dirty epoch when no
+	 * enabled row is left, because the archetype can then leave
+	 * `Query._nonEmptyArchetypes`. An empty archetype has no enabled row, so the
+	 * one test covers `includeDisabled` queries too. Mutations that move row
+	 * counts within the same side (6→5) leave the non-empty set unchanged and
+	 * skip the bump.
 	 *
 	 * Inlining-sensitive, keep the body tiny. Each immediate-mode `addComponent`
 	 * or `removeComponent` calls it once or twice. The mutation hot path depends
@@ -2351,9 +2341,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * per-call inlining budget. The gate is no longer in the code. Measure the
 	 * mutation hot path before you merge a change here. Code review alone is
 	 * not sufficient. */
-	private _onArchShrink(arch: Archetype, preLen: number): void {
+	private _onArchShrink(arch: Archetype): void {
 		this._rowCountsDirty = true;
-		if ((preLen === 0) !== (arch.length === 0)) this.queryDirtyEpoch++;
+		if (arch.enabledCount === 0) this.queryDirtyEpoch++;
 	}
 
 	/** An archetype **grew**, rows were appended (the target of a transition, a
@@ -2648,11 +2638,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// `(pre === 0) !== (cur === 0)` afterwards, one `Map.has` per entity,
 		// which profiling showed was the dominant cost of this loop.
 		//
-		// Destruction only *removes* rows, so a touched archetype's length can
-		// only fall and the sole reachable crossing is `pre > 0 → 0`. `pre > 0`
-		// is implied for any archetype we remove a row from, so "an archetype
-		// emptied" ⟺ its `length` reaches 0 right after a removal, a local
-		// numeric compare, no pre-length capture and no touched-set bookkeeping.
+		// Destruction only *removes* rows, so an archetype can only leave a
+		// non-empty set, and only with no enabled row left right after a removal:
+		// a local numeric compare, no pre-length capture and no touched-set
+		// bookkeeping. See `_onArchShrink`.
 		let removedRow = false;
 		let crossed = false;
 
@@ -2702,7 +2691,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				// handles tag-only archetypes via its hasColumns guard.
 				arch.removeRow(row, entRow);
 				removedRow = true;
-				if (arch.length === 0) crossed = true;
+				if (arch.enabledCount === 0) crossed = true;
 			}
 
 			if (hasRelations) relations!.purgeSource(eid);
@@ -3533,12 +3522,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		const cid = def.id as number;
 		const meta = this._componentMetas[cid];
-		if (meta === undefined || !meta.rowTicks || !this.isAlive(eid)) return;
+		if (meta === undefined || meta.fieldNames.length === 0 || !this.isAlive(eid)) return;
 		const index = (eid as number) & INDEX_MASK;
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
-		if (arch.rowTicks[cid] === undefined) return;
+		if (!arch.mask.has(cid)) return;
 		arch.changedTick[cid] = this.changeTick;
-		this.noteSet(cid, arch, this._entityRows[index], eid);
+		this._noteWrite(cid, arch, this._entityRows[index], eid);
 	}
 
 	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`). Its
@@ -4545,7 +4534,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		let dstRow: number;
 
 		if (srcRow >= 0) {
-			const srcPre = currentArch.length;
 			const tgtPre = targetArch.length;
 			const tgtPreE = targetArch.enabledCount;
 			const tagOnly = !targetArch.hasColumns && !currentArch.hasColumns;
@@ -4565,7 +4553,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				);
 			}
 			dstRow = _moveResult[0];
-			this._onArchShrink(currentArch, srcPre);
+			this._onArchShrink(currentArch);
 			this._onArchGrow(targetArch, tgtPre, tgtPreE);
 		} else {
 			const staged = targetArch.stageRow();
@@ -4777,7 +4765,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this._placeStaged(targetArch, staged, entityId, entityIndex, disabled);
 			return;
 		}
-		const srcPre = currentArch.length;
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 		const dstRow = targetArch.commitMove(
@@ -4788,7 +4775,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this.changeTick,
 			this._entityRows
 		);
-		this._onArchShrink(currentArch, srcPre);
+		this._onArchShrink(currentArch);
 		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
@@ -4826,7 +4813,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const targetArch = this._archGet(targetArchetypeId);
 		const srcRow = this._entityRows[entityIndex];
 		const tagOnly = !targetArch.hasColumns && !currentArch.hasColumns;
-		const srcPre = currentArch.length;
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 
@@ -4846,7 +4832,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = _moveResult[0];
-		this._onArchShrink(currentArch, srcPre);
+		this._onArchShrink(currentArch);
 		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 	}
 
@@ -4909,7 +4895,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
 		const targetArch = this._archGet(targetArchetypeId);
 		const srcRow = this._entityRows[entityIndex];
-		const srcPre = currentArch.length;
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 
@@ -4927,7 +4912,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = _moveResult[0];
-		this._onArchShrink(currentArch, srcPre);
+		this._onArchShrink(currentArch);
 		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 	}
 
@@ -4985,7 +4970,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// archetypes are disabled-free here, because the guard above throws
 		// otherwise, so `enabledCount === length`. The tgt grow's enabled-pre
 		// value equals its length-pre value.
-		const srcPre = count;
 		const tgtPre = tgt.length;
 		const tgtPreE = tgt.enabledCount;
 
@@ -5011,7 +4995,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			tgt.readFields(compId, plain, 0);
 			tgt.fillStaged(dstStart, count, compId, this.changeTick);
 		}
-		this._onArchShrink(srcArch, srcPre);
+		this._onArchShrink(srcArch);
 		this._onArchGrow(tgt, tgtPre, tgtPreE);
 	}
 
@@ -5042,7 +5026,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// count > 0. tgt crosses only if it was empty before the bulk move. Both
 		// archetypes are disabled-free here, because the guard above throws
 		// otherwise, so `enabledCount === length`.
-		const srcPre = count;
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
 		this._keepRecords(compId, srcArch);
@@ -5060,7 +5043,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				entRow[idx] = UNASSIGNED;
 			}
 			srcArch.clearRows();
-			this._onArchShrink(srcArch, srcPre);
+			this._onArchShrink(srcArch);
 			return;
 		}
 
@@ -5074,7 +5057,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			entArch[idx] = tgtId;
 			entRow[idx] = dstStart + i;
 		}
-		this._onArchShrink(srcArch, srcPre);
+		this._onArchShrink(srcArch);
 		this._onArchGrow(tgt, tgtPre, tgtPreE);
 	}
 

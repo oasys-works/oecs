@@ -722,7 +722,7 @@ kinds of calls, so a red family names its own fault.
 | `marks` | `ctx.markChanged` on a dense component | ACC-2 |
 | `sparse-marks` | `ctx.markChanged` on a sparse component | the mark records nothing |
 | `returns` | a write, a remove and a new add of one component before the update | the report depends on how the drain ran |
-| `conditions`, `sets` | reads in the run conditions of systems and of sets | SAFE-34 |
+| `conditions`, `sets` | reads in the run conditions of systems and of sets | SAFE-34, SAFE-121 |
 | `observers` | `onSet` at both grains and structural observers | - |
 | `cascades` | observers that write what an earlier archetype observer watches | the earlier observer misses the write |
 | `entity-cascades` | observers that write what a later entity observer watches | a write is lost, or comes twice |
@@ -735,12 +735,13 @@ kinds of calls, so a red family names its own fault.
 | `effects` | Solid effects and `onSet` observers that write what a view shows | SAFE-69 |
 | `early`, `early-views` | host writes after an observer or a view is made, and before the next update | SAFE-69, and a write that is lost |
 | `mixed` | all of them, except the views, the passes and the early writes | all of them |
+| `loops` | a flush in a column loop, before the loop takes its columns | SAFE-122 |
 
 - **The model:** `change_model.mjs` imports nothing from the engine. It keeps when each component of
   each entity last changed and why, and when each reader last looked.
 - **The grains:** an answer about entities is exact in both directions. An archetype may be reported
   only when a call since the last look stamped it, and the model names each such call.
-- **The clocks:** a system, a condition, a set in one phase, an observer and the host each have one.
+- **The clocks:** a system, a condition, a member of a set, an observer and the host each have one.
   A frame that throws, `ecs.transact` and a load move them as the docs say.
 - **The empty systems:** some worlds have systems that do nothing. They must never change an answer.
 - **The order:** the Solid plugin installs before or after `observers`.
@@ -1023,6 +1024,7 @@ The mutants below break the change detection. `--all` names each case that finds
 | a queued add over a held sparse component records nothing | the random changes | oracle |
 | a remove and an add in one flush count as an overwrite | the random changes | oracle |
 | `markChanged` records the row and stamps no archetype | the random changes | oracle |
+| `markChanged` does nothing without row ticks | the random changes | oracle |
 | `markChanged` on a sparse component records nothing | the random changes | oracle |
 | a backend pass stamps the first declared write alone | the random changes | oracle |
 | a backend pass stamps no row tick | the random changes | oracle |
@@ -1033,10 +1035,13 @@ The mutants below break the change detection. `--all` names each case that finds
 | a write after the drain at the same tick is lost | the random changes | oracle |
 | a run condition compares with the system that ran before | the random changes | oracle |
 | a set condition compares with the last run of one member | the random changes | oracle |
-| the clock of a set moves when no member ran | the random changes | oracle |
-| the clock of a set moves although a member threw | the random changes | oracle |
-| a system outside the set throws, and the set reports a change again | the random changes | oracle |
-| the phases share the clock of a set | the random changes | oracle |
+| the clock of a member moves in a set that opened, although the member did not run | the random changes | oracle |
+| the clock of a member moves although the member threw | the random changes | oracle |
+| a member that was held back gets the answer for the first member | the random changes | oracle |
+| a set reads its conditions again before each member | the random changes | oracle |
+| a loop that flushed stamps the tick of its start | the random changes | oracle |
+| a query visits an archetype that a despawn left with disabled rows only | the random changes | oracle |
+| a query visits an archetype that a queued despawn left with disabled rows only | the random changes | oracle |
 | a structural observer compares with the clock of the caller | the random changes | oracle |
 | an observer that threw counts as a run | the random changes | oracle |
 | the clock of an observer never moves | the random changes | oracle |

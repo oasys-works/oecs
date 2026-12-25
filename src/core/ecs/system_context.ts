@@ -464,18 +464,17 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	}
 
 	/**
-	 * Record an entity as changed for a component's per-entity `onSet` observer.
+	 * Record an entity as changed, as `setField` does, without a write.
 	 * The SoA write idiom, `const { x } = cols.mut(D); x[i] = v` in a tight
 	 * loop, bypasses the engine, which never sees the per-element writes, so a
 	 * per-entity `onSet` consumer records the row by hand. This is the by-id
 	 * form: a call, a resolve and a list push per row. The row form,
 	 * `cols.ticksMut(D)[i] = cols.tick`, is one store per row, and the one to
-	 * reach for inside a chunk loop. No-op for components without a
-	 * per-entity onSet observer. `setField`, `ref` and a cursor record on
-	 * their own.
+	 * reach for inside a chunk loop. Without row ticks, `changed()` still sees
+	 * the archetype. `setField`, `ref` and a cursor record on their own.
 	 */
 	public markChanged(entityId: EntityID, def: ComponentDef): void {
-		if (this._store.anyDirtyTracked || isSparseDef(def)) this._store.noteSetEntity(def, entityId);
+		this._store.noteSetEntity(def, entityId);
 	}
 
 	/**

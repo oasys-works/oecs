@@ -130,10 +130,9 @@ export class Ledger {
 		const e = this.live.get(key);
 		this.now();
 		const why = isSparse(name) ? "markChanged on a sparse component" : "markChanged";
-		if (this.tracked.has(name)) {
-			this.change(e, name, why);
-			this.record(e, name, why);
-		} else this.stamp(this.group(e), name, why);
+		if (isSparse(name) && !this.tracked.has(name)) return;
+		this.change(e, name, why);
+		this.record(e, name, why);
 	}
 
 	/** `cols.mut` counts as a write of the archetype, whether or not a value changes. */

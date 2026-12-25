@@ -55,8 +55,8 @@
 
 import { topologicalSort } from "../../type_primitives";
 import { SCHEDULE } from "./phase";
-import { sortSystems } from "./schedule_plan";
-import type { PhasePlan, SetOrdering, SystemNode } from "./schedule_plan";
+import { membersBySet, sortSystems } from "./schedule_plan";
+import type { PhasePlan, SetMembers, SetOrdering, SystemNode } from "./schedule_plan";
 import type { SystemEntry, SystemSet, SystemSetConfig } from "./system_set";
 import type { Phase, PhaseConfig, PhaseLoop, SchedulePhase } from "./phase";
 import type { SystemContext } from "./system_context";
@@ -92,11 +92,6 @@ class PhaseNode implements Phase {
 	public readonly nodes: SystemNode[] = [];
 	/** The sorted plan, or `null` when a system was added or removed since. */
 	public plan: PhasePlan | null = null;
-	/** Per set, the change tick at which its conditions last let a member of this
-	 * phase run. */
-	public setPassTicks = new Map<SystemSet, number>();
-	/** One record for each set of this phase, reused by each run of the phase. */
-	public readonly setLooks = new Map<SystemSet, SetLook>();
 	public readonly before: SchedulePhase[] = [];
 	public readonly after: SchedulePhase[] = [];
 
@@ -109,17 +104,6 @@ class PhaseNode implements Phase {
 		/** Declaration order, the tiebreaker when two phases are both ready. */
 		public readonly insertionOrder: number
 	) {}
-}
-
-/** One look at a set's conditions, shared by its members for one phase. */
-interface SetLook {
-	readonly set: SystemSet;
-	/** The phase run that this look belongs to. */
-	run: number;
-	ok: boolean;
-	/** The change tick of the look, or 0 for a set with no condition. */
-	tick: number;
-	ran: boolean;
 }
 
 const EMPTY_ARRAY: readonly never[] = Object.freeze([]);
@@ -426,7 +410,9 @@ export class Schedule {
 				before: new Set(ordering?.before ?? []),
 				after: new Set(ordering?.after ?? []),
 				conditions,
-				sets
+				sets,
+				seen: sets.map(() => 0),
+				looks: sets.map(() => 0)
 			};
 
 			target.nodes.push(node);
@@ -623,11 +609,12 @@ export class Schedule {
 
 	public saveRunTicks(): () => void {
 		const saved = this._lastRunTicks.slice();
-		const gated = this._conditionsBySet.size > 0;
-		const setPassTicks = gated ? this._phases.map((phase) => new Map(phase.setPassTicks)) : null;
+		const seen = new Map<SystemNode, number[]>();
+		if (this._conditionsBySet.size > 0)
+			for (const node of this._gatedSystems.values()) seen.set(node, node.seen.slice());
 		return () => {
-			for (let i = 0; i < this._phases.length; i++)
-				this._phases[i].setPassTicks = setPassTicks?.[i] ?? new Map();
+			for (const node of this._gatedSystems.values())
+				node.seen = seen.get(node) ?? node.seen.fill(0);
 			for (let i = 0; i < saved.length && i < this._lastRunTicks.length; i++)
 				this._lastRunTicks[i] = saved[i];
 		};
@@ -694,9 +681,6 @@ export class Schedule {
 		for (const phase of this._phases) {
 			phase.nodes.length = 0;
 			phase.plan = null;
-			// A new map, because a running phase writes the one it holds.
-			phase.setPassTicks = new Map();
-			phase.setLooks.clear();
 		}
 		this._fixedSystemCount = 0;
 		this._phaseBySystem.clear();
@@ -730,7 +714,6 @@ export class Schedule {
 		const sorted = plan.sorted;
 		const slots = plan.slots;
 		const callerTick = ctx.lastRunTick;
-		const setPassTicks = phase.setPassTicks;
 		// Probe the gate map only when something in the whole schedule is gated.
 		const hasGates = this._gatedSystems.size > 0;
 		// Hoist the backend once per phase (constant across the loop). `null` is the
@@ -755,12 +738,6 @@ export class Schedule {
 		// writes it once before the first phase. Read it once here, and not for
 		// each dispatch. A world with no backend reads nothing.
 		const frameTick = backend !== null ? ctx.ecsTick : 0;
-		// A SystemSet's run conditions gate the set as a unit. Evaluate each
-		// set's conditions at most once per phase and reuse the verdict for every
-		// member, instead of re-evaluating per member. Run conditions are pure reads
-		// and deferred changes aren't flushed until the phase ends, so the memo is
-		// observationally identical within a phase, and it drops the repeat per member.
-		const setLooks = phase.setLooks;
 		const phaseRun = ++this._phaseRun;
 		// `slots` is a snapshot: a `removeSystem` from inside a system clears
 		// every cached plan, but this loop keeps running, and keeps writing back through,
@@ -768,94 +745,82 @@ export class Schedule {
 		// and `runFixedUpdate`, holds `_driveDepth` for the whole drive, which is what
 		// stops `_assignLastRunSlot` handing a slot this loop still writes to a
 		// system added mid-phase.
-		let node: SystemNode | undefined;
-		try {
-			for (let i = 0; i < sorted.length; i++) {
-				const desc = sorted[i];
-				if (hasGates) {
-					node = this._gatedSystems.get(desc);
-					// A false run condition skips the body in canonical order. It
-					// leaves the last-run tick unadvanced and enqueues nothing, so a
-					// skipped tick is indistinguishable from the system being absent
-					// that tick, and `stateHash` matches a world without it.
-					if (
-						node !== undefined &&
-						!this._shouldRun(
-							node,
-							ctx,
-							this._lastRunTicks[slots[i]],
-							setPassTicks,
-							setLooks,
-							phaseRun
-						)
-					)
-						continue;
-				}
-				// lastRunTick exposes the system's *previous* run to ChangedQuery, so
-				// q.changed(C) sees stamps made since this system last ran. Each run
-				// advances the change tick first, so a stamp by an earlier system this
-				// frame is above the last run, and a stamp this system already saw is
-				// not. One counter for the frame could not tell those apart.
-				ctx.lastRunTick = this._lastRunTicks[slots[i]];
-				const run = ctx.advanceChangeTick();
-				if (DEV) accessCheck.enter(desc);
-				if (DEV) ctx.trace?.systemBegin(desc, phase.name);
-				try {
-					// Route to the installed route or to the compute backend only when
-					// one is attached and this system opted in. Otherwise run the TS
-					// closure. The access span wraps every path identically, so the
-					// system's declared `writes` authorise whatever shared memory a
-					// route or a backend touches.
-					if (routed) {
-						// The dispatch sits inside the same access span a TypeScript body
-						// gets, and the host parks on `Atomics.wait` for the length of the
-						// pass. Nothing else runs on the main thread while it is parked, so
-						// no spawn, no despawn and no grow can overlap the workers. A grow
-						// relocates columns and a swap-remove moves rows, and a worker inside
-						// a pass would see neither. The engine gives that guarantee by
-						// construction. `run` answers false below the row threshold and
-						// before the kernel is loaded, and then the sequential body runs.
-						const plan = route !== null ? desc.routePlan : undefined;
-						if (plan !== undefined && route!.run(plan, ctx, deltaTime, run)) {
-							// The route ran the body and stamped what it wrote.
-						} else {
-							const handle = backend !== null ? desc.backendHandle : undefined;
-							if (handle !== undefined) {
-								// A backend body reads `row_count` and `enabled_count` out of the
-								// descriptors, and those are copies. Work earlier in the phase
-								// leaves them stale. Three ways in:
-								//   - a host spawn before `startup()`, whose first phase has no
-								//     publish ahead of it
-								//   - a spawn from a run condition, which runs outside the access
-								//     span
-								//   - an immediate mutation from an `exclusive` system, which a
-								//     dev build refuses and a production build allows
-								// The phase flush publishes at its tail, too late for a system in
-								// the same phase. The store gates the walk on a dirty flag, so a
-								// clean world pays one flag read for each dispatch.
-								ctx.publishRowCounts();
-								try {
-									backend!.run(handle, deltaTime, frameTick);
-								} finally {
-									// A pass that throws can have written rows before it did.
-									ctx["_store"].notePass(desc.writes, run);
-								}
-							} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
-						}
-					} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
-				} finally {
-					if (DEV) ctx.trace?.systemEnd(desc);
-					if (DEV) accessCheck.leave();
-				}
-				// Above `run` when the body flushed and an observer took a tick.
-				this._lastRunTicks[slots[i]] = ctx.changeTick;
+		for (let i = 0; i < sorted.length; i++) {
+			const desc = sorted[i];
+			let node: SystemNode | undefined;
+			if (hasGates) {
+				node = this._gatedSystems.get(desc);
+				// A false run condition skips the body in canonical order. It
+				// leaves the last-run tick unadvanced and enqueues nothing, so a
+				// skipped tick is indistinguishable from the system being absent
+				// that tick, and `stateHash` matches a world without it.
+				if (
+					node !== undefined &&
+					!this._shouldRun(node, ctx, plan.setMembers, this._lastRunTicks[slots[i]], phaseRun)
+				)
+					continue;
 			}
-			node = undefined;
-		} finally {
-			// A member that throws leaves the clocks of its sets, so it gets the change again.
-			if (hasGates)
-				for (const { set, run, ran, tick } of setLooks.values())
-					if (run === phaseRun && ran && !node?.sets.includes(set)) setPassTicks.set(set, tick);
+			// lastRunTick exposes the system's *previous* run to ChangedQuery, so
+			// q.changed(C) sees stamps made since this system last ran. Each run
+			// advances the change tick first, so a stamp by an earlier system this
+			// frame is above the last run, and a stamp this system already saw is
+			// not. One counter for the frame could not tell those apart.
+			ctx.lastRunTick = this._lastRunTicks[slots[i]];
+			const run = ctx.advanceChangeTick();
+			if (DEV) accessCheck.enter(desc);
+			if (DEV) ctx.trace?.systemBegin(desc, phase.name);
+			try {
+				// Route to the installed route or to the compute backend only when
+				// one is attached and this system opted in. Otherwise run the TS
+				// closure. The access span wraps every path identically, so the
+				// system's declared `writes` authorise whatever shared memory a
+				// route or a backend touches.
+				if (routed) {
+					// The dispatch sits inside the same access span a TypeScript body
+					// gets, and the host parks on `Atomics.wait` for the length of the
+					// pass. Nothing else runs on the main thread while it is parked, so
+					// no spawn, no despawn and no grow can overlap the workers. A grow
+					// relocates columns and a swap-remove moves rows, and a worker inside
+					// a pass would see neither. The engine gives that guarantee by
+					// construction. `run` answers false below the row threshold and
+					// before the kernel is loaded, and then the sequential body runs.
+					const plan = route !== null ? desc.routePlan : undefined;
+					if (plan !== undefined && route!.run(plan, ctx, deltaTime, run)) {
+						// The route ran the body and stamped what it wrote.
+					} else {
+						const handle = backend !== null ? desc.backendHandle : undefined;
+						if (handle !== undefined) {
+							// A backend body reads `row_count` and `enabled_count` out of the
+							// descriptors, and those are copies. Work earlier in the phase
+							// leaves them stale. Three ways in:
+							//   - a host spawn before `startup()`, whose first phase has no
+							//     publish ahead of it
+							//   - a spawn from a run condition, which runs outside the access
+							//     span
+							//   - an immediate mutation from an `exclusive` system, which a
+							//     dev build refuses and a production build allows
+							// The phase flush publishes at its tail, too late for a system in
+							// the same phase. The store gates the walk on a dirty flag, so a
+							// clean world pays one flag read for each dispatch.
+							ctx.publishRowCounts();
+							try {
+								backend!.run(handle, deltaTime, frameTick);
+							} finally {
+								// A pass that throws can have written rows before it did.
+								ctx["_store"].notePass(desc.writes, run);
+							}
+						} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
+					}
+				} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
+			} finally {
+				if (DEV) ctx.trace?.systemEnd(desc);
+				if (DEV) accessCheck.leave();
+			}
+			// Above `run` when the body flushed and an observer took a tick.
+			this._lastRunTicks[slots[i]] = ctx.changeTick;
+			if (node !== undefined)
+				for (let k = 0; k < node.looks.length; k++)
+					if (node.looks[k] !== 0) node.seen[k] = node.looks[k];
 		}
 		ctx.lastRunTick = callerTick;
 		// Flush deferred changes after each phase so the next phase sees a consistent state.
@@ -877,24 +842,23 @@ export class Schedule {
 
 	/**
 	 * Whether a gated system runs this tick, the and of its own conditions and
-	 * every set it belongs to. A set's conditions are evaluated at most once per
-	 * phase (memoized in `setLooks`) and the verdict gates every member of the
-	 * set uniformly. A `configureSet` between phases is still honored because the
-	 * memo lives only for a single `_runPhase` pass. Short-circuits on the first
-	 * `false`. The system's own conditions evaluate per system, in canonical order.
+	 * every set it belongs to. The first member of a set reads its conditions for
+	 * all of them, one time for each clock the members have. A `configureSet`
+	 * between phases is still honored, because the looks live only for a single
+	 * `_runPhase` pass. Short-circuits on the first `false`. The
+	 * system's own conditions evaluate per system, in canonical order.
 	 *
-	 * This evaluates a set's conditions once for each set in each phase, and not
-	 * once for each member. The two agree for a pure `RunCondition`. They differ
+	 * This evaluates a set's conditions at one moment for each set in each phase,
+	 * and not before each member. The two agree for a pure `RunCondition`. They differ
 	 * only when a set condition reads state a system mutated earlier in the same
 	 * phase (a resource writes immediately). That is intentional. The set gates
-	 * as a unit, so every member shares one verdict for the phase.
+	 * as a unit, so two members differ only in what each has seen.
 	 */
 	private _shouldRun(
 		node: SystemNode,
 		ctx: SystemContext,
+		setMembers: ReadonlyMap<SystemSet, SetMembers>,
 		lastRunTick: number,
-		setPassTicks: ReadonlyMap<SystemSet, number>,
-		setLooks: Map<SystemSet, SetLook>,
 		phaseRun: number
 	): boolean {
 		ctx.lastRunTick = lastRunTick;
@@ -902,28 +866,34 @@ export class Schedule {
 			return false;
 		}
 		for (let s = 0; s < node.sets.length; s++) {
-			const set = node.sets[s];
-			let look = setLooks.get(set);
-			if (look === undefined) {
-				look = { set, run: 0, ok: false, tick: 0, ran: false };
-				setLooks.set(set, look);
+			const members = setMembers.get(node.sets[s])!;
+			if (members.run !== phaseRun) {
+				this._lookAt(node.sets[s], members, ctx);
+				members.run = phaseRun;
 			}
-			if (look.run !== phaseRun) {
-				const setConds = this._conditionsBySet.get(set);
-				const gated = setConds !== undefined && setConds.length > 0;
-				if (gated) ctx.lastRunTick = setPassTicks.get(set) ?? 0;
-				look.ok = !gated || this._evalConditions(setConds, ctx);
-				look.tick = gated ? ctx.changeTick : 0;
-				look.ran = false;
-				look.run = phaseRun;
-			}
-			if (!look.ok) return false;
-		}
-		for (let s = 0; s < node.sets.length; s++) {
-			const look = setLooks.get(node.sets[s])!;
-			look.ran = look.tick !== 0;
+			if (node.looks[s] < 0) return false;
 		}
 		return true;
+	}
+
+	/** Read the conditions of a set one time for each clock its members have. */
+	private _lookAt(set: SystemSet, { nodes, at }: SetMembers, ctx: SystemContext): void {
+		const conditions = this._conditionsBySet.get(set);
+		const gated = conditions !== undefined && conditions.length > 0;
+		for (let m = 0; m < nodes.length; m++) {
+			const seen = nodes[m].seen[at[m]];
+			let look = 0;
+			if (gated) {
+				let same = 0;
+				while (nodes[same].seen[at[same]] !== seen) same++;
+				if (same < m) look = nodes[same].looks[at[same]];
+				else {
+					ctx.lastRunTick = seen;
+					look = this._evalConditions(conditions, ctx) ? ctx.changeTick : -1;
+				}
+			}
+			nodes[m].looks[at[m]] = look;
+		}
 	}
 
 	/** Evaluate a condition list with and semantics. Each predicate runs inside a
@@ -956,7 +926,7 @@ export class Schedule {
 		);
 		const slots = new Int32Array(sorted.length);
 		for (let i = 0; i < sorted.length; i++) slots[i] = this._assignLastRunSlot(sorted[i]);
-		const plan: PhasePlan = { sorted, slots };
+		const plan: PhasePlan = { sorted, slots, setMembers: membersBySet(phase.nodes) };
 		phase.plan = plan;
 		return plan;
 	}

@@ -1,7 +1,7 @@
 /**
  * The clock of a run condition. `changed()` in a system's condition compares
- * with that system's previous run, and in a set's condition with the last pass
- * of the set in the same phase. A skipped tick loses no change.
+ * with that system's previous run, and in a set's condition with the last look
+ * of the set that let the member run. A skipped tick loses no change.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -10,6 +10,7 @@ import {
 	runEveryNTicks,
 	runIfAll,
 	systemSet,
+	type ConditionContext,
 	type RunCondition,
 	type SystemContext,
 	type SystemEntry
@@ -269,6 +270,64 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 		expect(done).toEqual([0, 7]);
 	});
 
+	for (const heldFirst of [false, true])
+		it(`SAFE-121 keeps the change for a member that its own condition held, ${heldFirst ? "listed first" : "listed last"}`, () => {
+			const w = build();
+			const [held, free] = [w.log(), w.log()];
+			const set = systemSet("draw");
+			let open = true;
+			let looks = 0;
+			const moved = w.moved();
+			const counted = {
+				...moved,
+				evaluate: (ctx: ConditionContext) => (looks++, moved.evaluate(ctx))
+			};
+			w.ecs.configureSet(set, { runIf: counted });
+			const own = { set, runIf: { name: "open", evaluate: () => open } };
+			if (heldFirst) w.on(SCHEDULE.UPDATE, held.fn, own);
+			w.on(SCHEDULE.UPDATE, free.fn, { set });
+			if (!heldFirst) w.on(SCHEDULE.UPDATE, held.fn, own);
+			w.ecs.startup();
+			w.frames(2);
+			w.ecs.setField(w.e, w.P, "x", 1);
+			open = false;
+			w.frames(3);
+			open = true;
+			w.frames(3);
+			expect(free.at).toEqual([0, 2]);
+			expect(held.at).toEqual([0, 5]);
+			w.ecs.setField(w.e, w.P, "x", 2);
+			w.frames(1);
+			looks = 0;
+			w.frames(2);
+			expect(looks).toBe(2);
+		});
+
+	it("SAFE-121 gives every member one moment, before the first of them runs", () => {
+		const w = build();
+		const held = w.log();
+		const set = systemSet("draw");
+		let open = false;
+		w.ecs.configureSet(set, { runIf: w.moved() });
+		w.on(
+			SCHEDULE.UPDATE,
+			(ctx) => {
+				if (ctx.ecsTick === 3) ctx.setField(w.e, w.Q, "x", 1);
+			},
+			{ set }
+		);
+		w.ecs.configureSet(set, {
+			runIf: { name: "q", reads: [w.Q], evaluate: () => w.ecs.getField(w.e, w.Q, "x") === 0 }
+		});
+		w.on(SCHEDULE.UPDATE, held.fn, { set, runIf: { name: "open", evaluate: () => open } });
+		w.ecs.startup();
+		w.frames(3);
+		w.ecs.setField(w.e, w.P, "x", 1);
+		open = true;
+		w.frames(3);
+		expect(held.at).toEqual([3]);
+	});
+
 	it("goes back with a frame that is rolled back", () => {
 		const w = build();
 		const gated = w.log();
@@ -358,8 +417,8 @@ describe("SAFE-34 a set in a frame that throws", () => {
 				expect(build2(thrower, late)).toEqual([0, 2]);
 			});
 	for (const thrower of ["a member", "a member's condition"] as const) {
-		it(`${thrower} that throws gives the set the change again`, () => {
-			expect(build2(thrower, false)).toEqual([0, 2, 2]);
+		it(`${thrower} that throws repeats nothing for a member that ran`, () => {
+			expect(build2(thrower, false)).toEqual([0, 2]);
 		});
 		it(`${thrower} that throws in a later phase repeats nothing in the earlier one`, () => {
 			expect(build2(thrower, true)).toEqual([0, 2]);

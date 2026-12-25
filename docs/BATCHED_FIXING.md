@@ -51,7 +51,7 @@ A slower row is run again alone with more rounds. If it stays slower, the fix is
 |---|---|---|
 | 1. Queries | SAFE-26, SAFE-29, SAFE-30, SAFE-80, SAFE-113 | Done, in `9f2a1e1` |
 | 2. Entities and components | SAFE-14, SAFE-16, SAFE-17, SAFE-18, SAFE-25, SAFE-114, SAFE-115, SAFE-116, SAFE-117 | Committed as `ac51da2` |
-| 3. Change detection | SAFE-32, SAFE-33, SAFE-34, SAFE-69, SAFE-81, and the `VALID` part of ACC-2, SAFE-118, SAFE-119, SAFE-120 | Done |
+| 3. Change detection | SAFE-32, SAFE-33, SAFE-34, SAFE-69, SAFE-81, ACC-2, SAFE-118, SAFE-119, SAFE-120 to SAFE-123 | Closed |
 | 4. Workers and memory | SAFE-82, SAFE-83, SAFE-88, SAFE-102 | Waiting |
 | 5. Systems, events and observers | SAFE-52, SAFE-53, SAFE-54, SAFE-73 to SAFE-76 | Waiting |
 | 6. Replay, Solid, stepper and primitives | SAFE-59, SAFE-70, SAFE-89, SAFE-103, SAFE-105, SAFE-107, SAFE-110 | Waiting |
@@ -139,9 +139,9 @@ Started 2026-12-24 from `7c5f7b2`. Three agents: stamps (SAFE-32, SAFE-33, SAFE-
 
 **Found by the oracle, not by a test or a review:** an unrelated system that throws stopped the clock of a set, so the set reported a change twice. It came from our own fix of SAFE-34, and it is fixed.
 
-**Found while fixing:** SAFE-118 to SAFE-120 are fixed. SAFE-121 to SAFE-123 are open, and the engine had them before.
+**Found while fixing:** SAFE-118 to SAFE-123. All are fixed. The last three came in a follow-up on 2026-12-25, with the rest of ACC-2.
 
-**Result:** all findings of the batch are fixed. ACC-2 is partly fixed: `markChanged` on a component without row tracking still does nothing, without an error. The new `--changes` layer of the oracle fails on the old engine in both builds, and passes now.
+**Result:** all findings of the batch are fixed. The new `--changes` layer of the oracle fails on the old engine in both builds, and passes now.
 
 **Memory:** nothing is over budget and nothing leaks. Two costs are new, and only for a component that an entity `onSet` observes. An overwrite or an enable takes about 30 bytes, like `setField`. A write, a remove and an add in one frame takes 60 to 100 bytes. Sets with conditions took 1.3 KB a frame in a test and take none now.
 
@@ -159,3 +159,5 @@ Started 2026-12-24 from `7c5f7b2`. Three agents: stamps (SAFE-32, SAFE-33, SAFE-
 - **The memory audit had no case for the new paths.** The first version of the set clocks doubled the garbage of a gated frame, and the audit passed. The `change/` cases cover it now.
 - **An oracle run has its own build file.** Two runs side by side could still delete or replace each other's build.
 - **Three planted bugs escaped at first.** The oracle never enabled an enabled entity, and rarely brought a sparse component back. It does both now.
+- **The follow-up found two more blind spots.** The oracle didn't check which members of a set run, and it accepted a visit to an archetype with no rows. It checks both now, and that found a second path of SAFE-123, the queued despawn.
+- **A walk keeps the archetypes it started with.** An older test pins that, so a fix for an empty visit belongs in the list and not in the walk.

@@ -602,7 +602,7 @@ const MUTANTS = [
 		id: "mark-changed-does-nothing",
 		what: "ctx.markChanged records no row",
 		find: `  markChanged(entityId, def) {
-    if (this._store.anyDirtyTracked || isSparseDef(def)) this._store.noteSetEntity(def, entityId);
+    this._store.noteSetEntity(def, entityId);
   }`,
 		to: `  markChanged(entityId, def) {
   }`
@@ -1913,11 +1913,11 @@ const MUTANTS = [
 		id: "a-system-that-throws-keeps-its-clock-moved",
 		first: "changes",
 		what: "a system that throws counts as a run, so its next run misses what came before",
-		find: `        const run = ctx.advanceChangeTick();
-        if (DEV) accessCheck.enter(desc);`,
-		to: `        const run = ctx.advanceChangeTick();
-        this._lastRunTicks[slots[i]] = run;
-        if (DEV) accessCheck.enter(desc);`
+		find: `      const run = ctx.advanceChangeTick();
+      if (DEV) accessCheck.enter(desc);`,
+		to: `      const run = ctx.advanceChangeTick();
+      this._lastRunTicks[slots[i]] = run;
+      if (DEV) accessCheck.enter(desc);`
 	},
 	{
 		id: "a-move-does-not-stamp-the-target",
@@ -2226,8 +2226,15 @@ const MUTANTS = [
 		first: "changes",
 		what: "markChanged records the row and stamps no archetype",
 		find: `    arch.changedTick[cid] = this.changeTick;
-    this.noteSet(`,
-		to: `    this.noteSet(`
+    this._noteWrite(`,
+		to: `    this._noteWrite(`
+	},
+	{
+		id: "a-mark-needs-row-ticks",
+		first: "changes",
+		what: "markChanged does nothing without row ticks",
+		find: `if (meta === void 0 || meta.fieldNames.length === 0 || !this.isAlive(eid)) return;`,
+		to: `if (meta === void 0 || !meta.rowTicks || !this.isAlive(eid)) return;`
 	},
 	{
 		id: "a-sparse-mark-does-nothing",
@@ -2313,37 +2320,63 @@ const MUTANTS = [
 		id: "a-set-reads-the-clock-of-a-member",
 		first: "changes",
 		what: "a set condition compares with the last run of one member",
-		find: `        if (gated) ctx.lastRunTick = setPassTicks.get(set) ?? 0;
+		find: `          ctx.lastRunTick = seen;
 `,
 		to: ``
 	},
 	{
 		id: "a-set-clock-moves-without-a-run",
 		first: "changes",
-		what: "the clock of a set moves when no member ran",
-		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
-		to: `if (run === phaseRun && tick !== 0 && !node?.sets.includes(set))`
+		what: "the clock of a member moves in a set that opened, although the member did not run",
+		find: `      nodes[m].looks[at[m]] = look;`,
+		to: `      nodes[m].looks[at[m]] = look;
+      if (look > 0) nodes[m].seen[at[m]] = look;`
 	},
 	{
 		id: "a-set-clock-moves-after-a-throw",
 		first: "changes",
-		what: "the clock of a set moves although a member threw",
-		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
-		to: `if (run === phaseRun && ran)`
+		what: "the clock of a member moves although the member threw",
+		find: `      const run = ctx.advanceChangeTick();
+      if (DEV) accessCheck.enter(desc);`,
+		to: `      if (node !== void 0) for (let k = 0; k < node.looks.length; k++) if (node.looks[k] !== 0) node.seen[k] = node.looks[k];
+      const run = ctx.advanceChangeTick();
+      if (DEV) accessCheck.enter(desc);`
 	},
 	{
-		id: "a-throw-elsewhere-stops-the-set-clock",
+		id: "a-set-gives-all-members-one-answer",
 		first: "changes",
-		what: "a system outside the set throws, and the set reports a change again",
-		find: `if (run === phaseRun && ran && !node?.sets.includes(set))`,
-		to: `if (run === phaseRun && ran && node === void 0)`
+		what: "a member that was held back gets the answer for the first member",
+		find: `        if (same < m) look = nodes[same].looks[at[same]];`,
+		to: `        if (m > 0) look = nodes[0].looks[at[0]];`
 	},
 	{
-		id: "one-set-clock-for-all-phases",
+		id: "a-set-looks-again-for-each-member",
 		first: "changes",
-		what: "the phases share the clock of a set",
-		find: `    const setPassTicks = phase.setPassTicks;`,
-		to: `    const setPassTicks = this._phases[0].setPassTicks;`
+		what: "a set reads its conditions again before each member",
+		find: `if (members.run !== phaseRun)`,
+		to: `if (members.run !== -1)`
+	},
+	{
+		id: "a-loop-stamps-the-tick-of-its-start",
+		first: "changes",
+		what: "a loop that flushed stamps the tick of its start",
+		find: `    if (now > this.tick) this.tick = now;
+`,
+		to: ``
+	},
+	{
+		id: "a-despawn-keeps-an-empty-archetype",
+		first: "changes",
+		what: "a query visits an archetype that a despawn left with disabled rows only",
+		find: `    if (arch.enabledCount === 0) this.queryDirtyEpoch++;`,
+		to: `    if (arch.length === 0) this.queryDirtyEpoch++;`
+	},
+	{
+		id: "a-queued-despawn-keeps-an-empty-archetype",
+		first: "changes",
+		what: "a query visits an archetype that a queued despawn left with disabled rows only",
+		find: `if (arch.enabledCount === 0) crossed = true;`,
+		to: `if (arch.length === 0) crossed = true;`
 	},
 	{
 		id: "an-observer-reads-the-callers-clock",

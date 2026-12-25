@@ -53,7 +53,7 @@ export class World {
 		const { systems, sets, observers, views } = spec;
 		this.state = {
 			systems: systems.map(() => ({ base: NEVER })),
-			sets: sets.map(() => ({ base: {}, read: {} })),
+			sets: sets.map(() => ({ bases: {}, asked: null, read: null, open: [], ran: [] })),
 			observers: observers.map(() => ({
 				base: NEVER,
 				next: NEVER,
@@ -234,12 +234,7 @@ export class World {
 			const reads = spec.gate.look.names;
 			runIf.push(
 				this.condition("gate", reads, () => {
-					try {
-						this.throwAt("condition", i);
-					} catch (error) {
-						this.memberThrew(i);
-						throw error;
-					}
+					this.throwAt("condition", i);
 					return this.gate(spec.gate, this.state.systems[i].base, "a run condition");
 				})
 			);
@@ -252,35 +247,78 @@ export class World {
 	// ── sets ────────────────────────────────────────────────────────────────
 	setConditions({ gate, every, changedFirst }, i) {
 		const changed = this.condition("changed", gate.look.names, () => {
-			const base = this.state.sets[i].base[this.phase] ?? NEVER;
+			const base = this.asked(i).shift();
+			this.state.sets[i].now = base;
+			if (base === undefined) {
+				this.differ("the looks of a set", `set ${i} read its conditions again`);
+				return false;
+			}
 			return this.gate(gate, base, "a set condition");
 		});
 		const beat = this.lib.runEveryNTicks(every);
 		const list = every === 1 ? [changed] : changedFirst ? [changed, beat] : [beat, changed];
 		const last = list.pop();
-		// The clock of the set is the time at which its conditions were read.
+		// All members share the time at which the conditions were read.
 		const evaluate = (ctx) => {
 			if (!last.evaluate(ctx)) return false;
-			this.state.sets[i].read[this.phase] = this.base();
+			this.state.sets[i].read ??= this.base();
+			this.opened(i);
 			return true;
 		};
 		return [...list, { ...last, evaluate }];
 	}
 
-	/** A member ran, so the clock of each of its sets moves, in this phase alone. */
-	memberRan(i) {
-		for (const s of this.spec.systems[i].sets) {
-			const { base, read } = this.state.sets[s];
-			this.moved.push([s, this.phase, base[this.phase]]);
-			base[this.phase] = read[this.phase];
+	/** The clocks that the first member of a set still has to ask for: one for each clock
+	 * that a member in this phase has. */
+	asked(s) {
+		const set = this.state.sets[s];
+		if (set.asked === null) {
+			const { systems } = this.spec;
+			const here = systems
+				.map((_, i) => i)
+				.filter((i) => {
+					const { phase, sets } = systems[i];
+					return phase === this.phase && sets.includes(s);
+				});
+			set.asked = [...new Set(here.map((i) => set.bases[i] ?? NEVER))];
+			if (set.asked.length > 1) this.met("members with a clock of their own");
 		}
+		return set.asked;
 	}
 
-	/** A phase in which a member throws moves no clock of the sets of that member. An earlier
-	 * phase ended, so its clocks keep their move. */
-	memberThrew(i) {
-		for (const [s, phase, old] of this.moved.reverse()) {
-			if (this.spec.systems[i].sets.includes(s)) this.state.sets[s].base[phase] = old;
+	/** The set lets each member with this clock run. When the beat comes first and is the
+	 * only condition that says no, no clock gets here. */
+	opened(s) {
+		this.state.sets[s].open.push(this.state.sets[s].now);
+	}
+
+	lets(s, i) {
+		const { open, bases } = this.state.sets[s];
+		return open.includes(bases[i] ?? NEVER);
+	}
+
+	/** After a phase: each clock was asked for, and each member that nothing holds ran. */
+	checkSets() {
+		const { sets } = this.state;
+		sets.forEach(({ asked }, s) => {
+			if (asked !== null && asked.length > 0)
+				this.differ("the looks of a set", `set ${s} left out the clock of a member`);
+		});
+		if (this.thrown) return;
+		this.spec.systems.forEach((system, i) => {
+			const held = system.gate !== null || system.skips.includes(this.frame.id);
+			if (system.phase !== this.phase || system.kind !== "js" || held) return;
+			if (system.sets.length === 0 || system.sets.some((s) => sets[s].ran.includes(i))) return;
+			if (system.sets.every((s) => this.lets(s, i)))
+				this.differ("a member of a set", `system ${i} did not run, and its sets let it`);
+		});
+	}
+
+	/** A member that ran has seen what the look of each of its sets saw. */
+	memberRan(i) {
+		for (const s of this.spec.systems[i].sets) {
+			this.state.sets[s].bases[i] = this.state.sets[s].read;
+			this.state.sets[s].ran.push(i);
 		}
 	}
 
@@ -295,20 +333,19 @@ export class World {
 		const state = this.state.systems[i];
 		this.settlePasses();
 		this.ledger.by = `system ${i}`;
-		try {
-			if (!this.frame.fail?.late) this.throwAt("system", i);
-			for (const step of spec.order) {
-				if (step === "look") {
-					for (const look of spec.looks) this.look(look, state.base, "a system", ctx);
-				} else {
-					for (const op of spec.ops[this.frame.id] ?? []) this.perform(op, "system", ctx);
-				}
-			}
-			this.throwAt("system", i);
-		} catch (error) {
-			this.memberThrew(i);
-			throw error;
+		for (const s of spec.sets) {
+			if (!this.lets(s, i))
+				this.differ("a member of a set", `system ${i} ran, and set ${s} holds it back`);
 		}
+		if (!this.frame.fail?.late) this.throwAt("system", i);
+		for (const step of spec.order) {
+			if (step === "look") {
+				for (const look of spec.looks) this.look(look, state.base, "a system", ctx);
+			} else {
+				for (const op of spec.ops[this.frame.id] ?? []) this.perform(op, "system", ctx);
+			}
+		}
+		this.throwAt("system", i);
 		state.base = this.base();
 		this.memberRan(i);
 	}
@@ -356,7 +393,13 @@ export class World {
 			this.flushed = true;
 			if (phase === "FIXED_UPDATE") this.met("a second fixed step");
 		}
-		this.moved = [];
+		if (this.phase !== null) this.checkSets();
+		for (const set of this.state.sets) {
+			set.asked = null;
+			set.read = null;
+			set.open = [];
+			set.ran = [];
+		}
 		this.phase = phase;
 		if (phase === "PRE_UPDATE") this.drain();
 	}
@@ -786,8 +829,10 @@ export class World {
 		const reader = `changed() in ${where}`;
 		const call = `${showQuery(query)}.changed(${names.join(", ")})`;
 		const see = (arch) => {
-			// The last enabled entity can go and leave an empty walk, which reports nobody.
-			if (arch.entityCount === 0) return;
+			if (arch.entityCount === 0) {
+				this.differ(`an empty visit of ${reader}`, `${call} gave an archetype with no rows`);
+				return;
+			}
 			const e = ledger.live.get(this.keyOf.get(arch.entityIds[0]));
 			const group = e === undefined ? "?" : ledger.group(e);
 			this.members(arch, group, query, reader);
@@ -899,7 +944,7 @@ export class World {
 		ledger.write(key, name, how === "cursor" ? "a cursor" : how, { value });
 	}
 
-	mut({ name, mode: wanted, step }, ctx) {
+	mut({ name, mode: wanted, step, flushFor }, ctx) {
 		const { ledger, spec } = this;
 		const def = this.def[name];
 		let mode = wanted;
@@ -912,6 +957,7 @@ export class World {
 		const groups = [];
 		const rows = [];
 		this.all[name].forEachColumns((cols, count) => {
+			if (flushFor !== undefined && groups.length === 0) this.flushInLoop(name, flushFor, ctx);
 			const ticks = why === "ticksMut" ? cols.ticksMut(def) : null;
 			const x = mode === "idleTicks" ? null : cols.mut(def).x;
 			groups.push(ledger.group(ledger.live.get(this.keyOf.get(cols.arch.entityIds[0]))));
@@ -928,6 +974,18 @@ export class World {
 			if (mode === "mark") ctx.markChanged(this.ids.get(key), def);
 			ledger.write(key, name, why, { value, record: mode !== "raw" });
 		}
+	}
+
+	/** Moves an entity that the loop does not walk, so observers run before the loop takes
+	 * its columns. */
+	flushInLoop(name, near, ctx) {
+		if (this.waiting.length > 0) return;
+		const tag = name === "T" ? "D" : "T";
+		const op = near % 2 === 0 ? "drop" : "add";
+		this.perform({ op, key: near, names: [tag], how: "commands", apart: name }, "system", ctx);
+		if (this.waiting.length === 0) return;
+		this.perform({ op: "flush" }, "system", ctx);
+		this.met("a flush in a loop");
 	}
 
 	values(names) {
@@ -1026,7 +1084,10 @@ export class World {
 			off: () => true,
 			kill: () => true
 		}[op.op];
-		const key = this.choose(op, (e, k) => fits(e, k) && !this.busy(k));
+		const key = this.choose(
+			op,
+			(e, k) => fits(e, k) && !this.busy(k) && !(op.apart !== undefined && e.held.has(op.apart))
+		);
 		if (key === null) return;
 		const id = ids.get(key);
 		const { held } = ledger.live.get(key);
@@ -1130,7 +1191,7 @@ export class World {
 		this.hostLooks(frame.before);
 		const kept = frame.transact ? this.keep() : null;
 		const mark = this.waiting.length;
-		Object.assign(this, { phase: null, flushed: false, faulted: false, thrown: false, moved: [] });
+		Object.assign(this, { phase: null, flushed: false, faulted: false, thrown: false });
 		this.rolledBack = false;
 		this.inUpdate = true;
 		let threw = false;
@@ -1150,6 +1211,7 @@ export class World {
 			this.waiting = this.faulted || this.flushed ? [] : this.waiting.slice(0, mark);
 			this.round = null;
 		}
+		if (!threw && this.phase !== null) this.checkSets();
 		// An update that threw did not end, so the last one that ended is the one before it.
 		const { host } = this.state;
 		this.state.host = [host[1], threw ? host[1] : this.base()];
