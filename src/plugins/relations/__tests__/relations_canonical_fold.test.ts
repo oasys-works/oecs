@@ -125,8 +125,8 @@ describe("relations canonical fold, single source of truth", () => {
 
 	it("compactRelations reclaims dead-target reverse entries without changing stateHash or pairsOf", () => {
 		const store = capStore({ deterministic: true });
-		const Likes = store.relations.registerRelation({ multi: true }); // default orphan policy
-		const Targets = store.relations.registerRelation({ exclusive: true }); // default orphan policy
+		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" });
+		const Targets = store.relations.registerRelation({ exclusive: true, onDeleteTarget: "keep" });
 		const s0 = store.createEntity();
 		const s1 = store.createEntity();
 		const victim = store.createEntity();
@@ -136,7 +136,7 @@ describe("relations canonical fold, single source of truth", () => {
 		store.relations.addRelation(s0, Likes, survivor);
 		store.relations.addRelation(s1, Targets, victim);
 
-		// Destroy the shared target. Under `orphan` (the default), the forward
+		// Destroy the shared target. Under `keep` (the default), the forward
 		// links + reverse entries are left dangling. This is the accumulation
 		// `compactRelations` exists to reclaim.
 		store.destroyEntity(victim);

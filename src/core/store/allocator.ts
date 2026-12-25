@@ -70,15 +70,8 @@ export interface BufferAllocator {
 	 * The allocator reserves the whole cap in one buffer at the first call, and
 	 * the buffer never grows.
 	 *
-	 * `byteLength` then holds the cap and not the used size, so the tail cursor
-	 * for a new column region must come from the header `capacity` instead. See
-	 * `tailCursorBytes`. An allocator that grows its buffer to the live extent
-	 * omits this marker, because for it `byteLength` is the tail.
-	 *
-	 * This is a property of the allocator and not of the buffer class. The heap
-	 * profile reserves a fixed `ArrayBuffer`, and `fixedSabAllocator` reserves a
-	 * fixed `SharedArrayBuffer` for the same reason. Both need the same tail
-	 * rule.
+	 * Bytes that the store did not use yet are then still zero, so a new column
+	 * region needs no clearing.
 	 */
 	readonly reservedAtCap?: boolean;
 }
@@ -124,6 +117,47 @@ export class StoreCapExceededError extends Error {
 	}
 }
 
+type ByteRanges = readonly (readonly [from: number, to: number])[];
+
+type InternalAllocator = InPlaceBufferAllocator & {
+	readonly limitBytes?: number;
+	readonly foreignPages?: () => ByteRanges;
+};
+
+/** Stops `inner` at `limitBytes`, counted from byte 0 of the backing. */
+export function limitAllocator(
+	inner: InPlaceBufferAllocator,
+	limitBytes: number
+): InPlaceBufferAllocator {
+	const alloc = (bytes: number): ArrayBufferLike => {
+		if (bytes > limitBytes) {
+			throw new StoreCapExceededError(
+				`the world needs its backing to be ${bytes} bytes long, and the limit is ${limitBytes}`,
+				bytes,
+				limitBytes
+			);
+		}
+		return inner(bytes);
+	};
+	const limited: InternalAllocator = Object.assign(alloc, {
+		isInPlace: true as const,
+		reservedAtCap: inner.reservedAtCap === true,
+		limitBytes,
+		foreignPages: (inner as InternalAllocator).foreignPages
+	});
+	return limited;
+}
+
+/** The byte ceiling that the allocator has, or `null` when it does not say. */
+export function allocatorLimit(allocator: BufferAllocator): number | null {
+	return (allocator as InternalAllocator).limitBytes ?? null;
+}
+
+/** The bytes of the backing that something else added. Only a `WebAssembly.Memory` can have them. */
+export function foreignPages(allocator: BufferAllocator): ByteRanges {
+	return (allocator as InternalAllocator).foreignPages?.() ?? [];
+}
+
 /** Thrown when a **SAB-producing** allocator runs in an environment that
  * doesn't expose `SharedArrayBuffer`. The fix is environment-level (the host
  * must serve the page cross-origin isolated, or be a runtime like Bun that
@@ -161,6 +195,18 @@ export const DEFAULT_SAB_ALLOCATOR: BufferAllocator = (bytes) => {
 	return new SharedArrayBuffer(bytes);
 };
 
+/** First byte offset the SAB layout math cannot represent: 2³¹.
+ *
+ * `alignUp` rounds with `& ~(align-1)`, and JS bitwise operators coerce
+ * their operands to **signed** 32-bit integers (`ToInt32`). Once an offset
+ * reaches 2³¹ the result wraps to a negative number (or, for some inputs, a
+ * misaligned positive one), which then flows straight into
+ * `new Uint8Array(buffer, byte_off, …)`, either a thrown `RangeError` deep in
+ * the TypedArray ctor or, worse, a silently wrong view overlapping another
+ * column. It is the default cap of a world, and the layout step guards it
+ * explicitly, because a caller's own allocator can give more. */
+export const STORE_MAX_BYTE_OFFSET = 2 ** 31;
+
 /** WASM linear-memory page size. `memory.grow(n)` adds `n` of these. */
 const WASM_PAGE_BYTES = 64 * 1024;
 
@@ -173,6 +219,21 @@ interface BufferStrategy {
 	growTo(buffer: ArrayBufferLike, byteLength: number): void;
 }
 
+/** Below this a refusal means that the runtime has no memory left. */
+const LEAST_RESERVED_BYTES = 4 * 1024 * 1024;
+
+/** What a store can address, or as much of it as the runtime grants. Chrome gives all fixed
+ * buffers of a page about 16 GiB together, and a phone can refuse one large buffer. */
+function reserveMost(strategy: BufferStrategy): { buffer: ArrayBufferLike; maxBytes: number } {
+	for (let maxBytes = STORE_MAX_BYTE_OFFSET; ; maxBytes /= 2) {
+		try {
+			return { buffer: strategy.create(0, maxBytes), maxBytes };
+		} catch (error) {
+			if (!(error instanceof RangeError) || maxBytes <= LEAST_RESERVED_BYTES) throw error;
+		}
+	}
+}
+
 /** One home for the single-buffer allocators: the first call allocates the
  * backing (a resizable SAB grown via `.grow()` for `growableSabAllocator`, a
  * fixed `ArrayBuffer` reserved at `maxBytes` for `heapArrayBufferAllocator`,
@@ -183,24 +244,24 @@ interface BufferStrategy {
 function createSingleBufferAllocator(
 	label: string,
 	strategy: BufferStrategy,
-	maxBytes: number,
+	givenMaxBytes: number | undefined,
 	/** True when `create` reserves the whole cap and `growTo` never fires. See
 	 * `BufferAllocator.reservedAtCap`. */
 	reservedAtCap = false
 ): InPlaceBufferAllocator {
-	if (maxBytes <= 0 || !Number.isInteger(maxBytes)) {
-		throw new Error(`${label}: maxBytes must be a positive integer (got ${maxBytes})`);
+	if (givenMaxBytes !== undefined && (givenMaxBytes <= 0 || !Number.isInteger(givenMaxBytes))) {
+		throw new Error(`${label}: maxBytes must be a positive integer (got ${givenMaxBytes})`);
 	}
-	let buffer: ArrayBufferLike | null = null;
+	const most = givenMaxBytes === undefined ? reserveMost(strategy) : null;
+	const maxBytes = most?.maxBytes ?? givenMaxBytes!;
+	let buffer: ArrayBufferLike | null = most?.buffer ?? null;
 	const alloc = (bytes: number): ArrayBufferLike => {
 		if (bytes > maxBytes) {
 			// By design: the cap is a hard ceiling, not a soft target. We do
-			// not fall back to a fresh allocator or compact here. A real
-			// workload sits far below the default cap, and its columns stop
-			// growing, so reaching this throw means something upstream creates
-			// entities without bound, or `maxBytes` was set too low for an
-			// intentionally huge world. Treat it as a fatal to diagnose, not a
-			// limit to route around.
+			// not fall back to a fresh allocator or compact here. Reaching this
+			// throw means something upstream creates entities without bound, or
+			// `maxBytes` was set too low for an intentionally huge world. Treat
+			// it as a fatal to diagnose, not a limit to route around.
 			throw new StoreCapExceededError(
 				`${label}: requested ${bytes} bytes exceeds the by-design ` +
 					`maxBytes cap of ${maxBytes}. This is a hard ceiling with no ` +
@@ -222,10 +283,8 @@ function createSingleBufferAllocator(
 	};
 	// `isInPlace` lets `extendColumnStore` detect the growable path.
 	Object.defineProperty(alloc, "isInPlace", { value: true, enumerable: true });
-	// `reservedAtCap` tells the tail cursor where the live extent ends. A
-	// reserved buffer holds the cap in its `byteLength`, so the header
-	// `capacity` is the tail instead.
 	Object.defineProperty(alloc, "reservedAtCap", { value: reservedAtCap, enumerable: true });
+	Object.defineProperty(alloc, "limitBytes", { value: maxBytes, enumerable: true });
 	return alloc as InPlaceBufferAllocator;
 }
 
@@ -255,29 +314,12 @@ function createSingleBufferAllocator(
  * Sizing: `maxBytes` is committed *virtual* memory, not resident ram,
  * physical pages fault in lazily as the SAB actually grows. A larger cap costs
  * more time per allocation than a smaller one, because V8 does per-byte
- * bookkeeping when it constructs the buffer. A caller with a bigger world can
- * pass a larger cap. A caller that stays under the 256 MiB default keeps the
- * quicker Store construction.
+ * bookkeeping when it constructs the buffer. Without `maxBytes` the cap is what
+ * a store can address, 2 GiB, or less when the runtime refuses that much.
  *
- * The 256 MiB default is a hard design ceiling, not a soft target, and
- * exceeding it is intended to be fatal. There is deliberately no
- * grow-beyond-cap fallback or compaction pass (see the loud
- * note at the `bytes > maxBytes` throw below). If you are here because
- * a workload died at the cap and you are tempted to add a fresh-allocator
- * realloc fallback: don't. The cap is structurally out of reach for a real
- * workload.
- *
- * Why it is out of reach. The entity-index region dominates the footprint, and
- * it is a virtual reservation of `ENTITY_INDEX_DEFAULT_CAPACITY` (1<<20) slots
- * of `ENTITY_INDEX_BYTES_PER_SLOT` each, of which only the touched pages are
- * resident. Live column data is a small part beside it, because an archetype
- * is prewarmed at `DEFAULT_COLUMN_CAPACITY` rows and a real world stays inside
- * that, so a column grow never fires on the hot path. The entity-id space caps
- * live entities at `1<<20` (the 20-bit index in `EntityID`). Even at that
- * ceiling, the columns plus the index still land under the default cap. You
- * cannot reach the cap without first exhausting the entity-id space. Hitting
- * it therefore signals a real defect upstream (runaway entity creation), not a
- * sizing shortfall to paper over.
+ * The cap is a hard ceiling, not a soft target, and exceeding it is intended
+ * to be fatal. There is deliberately no grow-beyond-cap fallback or compaction
+ * pass (see the loud note at the `bytes > maxBytes` throw above).
  *
  * Cited verification: a Bun runtime check
  * confirms `new Int32Array(buffer, off, len)` retains identical byteOffset,
@@ -288,7 +330,7 @@ function createSingleBufferAllocator(
  * registration, keeps existing column views valid so
  * `refreshViews` is a no-op for old archetypes.
  */
-export function growableSabAllocator(maxBytes: number = 256 * 1024 * 1024): InPlaceBufferAllocator {
+export function growableSabAllocator(maxBytes?: number): InPlaceBufferAllocator {
 	// Fail fast (at construction, not first grow) in a SAB-less runtime. This
 	// allocator produces SharedArrayBuffers. The heap profile uses
 	// `heapArrayBufferAllocator` instead and never reaches here. The guard
@@ -350,18 +392,16 @@ export function growableSabAllocator(maxBytes: number = 256 * 1024 * 1024): InPl
  *     lazily (untouched pages cost no RSS), exactly like the resizable buffer's
  *     `maxByteLength` reservation. A large reservation on a small world stays
  *     small in resident memory, the same as the old resizable buffer.
- *   - same 256 MiB default cap with hard-ceiling semantics: a request
- *     past `maxBytes` throws `StoreCapExceededError`, runaway growth signal,
- *     not a limit to route around.
+ *   - same default cap and hard-ceiling semantics: a request past `maxBytes`
+ *     throws `StoreCapExceededError`, runaway growth signal, not a limit to
+ *     route around.
  *
  * Why a non-shared buffer suffices: `Atomics` live only on the cross-thread
  * command, event and action rings, never on the core store path, so a single-process
  * world needs no sharing. `stateHash` determinism works here too. FNV1a over
  * column bytes is backing-agnostic.
  */
-export function heapArrayBufferAllocator(
-	maxBytes: number = 256 * 1024 * 1024
-): InPlaceBufferAllocator {
+export function heapArrayBufferAllocator(maxBytes?: number): InPlaceBufferAllocator {
 	return createSingleBufferAllocator(
 		"heapArrayBufferAllocator",
 		{
@@ -406,14 +446,13 @@ export function heapArrayBufferAllocator(
  * buffer is shared, so a worker or a WASM module reads the same bytes, and it
  * never moves, so views built over it stay valid. Growth still works the way
  * the heap profile's does, the store relocates columns to the tail *within*
- * the reserved buffer, and the tail comes from the header `capacity` because
- * `reservedAtCap` says `byteLength` is the cap.
+ * the reserved buffer.
  *
  * The trade: the cap is reserved at construction instead of growing into. That
  * is address space and not resident memory, the same as the heap profile's
  * reservation.
  */
-export function fixedSabAllocator(maxBytes: number = 256 * 1024 * 1024): InPlaceBufferAllocator {
+export function fixedSabAllocator(maxBytes?: number): InPlaceBufferAllocator {
 	if (typeof SharedArrayBuffer === "undefined") throw new SabUnavailableError();
 	return createSingleBufferAllocator(
 		"fixedSabAllocator",
@@ -449,15 +488,8 @@ export function fixedSabAllocator(maxBytes: number = 256 * 1024 * 1024): InPlace
  * world costs what the heap profile costs on every runtime tested, so
  * `fixedSabAllocator` is no remedy here and none is needed.
  *
- * This is the **opt-in storage backing for the WASM path**. A consumer
- * that attaches a WASM `ComputeBackend` passes
- * `bufferAllocator: wasmMemoryAllocator(memory)` so the module's systems read
- * and write the same bytes the host's columns live in, zero-copy across the FFI
- * boundary. A pure-TS world omits `bufferAllocator`
- * and gets the default, `DEFAULT_SAB_ALLOCATOR`, a fresh `SharedArrayBuffer`
- * per alloc. Or it opts into `growableSabAllocator` for the in-place fast path,
- * with no WASM module at all. "The SAB is the WebAssembly.Memory" is thus a
- * property the WASM backend opts into, paid for only when WASM is in use.
+ * `memory: { backing: { wasm: { memory } } }` makes this allocator. It is opt-in,
+ * because a world without a WASM module needs no `WebAssembly.Memory`.
  *
  * After `memory.grow()` on a *shared* memory, `memory.buffer` returns a
  * new `SharedArrayBuffer` reference, but **TypedArrays and DataViews
@@ -497,23 +529,34 @@ export function wasmMemoryAllocator(memory: WebAssembly.Memory): InPlaceBufferAl
 	// but is a `SharedArrayBuffer` at runtime (validated above). The cast is
 	// localised here so the rest of the SAB layer is SAB-only.
 	const bufferAsSab = (): SharedArrayBuffer => memory.buffer as unknown as SharedArrayBuffer;
+	// A module can call `memory.grow` itself, and the pages it adds are its own.
+	const foreign: [from: number, to: number][] = [];
+	let known = memory.buffer.byteLength;
+	const findForeign = (): ByteRanges => {
+		const length = memory.buffer.byteLength;
+		if (length > known) foreign.push([known, length]);
+		known = length;
+		return foreign;
+	};
 	const alloc = (bytes: number): SharedArrayBuffer => {
-		const current = memory.buffer.byteLength;
+		findForeign();
+		const current = known;
 		if (bytes <= current) {
 			return bufferAsSab();
 		}
 		const additionalPages = Math.ceil((bytes - current) / WASM_PAGE_BYTES);
-		const growFailed = (cause?: unknown): Error =>
+		const growFailed = (cause?: unknown): Error => {
 			// The JS API doesn't expose the Memory's `maximum`, so the cap is
 			// reported as unknowable (`null`), the caller declared it at
 			// `new WebAssembly.Memory({ maximum })` time.
-			new StoreCapExceededError(
+			return new StoreCapExceededError(
 				`wasmMemoryAllocator: memory.grow(${additionalPages}) failed ` +
 					`(current=${current} bytes, requested=${bytes} bytes, maximum may be reached)`,
 				bytes,
 				null,
 				{ cause }
 			);
+		};
 		// The WebAssembly *JS API* (`WebAssembly.Memory.prototype.grow`) throws
 		// a RangeError when the grow would exceed `maximum`. It does not return
 		// -1. The -1 sentinel is the core wasm `memory.grow` *instruction*'s
@@ -530,6 +573,7 @@ export function wasmMemoryAllocator(memory: WebAssembly.Memory): InPlaceBufferAl
 		if (result === -1) {
 			throw growFailed();
 		}
+		known = memory.buffer.byteLength;
 		return bufferAsSab();
 	};
 	// Shared `WebAssembly.Memory` keeps the underlying linear memory
@@ -538,6 +582,9 @@ export function wasmMemoryAllocator(memory: WebAssembly.Memory): InPlaceBufferAl
 	// ref exposes. The SAB layer's `isInPlace` fast path relies on
 	// exactly that property (views survive grow), so set the marker.
 	// Closing this missed fast path removed a large mutation tax.
-	Object.defineProperty(alloc, "isInPlace", { value: true, enumerable: true });
-	return alloc as InPlaceBufferAllocator;
+	const allocator: InternalAllocator = Object.assign(alloc, {
+		isInPlace: true as const,
+		foreignPages: findForeign
+	});
+	return allocator;
 }

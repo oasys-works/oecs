@@ -17,18 +17,18 @@ function world() {
 		plugins: [snapshots(), observers()]
 	});
 	const Pos = ecs.registerComponent(["x"] as const, "i32");
-	const Cool = ecs.registerSparseComponent({ v: "i32" }, { name: "Cool" });
+	const Cool = ecs.registerComponent({ v: "i32" }, { storage: "sparse", name: "Cool" });
 	const fired: number[] = [];
 	ecs.observe(Cool, {
 		onSet: (eid) => fired.push(getEntityIndex(eid)),
 		granularity: "entity",
-		access: openAccess([], [], [Cool])
+		access: openAccess([Cool])
 	});
 	const ids: EntityID[] = [];
 	for (let i = 0; i < 5; i++) {
 		const e = ecs.spawn();
 		ecs.addComponent(e, Pos, { x: 0 });
-		ecs.addSparse(e, Cool, { v: 0 });
+		ecs.addComponent(e, Cool, { v: 0 });
 		ids.push(e);
 	}
 	return { ecs, Pos, Cool, ids, fired };
@@ -41,11 +41,11 @@ describe("a sparse component with an entity-level onSet", () => {
 	it("fires once for each entity a setSparseField wrote, in entity order, and not for an add", () => {
 		const { ecs, Cool, ids, fired } = world();
 		const sys = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
-				ctx.setSparseField(ids[3], Cool, "v", 1);
-				ctx.setSparseField(ids[1], Cool, "v", 2);
-				ctx.setSparseField(ids[1], Cool, "v", 3);
+				ctx.setField(ids[3], Cool, "v", 1);
+				ctx.setField(ids[1], Cool, "v", 2);
+				ctx.setField(ids[1], Cool, "v", 3);
 			}
 		});
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
@@ -61,12 +61,12 @@ describe("a sparse component with an entity-level onSet", () => {
 	it("records a mutable sparse cursor on each at, and a read-only one never", () => {
 		const { ecs, Cool, ids, fired } = world();
 		const sys = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
-				const w = ctx.sparseCursor(Cool);
+				const w = ctx.cursor(Cool);
 				w.at(ids[2]).v = 7;
 				w.at(ids[4]);
-				const r = ctx.sparseCursorRead(Cool);
+				const r = ctx.cursorRead(Cool);
 				void r.at(ids[0]).v;
 			}
 		});
@@ -78,12 +78,12 @@ describe("a sparse component with an entity-level onSet", () => {
 
 	it("records a host write between frames and fires once", () => {
 		const { ecs, Cool, ids, fired } = world();
-		const sys = ecs.registerSystem({ ...openAccess([], [], [Cool]), fn: () => {} });
+		const sys = ecs.registerSystem({ ...openAccess([Cool]), fn: () => {} });
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
 		ecs.startup();
 		ecs.update(1 / 60);
-		ecs.setSparseField(ids[0], Cool, "v", 9);
-		ecs.sparseCursor(Cool).at(ids[4]).v = 8;
+		ecs.setField(ids[0], Cool, "v", 9);
+		ecs.cursor(Cool).at(ids[4]).v = 8;
 		ecs.update(1 / 60);
 		expect(fired).toEqual(idx(ids, 0, 4));
 		fired.length = 0;
@@ -94,10 +94,10 @@ describe("a sparse component with an entity-level onSet", () => {
 	it("skips a disabled entity, and does not fire for one that left the component", () => {
 		const { ecs, Cool, ids, fired } = world();
 		const sys = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
-				ctx.setSparseField(ids[1], Cool, "v", 1);
-				ctx.setSparseField(ids[2], Cool, "v", 1);
+				ctx.setField(ids[1], Cool, "v", 1);
+				ctx.setField(ids[2], Cool, "v", 1);
 				ctx.removeSparse(ids[2], Cool);
 			}
 		});
@@ -108,16 +108,18 @@ describe("a sparse component with an entity-level onSet", () => {
 		expect(fired).toEqual([]);
 	});
 
-	it("does not fire for a member re-added into a slot with a stale tick", () => {
+	it("fires one time for a member written, removed and added again", () => {
 		const { ecs, Cool, ids, fired } = world();
-		const sys = ecs.registerSystem({ ...openAccess([], [], [Cool]), fn: () => {} });
+		const sys = ecs.registerSystem({ ...openAccess([Cool]), fn: () => {} });
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
 		ecs.startup();
-		ecs.setSparseField(ids[2], Cool, "v", 5);
-		ecs.removeSparse(ids[2], Cool);
-		ecs.addSparse(ids[2], Cool, { v: 6 });
+		ecs.setField(ids[2], Cool, "v", 5);
+		ecs.removeComponent(ids[2], Cool);
+		ecs.addComponent(ids[2], Cool, { v: 6 });
 		ecs.update(1 / 60);
-		expect(fired).toEqual([]);
+		expect(fired).toEqual([getEntityIndex(ids[2])]);
+		ecs.update(1 / 60);
+		expect(fired).toEqual([getEntityIndex(ids[2])]);
 	});
 
 	it("drops the pending records when the last observer is disposed", () => {
@@ -125,25 +127,25 @@ describe("a sparse component with an entity-level onSet", () => {
 			deterministic: true,
 			plugins: [snapshots(), observers()]
 		});
-		const Cool = ecs.registerSparseComponent({ v: "i32" });
+		const Cool = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		const first: number[] = [];
 		const h = ecs.observe(Cool, {
 			onSet: (eid) => first.push(getEntityIndex(eid)),
 			granularity: "entity",
-			access: openAccess([], [], [Cool])
+			access: openAccess([Cool])
 		});
 		const e = ecs.spawn();
-		ecs.addSparse(e, Cool, { v: 0 });
-		const sys = ecs.registerSystem({ ...openAccess([], [], [Cool]), fn: () => {} });
+		ecs.addComponent(e, Cool, { v: 0 });
+		const sys = ecs.registerSystem({ ...openAccess([Cool]), fn: () => {} });
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
 		ecs.startup();
-		ecs.setSparseField(e, Cool, "v", 1);
+		ecs.setField(e, Cool, "v", 1);
 		h.dispose();
 		const late: number[] = [];
 		ecs.observe(Cool, {
 			onSet: (eid) => late.push(getEntityIndex(eid)),
 			granularity: "entity",
-			access: openAccess([], [], [Cool])
+			access: openAccess([Cool])
 		});
 		ecs.update(1 / 60);
 		expect(first).toEqual([]);
@@ -155,18 +157,18 @@ describe("a sparse component with an entity-level onSet", () => {
 			deterministic: true,
 			plugins: [snapshots(), observers()]
 		});
-		const Cool = ecs.registerSparseComponent({ v: "i32" });
+		const Cool = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		const bad = () =>
 			ecs.observe(Cool as never, {
 				onAdd: () => {},
-				access: openAccess([], [], [Cool])
+				access: openAccess([Cool])
 			});
 		expect(bad).toThrow(expect.objectContaining({ category: ECS_ERROR.OBSERVER_INVALID_CONFIG }));
 		const arch = () =>
 			ecs.observe(Cool as never, {
 				onSet: () => {},
 				granularity: "archetype",
-				access: openAccess([], [], [Cool])
+				access: openAccess([Cool])
 			});
 		expect(arch).toThrow(expect.objectContaining({ category: ECS_ERROR.OBSERVER_INVALID_CONFIG }));
 	});
@@ -178,23 +180,23 @@ describe("sparseChanged, the row grain of a sparse component as a pull", () => {
 			deterministic: true,
 			plugins: [snapshots(), observers()]
 		});
-		const Cool = ecs.registerSparseComponent({ v: "i32" });
+		const Cool = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		ecs.trackRows(Cool);
 		ecs.trackRows(Cool);
 		const a = ecs.spawn();
 		const b = ecs.spawn();
-		ecs.addSparse(a, Cool, { v: 0 });
-		ecs.addSparse(b, Cool, { v: 0 });
+		ecs.addComponent(a, Cool, { v: 0 });
+		ecs.addComponent(b, Cool, { v: 0 });
 		let frame = 0;
 		const writer = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
-				if (frame === 1) ctx.setSparseField(a, Cool, "v", 1);
+				if (frame === 1) ctx.setField(a, Cool, "v", 1);
 			}
 		});
 		const seen: boolean[][] = [];
 		const reader = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
 				seen.push([ctx.sparseChanged(Cool, a), ctx.sparseChanged(Cool, b)]);
 			}
@@ -214,14 +216,14 @@ describe("sparseChanged, the row grain of a sparse component as a pull", () => {
 			deterministic: true,
 			plugins: [snapshots(), observers()]
 		});
-		const Cool = ecs.registerSparseComponent({ v: "i32" });
+		const Cool = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		const e = ecs.spawn();
 		const outside = ecs.spawn();
-		ecs.addSparse(e, Cool, { v: 0 });
+		ecs.addComponent(e, Cool, { v: 0 });
 		let threw: unknown = null;
 		let nonMember: boolean | null = null;
 		const sys = ecs.registerSystem({
-			...openAccess([], [], [Cool]),
+			...openAccess([Cool]),
 			fn: (ctx) => {
 				try {
 					ctx.sparseChanged(Cool, e);
@@ -229,7 +231,7 @@ describe("sparseChanged, the row grain of a sparse component as a pull", () => {
 					threw = err;
 				}
 				ecs.trackRows(Cool);
-				ecs.setSparseField(e, Cool, "v", 1);
+				ecs.setField(e, Cool, "v", 1);
 				nonMember = ctx.sparseChanged(Cool, outside);
 			}
 		});
@@ -242,12 +244,12 @@ describe("sparseChanged, the row grain of a sparse component as a pull", () => {
 
 	it("reports nothing a stamp before a sparse restore recorded", () => {
 		const { ecs, Cool, ids, fired } = world();
-		const sys = ecs.registerSystem({ ...openAccess([], [], [Cool]), fn: () => {} });
+		const sys = ecs.registerSystem({ ...openAccess([Cool]), fn: () => {} });
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
 		ecs.startup();
 		ecs.update(1 / 60);
 		const bytes = ecs.snapshots.captureSparse();
-		ecs.setSparseField(ids[3], Cool, "v", 4);
+		ecs.setField(ids[3], Cool, "v", 4);
 		ecs.snapshots.restoreSparse(bytes);
 		ecs.update(1 / 60);
 		expect(fired).toEqual([]);

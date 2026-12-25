@@ -9,6 +9,7 @@ import {
 	RETIRED_GENERATION,
 	type EntityID
 } from "../../entity";
+import { INITIAL_GENERATION } from "../../utils/constants";
 
 import type { ComponentDef, ComponentID } from "../../component";
 import { BitSet } from "../../../../type_primitives";
@@ -83,7 +84,7 @@ describe("Store", () => {
 	// Generation rollover and slot retirement
 	//=========================================================
 
-	// Drive slot 0 through every live generation (0..MAX_LIVE_GENERATION) so the
+	// Drive slot 0 through every live generation (INITIAL_GENERATION..MAX_LIVE_GENERATION) so the
 	// next destroy exhausts its counter. `destroy` cycles the slot one step, and
 	// the helper returns the freshly recreated handle occupying slot 0.
 	function churnSlotToExhaustion(
@@ -92,10 +93,10 @@ describe("Store", () => {
 	) {
 		let id = store.createEntity();
 		expect(getEntityIndex(id)).toBe(0);
-		expect(getEntityGeneration(id)).toBe(0);
+		expect(getEntityGeneration(id)).toBe(INITIAL_GENERATION);
 		const gen0Handle = id;
 
-		for (let g = 0; g < MAX_LIVE_GENERATION; g++) {
+		for (let g = INITIAL_GENERATION; g < MAX_LIVE_GENERATION; g++) {
 			expect(getEntityIndex(id)).toBe(0);
 			expect(getEntityGeneration(id)).toBe(g);
 			destroy(store, id);

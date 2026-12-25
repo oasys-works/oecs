@@ -9,7 +9,7 @@
  * scheduled-system table and the warn sink, travel as parameters, and nothing
  * here holds a `Schedule`.
  *
- * `PhasePlan` is the shape `_runPhase` walks. Its two fields are index
+ * `PhasePlan` is the shape `_runPhase` walks. `sorted` and `slots` are index
  * aligned, and the loop reads `sorted[i]` and `slots[i]` under one loop guard.
  * Change one field and change the other.
  *
@@ -31,6 +31,7 @@ import { DEV } from "../../dev_flag";
 export interface PhasePlan {
 	readonly sorted: SystemDescriptor[];
 	readonly slots: Int32Array;
+	readonly setMembers: ReadonlyMap<SystemSet, SetMembers>;
 }
 
 export interface SystemNode {
@@ -43,6 +44,20 @@ export interface SystemNode {
 	conditions: readonly RunCondition[];
 	/** Sets this system belongs to. */
 	sets: readonly SystemSet[];
+	/** For each of `sets`, the change tick of the look that last let this system run. */
+	seen: number[];
+	/** For each of `sets`, the look of this phase run: its change tick, 0 for a set with no
+	 * condition, and -1 when it holds the system back. */
+	looks: number[];
+}
+
+/** The systems of one set in one phase, which share the moment of a look. */
+export interface SetMembers {
+	readonly nodes: SystemNode[];
+	/** The place of the set in `sets` of each node. */
+	readonly at: number[];
+	/** The phase run of the last look. */
+	run: number;
 }
 
 /** One set's accumulated ordering, as `configureSet` builds it. A `Set` and not
@@ -50,6 +65,18 @@ export interface SystemNode {
 export interface SetOrdering {
 	before: Set<SystemOrderingTarget>;
 	after: Set<SystemOrderingTarget>;
+}
+
+export function membersBySet(nodes: readonly SystemNode[]): Map<SystemSet, SetMembers> {
+	const bySet = new Map<SystemSet, SetMembers>();
+	for (const node of nodes)
+		for (let s = 0; s < node.sets.length; s++) {
+			let members = bySet.get(node.sets[s]);
+			if (members === undefined) bySet.set(node.sets[s], (members = { nodes: [], at: [], run: 0 }));
+			members.nodes.push(node);
+			members.at.push(s);
+		}
+	return bySet;
 }
 
 /**

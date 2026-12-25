@@ -13,7 +13,8 @@
  ***/
 
 import { COMPONENT_MASK_WORDS } from "../../core/store/vendored_abi/abi";
-import type { ComponentDef } from "../../core/ecs/component";
+import { isSparseDef, type ComponentDef } from "../../core/ecs/component";
+import { componentLabel } from "../../core/ecs/debug_names";
 import type { Query } from "../../core/ecs/query";
 import type { ParallelConfig, SystemConfig } from "../../core/ecs/system";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
@@ -53,6 +54,7 @@ export interface ParallelPlan {
 	readonly query: Query<any>;
 	readonly include: Uint32Array;
 	readonly exclude: Uint32Array | null;
+	readonly anyOf: Uint32Array | null;
 	/** `(component_id, field_id)` pairs, flat, in the kernel's argument order. */
 	readonly specs: Int32Array;
 	readonly minRows: number;
@@ -124,33 +126,63 @@ function excludeWords(query: Query<any>): Uint32Array | null {
 	return words === null ? null : maskWords(words);
 }
 
+function anyOfWords(query: Query<any>): Uint32Array | null {
+	const mask = query["_anyOf"];
+	return mask === null ? null : maskWords(mask.words);
+}
+
 /** The declarations a worker cannot serve, each with the field that names it. */
 const REFUSED: readonly (readonly [keyof SystemConfig, string])[] = [
 	["spawns", "a worker makes no structural change"],
+	["removes", "a worker makes no structural change"],
 	["despawns", "a worker makes no structural change"],
 	["transitions", "a worker makes no structural change"],
 	["resourceReads", "a resource is a main-thread value"],
 	["resourceWrites", "a resource is a main-thread value"],
-	["sparseReads", "a sparse store is a main-thread object"],
-	["sparseWrites", "a sparse store is a main-thread object"],
 	["relationReads", "a relation store is a main-thread object"],
-	["relationWrites", "a relation store is a main-thread object"]
+	["relationWrites", "a relation store is a main-thread object"],
+	["domainReads", "a plugin's own state is a main-thread object"],
+	["domainWrites", "a plugin's own state is a main-thread object"]
 ];
+
+function label(config: SystemConfig): string {
+	return config.name !== undefined ? `system '${config.name}'` : "a parallel system";
+}
+
+/**
+ * Refuse a query with a term that the workers would ignore. Runs in every
+ * build, because the pass would write rows that the query leaves out, and only
+ * above `minRows`.
+ */
+export function assertParallelQuery(config: SystemConfig, query: Query<any>): void {
+	const terms = query.terms;
+	if (
+		terms.sparseIncludes.length > 0 ||
+		terms.sparseExcludes.length > 0 ||
+		terms.relationIncludes.length > 0 ||
+		terms.relationExcludes.length > 0 ||
+		terms.hierarchyTerm !== null ||
+		terms.includesDisabled ||
+		terms.archetypeTerms.length > 0
+	) {
+		throw new ECSError(
+			ECS_ERROR.PARALLEL_ACCESS,
+			`${label(config)} runs over a query that carries a sparse, relation, hierarchy, where or disabled term, and a worker resolves a query from the archetype masks alone. Give it a query whose only terms are .and, .or, .not and .optional.`
+		);
+	}
+}
 
 /**
  * Refuse a parallel config a worker cannot serve. Dev guard, and it runs at
  * registration so the fault names the config instead of a frame.
- *
- * `query` is the resolved first query, because the dense-only rule is a
- * property of the query and not of the declaration list.
  */
 export function assertParallelConfig(config: SystemConfig, query: Query<any>): void {
 	const parallel = config.parallel as ParallelConfig;
-	const who = config.name !== undefined ? `system '${config.name}'` : "a parallel system";
+	const who = label(config);
 
 	for (const [field, why] of REFUSED) {
-		const value = config[field] as readonly unknown[] | undefined;
-		if (value !== undefined && value.length > 0) {
+		const value = config[field] as readonly unknown[] | boolean | undefined;
+		if (value === true || (Array.isArray(value) && value.length > 0)) {
 			throw new ECSError(
 				ECS_ERROR.PARALLEL_ACCESS,
 				`${who} declares '${field}' beside 'parallel', and ${why}. Drop the declaration, or run the system sequentially.`
@@ -176,19 +208,13 @@ export function assertParallelConfig(config: SystemConfig, query: Query<any>): v
 		);
 	}
 
-	const terms = query.terms;
-	if (
-		terms.sparseIncludes.length > 0 ||
-		terms.sparseExcludes.length > 0 ||
-		terms.relationIncludes.length > 0 ||
-		terms.relationExcludes.length > 0 ||
-		terms.hierarchyTerm !== null ||
-		terms.includesDisabled
-	) {
-		throw new ECSError(
-			ECS_ERROR.PARALLEL_ACCESS,
-			`${who} runs over a query that carries a sparse, relation, hierarchy or disabled term, and a worker resolves a query from the archetype masks alone. Give it a query whose only terms are .and and .not.`
-		);
+	for (const def of [...config.reads, ...config.writes]) {
+		if (isSparseDef(def)) {
+			throw new ECSError(
+				ECS_ERROR.PARALLEL_ACCESS,
+				`${who} declares ${componentLabel(def)} beside 'parallel', and a sparse store is a main-thread object. Drop the declaration, or run the system sequentially.`
+			);
+		}
 	}
 
 	const declared = new Set<number>();
@@ -278,6 +304,7 @@ export function createParallelPlan(
 		query,
 		include: maskWords(query.include.words),
 		exclude: excludeWords(query),
+		anyOf: anyOfWords(query),
 		specs,
 		minRows: parallel.minRows ?? DEFAULT_PARALLEL_MIN_ROWS,
 		writes,

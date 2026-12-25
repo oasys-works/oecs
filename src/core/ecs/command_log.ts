@@ -10,7 +10,7 @@
  *
  * Two pieces:
  *   - {@link HostCommandRecorder}, a {@link HostCommandSink} the apply system
- *     feeds (wire it via `installHostCommandSeam(world, { recorder })`). It
+ *     feeds (wire it via `installHostCommands(world, { recorder })`). It
  *     buckets commands by tick, separating seed-time (PRE_STARTUP) drains from
  *     per-frame (PRE_UPDATE) drains, and captures both transports (typed queue +
  *     `onCommand`-bound ring ops) since both flow through the one apply path.
@@ -38,6 +38,8 @@
  * See `docs/api/host-write-seam.md`.
  */
 import { asComponentId, createComponentDef, type ComponentDef } from "./component";
+import { getEntityGeneration } from "./entity";
+import { INITIAL_GENERATION } from "./utils/constants";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import type { ECS } from "./ecs";
 import type { HostCommand, HostCommandQueue, HostCommandSink } from "./host_commands";
@@ -92,7 +94,7 @@ interface MutableTick {
 /**
  * The record side of record and replay: a {@link HostCommandSink} the apply system
  * feeds. Construct one with the session `seed`, hand it to
- * `installHostCommandSeam(world, { recorder })`, and it accumulates the
+ * `installHostCommands(world, { recorder })`, and it accumulates the
  * command stream as the ECS ticks. Read it back with {@link log} (a live view,
  * ready to {@link serializeCommandLog serialize}).
  *
@@ -133,6 +135,17 @@ export class HostCommandRecorder implements HostCommandSink {
 	readonly record = (cmd: HostCommand): void => {
 		this._sink.push(stripOnSpawned(cmd));
 	};
+
+	save(): () => void {
+		const { _sink: sink, _ticks: ticks } = this;
+		const tickCount = ticks.length;
+		const commandCount = sink.length;
+		return () => {
+			ticks.length = tickCount;
+			sink.length = commandCount;
+			this._sink = sink;
+		};
+	}
 
 	/** A live {@link CommandLog} view over the accumulated stream, not a copy.
 	 * Serialize it (which deep-copies through JSON) before mutating the world
@@ -235,7 +248,7 @@ export interface ReplayOptions {
  * session tick-for-tick. `world` must be fresh and not yet started, built
  * identically to the recorded run (same components registered in the same order,
  * same systems, same `seed` from `log.seed`) and seam-installed, pass the
- * `HostCommandQueue` `installHostCommandSeam` returned as `queue`. The driver
+ * `HostCommandQueue` `installHostCommands` returned as `queue`. The driver
  * owns startup: it enqueues the seed-time commands, calls `ecs.startup()`
  * (which drains them at PRE_STARTUP), then for each recorded tick enqueues that
  * tick's commands and calls `ecs.update(dt)` with the recorded `dt`.
@@ -252,6 +265,14 @@ export function replayCommandLog(
 	log: CommandLog,
 	opts?: ReplayOptions
 ): ReplayResult {
+	for (const cmd of [log.startup, ...log.ticks.map((t) => t.commands)].flat()) {
+		if (!("eid" in cmd) || getEntityGeneration(cmd.eid) >= INITIAL_GENERATION) continue;
+		throw new ECSError(
+			ECS_ERROR.ENTITY_NOT_ALIVE,
+			`replayCommandLog: the ${cmd.kind} command names entity ${cmd.eid}, an id that this version never gives out. The log was recorded by an older version of oecs, and its commands would not find their entities. Record the session again, or replay it with the version that recorded it`,
+			{ entity: cmd.eid }
+		);
+	}
 	// Seed-time edits drain at PRE_STARTUP, enqueue them before startup so the
 	// PRE_STARTUP apply-system head drains them, exactly as the original did.
 	for (const cmd of log.startup) queue.push(cmd);

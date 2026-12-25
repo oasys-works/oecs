@@ -1,0 +1,63 @@
+import { defineConfig } from "vitest/config";
+import fs from "fs";
+import path from "path";
+
+const root = path.resolve(__dirname, "../..");
+const alias = Object.fromEntries(
+	fs
+		.readdirSync(path.join(root, "src"), { withFileTypes: true })
+		.filter((dirent) => dirent.isDirectory())
+		.map((dirent) => [dirent.name, path.join(root, "src", dirent.name)])
+);
+
+const project = (name: string, dev: boolean) => ({
+	define: { __DEV__: dev },
+	test: {
+		name,
+		root,
+		environment: "node" as const,
+		include: [
+			"bench/api-audit/*.test.ts",
+			"src/core/ecs/__tests__/integration/after_error.test.ts",
+			"src/core/ecs/__tests__/integration/entity_id_values.test.ts",
+			"src/core/ecs/__tests__/integration/enable_is_a_change.test.ts",
+			"src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts",
+			"src/core/ecs/__tests__/integration/backend_writes_are_changes.test.ts",
+			"src/core/ecs/__tests__/integration/mark_changed_grains.test.ts",
+			"src/core/ecs/__tests__/integration/entity_set_modes.test.ts",
+			"src/core/ecs/__tests__/integration/field_calls_check_the_id.test.ts",
+			"src/core/ecs/__tests__/integration/disabled_without_components.test.ts",
+			"src/core/ecs/__tests__/integration/nested_disabled_walks.test.ts",
+			"src/core/ecs/__tests__/integration/query_filter_and_identity.test.ts",
+			"src/core/ecs/__tests__/integration/memory_limit.test.ts",
+			"src/core/ecs/__tests__/integration/memory_grown_outside.test.ts",
+			"src/core/ecs/__tests__/integration/wasm_memory_low_bytes.test.ts",
+			"src/core/ecs/__tests__/integration/slot_retirement.test.ts",
+			"src/core/ecs/__tests__/integration/refused_archetype.test.ts",
+			"src/core/ecs/__tests__/integration/refused_call_steps.test.ts",
+			"src/core/ecs/__tests__/integration/flush_moves_store.test.ts",
+			"src/core/ecs/__tests__/integration/free_slot_ids.test.ts",
+			"src/core/ecs/__tests__/integration/host_queue_copies_values.test.ts",
+			"src/core/ecs/__tests__/integration/values_read_before_move.test.ts",
+			"src/core/ecs/__tests__/integration/values_getter_changes_world.test.ts",
+			"src/core/ecs/__tests__/integration/values_from_another_component.test.ts",
+			"src/core/ecs/__tests__/integration/run_condition_clock.test.ts",
+			"src/core/ecs/__tests__/integration/host_changed.test.ts",
+			"src/plugins/observers/__tests__/observer_clock.test.ts",
+			"src/plugins/solid/__tests__/archetype_view_writes.test.ts",
+			"src/plugins/editor/__tests__/undo_restores.test.ts",
+			"src/plugins/snapshots/__tests__/restore_live_world.test.ts",
+			"src/plugins/solid/__tests__/change_grains.test.ts",
+			"src/plugins/solid/__tests__/set_drain_modes.test.ts",
+			"src/plugins/workers/__tests__/parallel_query_terms.test.ts",
+			"src/plugins/workers/__tests__/parallel_attach_races.test.ts",
+			"src/plugins/workers/__tests__/parallel_late_worker.test.ts",
+			"src/plugins/workers/__tests__/parallel_process_exit.test.ts",
+			"src/plugins/workers/__tests__/parallel_removed_system.test.ts"
+		],
+		testTimeout: 60000,
+		alias
+	}
+});
+
+export default defineConfig({ test: { projects: [project("dev", true), project("prod", false)] } });

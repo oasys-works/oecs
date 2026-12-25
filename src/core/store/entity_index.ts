@@ -13,19 +13,22 @@
  *
  *   [ length:    u32 ]   high-water index (count of slots ever issued)
  *   [ capacity:  u32 ]   backing-array length (slots × 1, not bytes)
- *   [ _pad0:     u32 ]   alignment pad to 16 bytes
+ *   [ limit:     u32 ]   the most live entities, 0 when it equals `capacity`
  *   [ _pad1:     u32 ]   ───
  *   [ generations[capacity]: i32 ]
  *   [ archetypes[capacity]:  i32 ]
  *   [ rows[capacity]:        i32 ]
  *
  * Sentinels:
- *   - `generations[i] = 0` (INITIAL_GENERATION) for never-used slots.
- *     Generation grows by 1 on every destroy. An `EntityID`'s generation
+ *   - `generations[i] = 0` for never-used slots, and INITIAL_GENERATION on
+ *     the first use. Generation grows by 1 on every destroy.
+ *     A free slot holds `~next`, the complement of its next generation, so
+ *     it is negative and agrees with no id. An `EntityID`'s generation
  *     field matches `generations[index]` iff it's still alive.
  *   - `archetypes[i] = -1` (UNASSIGNED) when the slot hasn't been placed
  *     into an archetype, or when the entity is destroyed.
  *   - `rows[i]      = -1` (`UNASSIGNED`) on a destroy, or when not placed.
+ *   - `rows[i]      = -2` (`UNPLACED_DISABLED`) when not placed and disabled.
  *
  * Field width: i32 (signed) on the TS side so `-1` round-trips through
  * `Int32Array` without unsigned coercion. A module reads i32 too. The bit
@@ -35,9 +38,9 @@
  *
  * Region placement: between command ring and descriptor region so the
  * offset is stable across descriptor growth and column-region growth (same
- * property the command ring gets). Grow path (when entityHighWater
- * exceeds `capacity`) uses `growColumnStore`, slow path, same as
- * descriptor-region overflow.
+ * property the command ring gets). When retired slots push `length` past
+ * `capacity`, `growEntityIndex` moves the region to the tail and republishes
+ * `entity_index_off`.
  *
  * A module reads the region with the symmetric reader: the header first,
  * then the two i32 arrays it names.
@@ -55,8 +58,10 @@ export const ENTITY_INDEX_BYTES_PER_SLOT = 12;
  * `SIM_ABI_VERSION` bump. */
 export const ENTITY_INDEX_HEADER_OFFSETS = {
 	length: 0,
-	capacity: 4
-	// 8..16: pad to 16-byte alignment so the i32 arrays start aligned.
+	capacity: 4,
+	// Was padding. A region of an older version reads 0 here.
+	limit: 8
+	// 12..16: pad to 16-byte alignment so the i32 arrays start aligned.
 } as const;
 
 /** Default initial slot count when the engine creates a Store. It is
@@ -107,7 +112,7 @@ export class EntityIndexError extends Error {
 /** Initialise the region header at `regionOff`. Sets `length=0` and
  * `capacity=<arg>`. The i32 arrays past the header are left untouched
  * (callers normally allocate the region on a fresh, zero-initialised
- * SAB. Generation 0 is the INITIAL_GENERATION sentinel, archetype and row
+ * SAB. Generation 0 marks a never-used slot, archetype and row
  * sentinels of 0 are caught by `length=0` so no read reaches them). */
 export function initEntityIndexRegion(view: DataView, regionOff: number, capacity: number): void {
 	if (capacity < 0 || !Number.isInteger(capacity)) {
@@ -117,7 +122,25 @@ export function initEntityIndexRegion(view: DataView, regionOff: number, capacit
 	}
 	view.setUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.length, 0, true);
 	view.setUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.capacity, capacity, true);
-	// Pad bytes (8..16) stay zero.
+	view.setUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.limit, 0, true);
+}
+
+/** Copy the index at `from` in `source` into the fresh region at `to` in `view`, which can
+ * have more slots. */
+export function copyEntityIndex(view: DataView, to: number, source: DataView, from: number): void {
+	const length = entityIndexLength(source, from);
+	const [capacity, oldCapacity] = [
+		entityIndexCapacity(view, to),
+		entityIndexCapacity(source, from)
+	];
+	setEntityIndexLength(view, to, length);
+	view.setUint32(to + ENTITY_INDEX_HEADER_OFFSETS.limit, entityIndexLimit(source, from), true);
+	const target = new Uint8Array(view.buffer, view.byteOffset);
+	const copy = (at: number, old: number): void =>
+		target.set(new Uint8Array(source.buffer, source.byteOffset + old, length * 4), at);
+	copy(entityIndexGenerationsOff(to), entityIndexGenerationsOff(from));
+	copy(entityIndexArchetypesOff(to, capacity), entityIndexArchetypesOff(from, oldCapacity));
+	copy(entityIndexRowsOff(to, capacity), entityIndexRowsOff(from, oldCapacity));
 }
 
 /** Read the region's current length (high-water index, ≤ capacity). */
@@ -128,6 +151,14 @@ export function entityIndexLength(view: DataView, regionOff: number): number {
 /** Read the region's current capacity (backing-array length). */
 export function entityIndexCapacity(view: DataView, regionOff: number): number {
 	return view.getUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.capacity, true);
+}
+
+/** Read the most entities that can be alive at one time. */
+export function entityIndexLimit(view: DataView, regionOff: number): number {
+	return (
+		view.getUint32(regionOff + ENTITY_INDEX_HEADER_OFFSETS.limit, true) ||
+		entityIndexCapacity(view, regionOff)
+	);
 }
 
 /** Update the region's length (called from the engine's Store on every

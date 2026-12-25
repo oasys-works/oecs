@@ -31,10 +31,11 @@
  *   // usage (system)
  *   ctx.emit(ContactEvent, { a: entityId, b: otherId });
  *   const hits = ctx.readEvents(ContactEvent);
- *   for (let i = 0; i < hits.length; i++) { ... }  // hits.a[i] is an EntityID
+ *   for (let i = 0; i < hits.length; i++) { ... }  // hits.a[i] is a StoredEntity
  *
  ***/
 
+import type { EntityID, StoredEntity } from "./entity";
 import { Brand, unsafeCast } from "../../type_primitives";
 import { DEV } from "../../dev_flag";
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -91,7 +92,8 @@ export type EventDef<S extends EventShape<S> = EventSchema> = EventID & {
  * Reader view over an event channel's SoA columns. Columns are read-only
  * arrays typed per the event schema: consumers index them and read
  * `.length`. A field declared as a branded number (e.g. `EntityID`) reads
- * back branded, no cast at the consumer.
+ * back branded, no cast at the consumer. An `EntityID` field reads back as
+ * `StoredEntity`, because the entity can die before the read.
  *
  * The "cannot mutate the live channel through the reader" property is
  * **advisory**, the columns are the same live `number[]` objects the channel
@@ -100,7 +102,10 @@ export type EventDef<S extends EventShape<S> = EventSchema> = EventID & {
  */
 export type EventReader<S extends EventShape<S>> = {
 	readonly length: number;
-} & { readonly [K in keyof S]: ReadonlyArray<S[K]> };
+} & { readonly [K in keyof S]: ReadonlyArray<ReadField<S[K]>> };
+
+/** An entity named in an event can die before the read. */
+type ReadField<V> = V extends EntityID ? StoredEntity : V;
 
 /** The event registry, as everything outside the plugin sees it.
  *

@@ -14,19 +14,18 @@
  * import that marked these files as one module split in two.
  */
 
-import type { BufferAllocator } from "./allocator";
+import { STORE_MAX_BYTE_OFFSET, foreignPages, type BufferAllocator } from "./allocator";
 import {
 	alignUp,
 	createColumnStore,
-	STORE_MAX_BYTE_OFFSET,
 	StoreLayoutOverflowError,
 	isColumnStoreInternal,
 	type ArchetypeSpec,
 	type ColumnStore,
-	type ColumnStoreInternal,
-	type CreateColumnStoreOptions
+	type ColumnStoreInternal
 } from "./column_store";
 import type { ArchetypeDescriptor, ColumnDescriptor, TypeTagValue } from "./descriptor";
+import { copyEntityIndex } from "./entity_index";
 import { STORE_HEADER_OFFSETS } from "./header";
 import { findRegionOffset, readHeaderRegionTable, type StoreRegionSpec } from "./region_table";
 import {
@@ -114,49 +113,77 @@ export function layoutColumnsAtTail(
  * when the ref changed the old DataView's byteLength is frozen at the
  * pre-grow size, so a fresh DataView over the new ref is required for any
  * write past that boundary. */
-export function growBufferInPlace(
+function growBufferInPlace(
 	old: ColumnStoreInternal,
-	newTotal: number
+	newTotal: number,
+	from: number
 ): { grownBuffer: ArrayBufferLike; newView: DataView } {
 	// `newTotal` is the store span. The allocator sizes the whole backing, so
 	// the base rides along.
+	const end = Math.min(newTotal, old.buffer.byteLength - old.storeBase);
 	const grownBuffer = old._allocator(old.storeBase + newTotal);
 	const newView = grownBuffer !== old.buffer ? new DataView(grownBuffer, old.storeBase) : old.view;
+	// Memory that the store did not write yet can hold old bytes, and a column starts zeroed.
+	if (from < end && !isReservedAtCap(old))
+		new Uint8Array(grownBuffer, old.storeBase + from, end - from).fill(0);
 	return { grownBuffer, newView };
 }
 
-/**
- * Byte offset where the next appended column region begins, measured from the
- * store base. This is the tail cursor the in-place grow and extend paths pass
- * to `layoutColumnsAtTail`.
- *
- * For the growable-SAB and wasm backings the buffer is sized to the live extent,
- * so `buffer.byteLength` minus the base is the tail. `SharedArrayBuffer.grow`
- * resizes exactly.
- * Wasm rounds up to a page, and its fast path deliberately lands new regions
- * past that page-rounded tail.
- *
- * The pure-TS **heap** backing differs. Its buffer is a fixed `ArrayBuffer`
- * reserved at the full cap for V8 fast-path element access, so its `byteLength`
- * is `maxBytes`, not the used size. The true tail is the header `capacity`, the
- * logical high-water. New columns land in still-zero fixed-buffer space
- * immediately past the last live column.
- *
- * The question is whether the allocator reserved the cap, not which buffer
- * class it returned: `fixedSabAllocator` reserves a fixed `SharedArrayBuffer`
- * and needs the header rule, while `growableSabAllocator` grows a
- * `SharedArrayBuffer` to the live extent and needs the `byteLength` rule. So
- * the allocator's `reservedAtCap` marker decides. The plain-`ArrayBuffer` test
- * stays as the fallback for a store whose allocator predates the marker, which
- * keeps the SAB and wasm layouts byte-for-byte unchanged.
- */
-export function tailCursorBytes(old: ColumnStoreInternal): number {
-	if (old._allocator.reservedAtCap === true || old.buffer instanceof ArrayBuffer) {
-		return old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
+/** Takes the bytes from `tailCursor` on. */
+export function claimTail(
+	old: ColumnStoreInternal,
+	spanFrom: (cursor: number) => number
+): { from: number; newTotal: number; grownBuffer: ArrayBufferLike; newView: DataView } {
+	const from = tailCursor(old, spanFrom);
+	const newTotal = spanFrom(from);
+	if (newTotal > STORE_MAX_BYTE_OFFSET) throw new StoreLayoutOverflowError(newTotal);
+	return { from, newTotal, ...growBufferInPlace(old, newTotal, from) };
+}
+
+/** The end of the columns of `archetypes`, placed from `cursor` on. */
+export function columnsSpan(
+	cursor: number,
+	archetypes: readonly {
+		readonly rowCapacity: number;
+		readonly columns: readonly { readonly stride: number }[];
+	}[]
+): number {
+	for (const { columns, rowCapacity } of archetypes)
+		for (const { stride } of columns)
+			cursor = Math.ceil(cursor / stride) * stride + stride * rowCapacity;
+	return cursor;
+}
+
+/** `claimTail` for the columns of `archetypes`. */
+export function placeColumnsAtTail(
+	old: ColumnStoreInternal,
+	archetypes: readonly TailArchetypeLayout[]
+): {
+	descriptors: ArchetypeDescriptor[];
+	newTotal: number;
+	grownBuffer: ArrayBufferLike;
+	newView: DataView;
+} {
+	const { from, grownBuffer, newView } = claimTail(old, (cursor) =>
+		columnsSpan(cursor, archetypes)
+	);
+	return { ...layoutColumnsAtTail(from, archetypes), grownBuffer, newView };
+}
+
+/** A reserved buffer starts zeroed, and a shrink clears what it frees. */
+function isReservedAtCap(old: ColumnStoreInternal): boolean {
+	return old._allocator.reservedAtCap === true || old.buffer instanceof ArrayBuffer;
+}
+
+/** Where the next region goes: the end of the store, which the header `capacity` holds, or behind
+ * the foreign pages that are in the way. */
+export function tailCursor(old: ColumnStoreInternal, spanFrom: (cursor: number) => number): number {
+	const base = old.storeBase;
+	let cursor = old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
+	for (const [from, to] of foreignPages(old._allocator)) {
+		if (base + cursor < to && base + spanFrom(cursor) > from) cursor = to - base;
 	}
-	// `byteLength` measures the backing, and the tail cursor measures the store
-	// span, so drop the base.
-	return old.buffer.byteLength - old.storeBase;
+	return cursor;
 }
 
 /**
@@ -180,7 +207,7 @@ export function tailCursorBytes(old: ColumnStoreInternal): number {
  * Re-reserving the same margin (additive, see `planLayout`) keeps the
  * in-place fast path alive across reallocs.
  */
-export function optionsFromOld(old: ColumnStore): CreateColumnStoreOptions {
+export function optionsFromOld(old: ColumnStore): MutableColumnStoreOptions {
 	const options: MutableColumnStoreOptions = {};
 	for (let i = 0; i < STORE_PREFIX_REGIONS.length; i++) {
 		const region = STORE_PREFIX_REGIONS[i];
@@ -220,6 +247,7 @@ export function optionsFromOld(old: ColumnStore): CreateColumnStoreOptions {
 	// A realloc must land the new store at the same base. Anything below it
 	// belongs to another owner of the backing.
 	options.storeBase = old.storeBase;
+	if (isColumnStoreInternal(old)) options.layoutFloor = old._layoutFloor;
 	return options;
 }
 
@@ -383,17 +411,28 @@ export function reallocAndRepublish(
 	old: ColumnStore,
 	specs: readonly ArchetypeSpec[],
 	rowCountsById: Map<number, number>,
-	allocator: BufferAllocator | undefined
+	allocator: BufferAllocator | undefined,
+	indexCapacity = 0
 ): { store: ColumnStore; oldViewStamp: number; newViewStamp: number } {
 	const oldViewStamp = old.view.getUint32(STORE_HEADER_OFFSETS.view_stamp, true);
 	const snapshots = snapshotLiveColumns(old, rowCountsById);
 	const prefixSnap = snapshotRegions(old);
 	const derivedOptions = optionsFromOld(old);
+	if (indexCapacity > 0) derivedOptions.entityIndexCapacity = indexCapacity;
+	const oldIndex = prefixSnap.mechanism.get("entity_index_off");
 
 	const newStore = createColumnStore(specs, allocator, derivedOptions);
 
 	restoreLiveColumns(newStore, snapshots);
+	if (indexCapacity > 0) prefixSnap.mechanism.delete("entity_index_off");
 	restoreRegions(newStore, prefixSnap);
+	if (indexCapacity > 0 && oldIndex !== undefined)
+		copyEntityIndex(
+			newStore.view,
+			newStore.header.entityIndexOff,
+			new DataView(oldIndex.buffer, oldIndex.byteOffset),
+			0
+		);
 
 	const newViewStamp = (oldViewStamp + 1) >>> 0;
 	newStore.view.setUint32(STORE_HEADER_OFFSETS.view_stamp, newViewStamp, true);

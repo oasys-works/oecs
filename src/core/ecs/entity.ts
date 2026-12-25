@@ -6,13 +6,16 @@
  * destroyed, its slot's generation increments. Subsequent lookups with
  * the old ID detect the stale generation and treat the entity as dead.
  *
- * A slot supports 2047 destroy and recreate cycles (generations 0..2046)
+ * Generations start at 1, so 0 and every other bare slot index name no
+ * entity. A save from an older version can still hold generation 0.
+ *
+ * A slot supports 2046 destroy and recreate cycles (generations 1..2046)
  * before its counter is exhausted. On the final cycle the allocator
  * retires the slot (see `Store.destroyEntity`) instead of recycling
  * it, stamping the reserved RETIRED_GENERATION tombstone. Because that
  * value is never issued to a live handle, every stale handle to the
  * retired slot reads as dead, closing the ABA window where a wrapped
- * counter would otherwise let an old generation-0 handle alias a new
+ * counter would otherwise let an old first-generation handle alias a new
  * occupant.
  *
  * The packed layout fits in 31 bits, so the sign bit is never set.
@@ -32,7 +35,14 @@ import { ECS_ERROR, ECSError } from "./utils/error";
 import { TOTAL_PACKED_BITS } from "./utils/constants";
 import { DEV } from "../../dev_flag";
 
-export type EntityID = Brand<number, "entity_id">;
+declare const storedEntity: unique symbol;
+
+/** An id that was usable once. The entity can be dead by now, so `isAlive`
+ * stands between it and every call that takes an `EntityID`. */
+export type StoredEntity = number & { readonly [storedEntity]: true };
+
+/** An id that is usable now. It is also a `StoredEntity`. */
+export type EntityID = StoredEntity & Brand<number, "entity_id">;
 
 /**
  * Compile-time readonly view of a `Uint32Array` whose elements are packed
@@ -85,19 +95,34 @@ export const createEntityId = (index: number, generation: number): EntityID => {
 	return unsafeCast<EntityID>((generation << INDEX_BITS) | index);
 };
 
-export const getEntityIndex = (id: EntityID): number => id & INDEX_MASK;
+export const getEntityIndex = (id: StoredEntity): number => id & INDEX_MASK;
 
-export const getEntityGeneration = (id: EntityID): number => (id as number) >> INDEX_BITS;
+export const getEntityGeneration = (id: StoredEntity): number => (id as number) >> INDEX_BITS;
+
+const isEntityIdShape = (id: unknown): boolean =>
+	((id as number) | 0) === id && (id as number) >= 0;
 
 /** Build the `ENTITY_NOT_ALIVE` error every dev-mode liveness guard throws:
  * names the failing operation, the packed id, and its decoded index and generation
  * so the user can see which handle went stale without decoding by hand.
  * `detail` appends op-specific context (e.g. the component being read). */
-export const entityNotAliveError = (op: string, id: EntityID, detail?: string): ECSError =>
-	new ECSError(
+export const entityNotAliveError = (op: string, id: EntityID, detail?: string): ECSError => {
+	if (!isEntityIdShape(id))
+		return new ECSError(
+			ECS_ERROR.ENTITY_NOT_ALIVE,
+			`${op}: ${String(id)} is not an entity id${detail ? `, ${detail}` : ""}. A read past the end of an array and a call that found nothing both give such a value. Pass an id that spawn returned`,
+			{ entity: id, op }
+		);
+	return new ECSError(
 		ECS_ERROR.ENTITY_NOT_ALIVE,
 		`${op}: entity ${id} (index ${getEntityIndex(id)}, generation ${getEntityGeneration(
 			id
 		)}) is not alive${detail ? `, ${detail}` : ""}. It was destroyed, never created, or the handle is stale. Guard with isAlive() first`,
 		{ entity: id, index: getEntityIndex(id), generation: getEntityGeneration(id), op }
 	);
+};
+
+/** For a dev-mode call that answers quietly for a dead entity. */
+export const assertEntityId = (op: string, id: StoredEntity): void => {
+	if (!isEntityIdShape(id)) throw entityNotAliveError(op, id as EntityID);
+};

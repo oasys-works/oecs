@@ -42,7 +42,9 @@ import {
 } from "./entity_index";
 import { EVENT_RING_HEADER_OFFSETS, eventRingBytes, initEventRing } from "./event_ring";
 import { ACTION_RING_HEADER_OFFSETS, actionRingBytes, initActionRing } from "./action_ring";
-import type { CreateColumnStoreOptions } from "./column_store";
+import type { ColumnStore, CreateColumnStoreOptions } from "./column_store";
+import { STORE_HEADER_OFFSETS } from "./header";
+import { readHeaderRegionTable } from "./region_table";
 
 /** The `StoreHeader` fields that hold a mechanism region's byte offset (0 ⇒
  * region absent). Exactly the four fields a `MechanismRegionSpec` can own. The
@@ -145,3 +147,20 @@ export const STORE_PREFIX_REGIONS: readonly MechanismRegionSpec[] = [
 		}
 	}
 ];
+
+/** The bytes of the rings and of each consumer region. A grow moves them, so
+ * ask again after one. */
+export function storeRegionBytes(
+	store: Pick<ColumnStore, "buffer" | "view" | "storeBase">
+): Uint8Array[] {
+	const { buffer, view, storeBase } = store;
+	const out: Uint8Array[] = [];
+	for (const region of STORE_PREFIX_REGIONS) {
+		if (region.name === "entity_index") continue;
+		const off = view.getUint32(STORE_HEADER_OFFSETS[region.headerOff], true);
+		if (off !== 0) out.push(new Uint8Array(buffer, storeBase + off, region.regionBytes(view, off)));
+	}
+	for (const { byteOffset, byteLength } of readHeaderRegionTable(view))
+		out.push(new Uint8Array(buffer, storeBase + byteOffset, byteLength));
+	return out;
+}

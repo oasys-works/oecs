@@ -565,10 +565,9 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 		const i32Before = old.archetypes.get(0)!.columns.get(columnKey(1, 0))!.view as Int32Array;
 		i32Before[2] = 42;
 
-		// Add a fat archetype: 1024 rows × 8 bytes and row × 4 columns = 32 KiB,
-		// big enough to force the WASM memory past its initial page on a
-		// freshly-allocated 64 KiB store.
-		const fat = spec(1, 1024, [
+		// Add a fat archetype: 4096 rows × 8 bytes and row × 4 columns = 128 KiB,
+		// more than the initial page holds.
+		const fat = spec(1, 4096, [
 			{ componentId: 2, fieldId: 0, typeTag: TYPE_TAG.f64 },
 			{ componentId: 2, fieldId: 1, typeTag: TYPE_TAG.f64 },
 			{ componentId: 2, fieldId: 2, typeTag: TYPE_TAG.f64 },
@@ -588,7 +587,7 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 		expect(i32After[2]).toBe(99);
 	});
 
-	it("new archetype's column view lands past the pre-grow tail and is zeroed", () => {
+	it("new archetype's column view lands behind the last column and is zeroed", () => {
 		const memory = new WebAssembly.Memory({ initial: 1, maximum: 64, shared: true });
 		const alloc = wasmMemoryAllocator(memory);
 		const old = createColumnStore(
@@ -596,14 +595,16 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 			alloc,
 			{ reservedDescriptorBytes: 4096 }
 		);
-		const tailBefore = old.buffer.byteLength;
+		const end = old.header.capacity;
+		new Uint8Array(old.buffer, end).fill(0xaa);
 		const { store: next } = extendColumnStore(
 			old,
 			{ newArchetypes: [spec(1, 8, [{ componentId: 2, fieldId: 0, typeTag: TYPE_TAG.i32 }])] },
 			alloc
 		);
 		const newCol = next.archetypes.get(1)!.columns.get(columnKey(2, 0))!;
-		expect(newCol.byteOff).toBeGreaterThanOrEqual(tailBefore);
+		expect(newCol.byteOff).toBe(end);
+		expect(next.buffer.byteLength).toBe(old.buffer.byteLength);
 		const newView = newCol.view as Int32Array;
 		expect(newView.length).toBe(8);
 		expect(Array.from(newView)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);

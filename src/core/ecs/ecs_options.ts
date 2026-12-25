@@ -53,7 +53,8 @@ export interface ECSOptions {
 	 * expert escape hatch, in-place-typed).
 	 *
 	 * `columnCapacity` pins the rows per archetype column on any combination.
-	 * Omitted ⇒ heap backing, a fixed 256 MiB reservation and 1024-row columns.
+	 * Omitted ⇒ heap backing, a fixed reservation of all that a world can use
+	 * (2 GiB), and 1024-row columns.
 	 * The resolved plan is exposed as `ECS.memoryPlan`. */
 	memory?: ECSMemoryOptions;
 	/** Consumer-declared SAB regions, forwarded to `Store`. Each
@@ -98,6 +99,15 @@ export function validateFixedTimestep(value: number): number {
 		);
 	}
 	return value;
+}
+
+export function validateDeltaTime(value: number): void {
+	if (!(value >= 0) || value === Infinity) {
+		throw new ECSError(
+			ECS_ERROR.INVALID_DELTA_TIME,
+			`update: dt must be a finite number >= 0, got ${value}`
+		);
+	}
 }
 
 /** The spiral-of-death clamp in `update()` is `maxAcc = maxFixedSteps *

@@ -15,8 +15,9 @@
 import { applyRewrite, assertRulesLinear, rng, PORTS, ROOT, RULE_ID, TYPE_NAME } from "./spec.mjs";
 import { RefNet } from "./ref.mjs";
 import { RefProv } from "./prov.mjs";
-import { EcsNet, WORKER_URL } from "./world.mjs";
+import { EcsNet, FAULT_SITES, LAST_POINT, WORKER_URL } from "./world.mjs";
 import { fingerprintRef } from "./fingerprint.mjs";
+import { FAULT_DT } from "./kernels.mjs";
 import {
 	BORN,
 	BORN_F32,
@@ -51,7 +52,7 @@ export const QUAR_DEFAULT = { every: 1, frac: 0.06, churnFrac: 0.25 };
  * the order of the two systems. The first idle tick releases the quarantine and
  * the second promotes `Fresh`, and each of those moves rows. Therefore the last
  * two ticks of five are the quiet ones, with a tick to spare. */
-const IDLE_TAIL = 5;
+const IDLE_TAIL = 6;
 
 assertRulesLinear();
 
@@ -105,7 +106,12 @@ export function lockstep(
 		// is one more scan, so a large case gives the checkpoints a cadence of their
 		// own. Refer to `fingerprintCheck`.
 		fpEvery = 1,
-		phaseEvery = 1
+		phaseEvery = 1,
+		// a tick that fails two times and is then retried, at each `faultEvery` ticks
+		// (`0` is never). Refer to `faultTick`.
+		faultEvery = 0,
+		// write each marked agent from the host before the tick. Refer to `transactArm`.
+		hostTouch = false
 	}
 ) {
 	const rand = rng(seed);
@@ -118,6 +124,8 @@ export function lockstep(
 	// The marks for the change detection have their own generator, for the same
 	// reason. Refer to `makeMarks`.
 	const markRand = rng((seed ^ 0x1d872b41) >>> 0);
+	// The faults too, so a run with them plans the same ticks as a run with none.
+	const faultRand = rng((seed ^ 0x3c6ef372) >>> 0);
 	const ref = RefNet.load(spec);
 	const provRef = prov === null ? null : new RefProv(prov);
 	const world =
@@ -146,6 +154,8 @@ export function lockstep(
 	}
 	if (rootRef < 0) fail(label, `the loaded net holds no ROOT agent`);
 
+	// What the last restore loaded, until the tick after it has been checked.
+	let loaded = null;
 	const stats = {
 		rewrites: 0,
 		ticks: 0,
@@ -184,9 +194,8 @@ export function lockstep(
 		// two archetypes would only ever walk to the end, and the early-out would have
 		// no cover.
 		untilStops: 0,
-		// the calls of `ctx.markChanged`. A run with none of them makes the per-entity
-		// layer and the archetype layer agree, and the difference between them is what
-		// this mechanism tests.
+		// the calls of `ctx.markChanged`. In the idle tail, a mark is the only reason for
+		// a report.
 		markCalls: 0,
 		// the calls of `ctx.removeRelation`. Each other change to a `Produced` set comes
 		// from the `"clear"` policy, so a run with none of these leaves the explicit
@@ -197,6 +206,11 @@ export function lockstep(
 		// the last active pair skips the write. Without this count, that skip is
 		// silent.
 		sparseScribbles: 0,
+		// the snapshot round trips that wrote into both plugin stores, and the records
+		// of those stores that the storage layer compared against the model. A run
+		// with none of the first passes a restore that ignores the storage section.
+		storageScribbles: 0,
+		storageChecked: 0,
 		gatedRuns: 0,
 		expectedGated: 0,
 		storeBase,
@@ -225,7 +239,20 @@ export function lockstep(
 		// build has none, and a run on it cannot count a checkpoint.
 		fpChecks: 0,
 		phaseChecks: 0,
-		phaseSink: false
+		phaseSink: false,
+		// the ticks that failed and went back, by the site of the fault
+		faults: new Map(),
+		// the failed ticks that had already made a new archetype
+		faultsWithNewArchetype: 0,
+		// what each tick reported as changed, for the comparison of two runs
+		changeTrace: []
+	};
+	const armFaults = (where) => {
+		const on = faultEvery > 0 && (stats.ticks + 1) % faultEvery === 0;
+		world.step = on ? () => faultTick(where, world, faultRand, stats) : null;
+		// A rollback builds the reverse index again, as a restore does. Each key that
+		// `compact()` reclaimed is then back.
+		if (on && provRef !== null) provRef.noteRestored();
 	};
 
 	while (stats.rewrites < steps) {
@@ -249,7 +276,7 @@ export function lockstep(
 		// promote after. That order makes a row that is both `Fresh` and disabled
 		// possible. `promoteFresh` must then keep `Fresh` on that row.
 		const quarPlan = makeQuarantine(quarRand, ref, quar, stats.ticks);
-		ref.applyQuarantine(quarPlan);
+		ref.applyQuarantine(quarPlan, { watched: stats.ticks > 0 });
 
 		// The fingerprint of this tick, and its checkpoints. The reference fingerprint
 		// of the state after PRE_UPDATE is taken here: the quarantine is applied, and
@@ -344,6 +371,8 @@ export function lockstep(
 		stats.markCalls += marks.length;
 		// The explicit unlink of one `Produced` pair, on the same cadence.
 		const unlink = deep ? makeUnlink(markRand, provRef) : null;
+		armFaults(`${label} tick ${stats.ticks + 1}`);
+		world.hostTouch = hostTouch;
 		world.runTick(plan, roll, quarPlan, phase, deep, marks, unlink);
 		if (unlink !== null) {
 			// The model applies the same removal. The comparison of the `Produced` set in
@@ -356,6 +385,7 @@ export function lockstep(
 		stats.ticks++;
 
 		const where = `${label} tick ${stats.ticks} (rewrite ${stats.rewrites})`;
+		if (hostTouch) stats.changeTrace.push(changeReport(world));
 
 		// The set of agents that this tick wrote, from the reference. It must be taken
 		// every tick. A tick that left it in place would give the union of two ticks.
@@ -380,6 +410,10 @@ export function lockstep(
 		// that a channel clears itself at the end of each update.
 		eventCheck(where, world, plan, roll, fail);
 		stats.events += plan.length;
+		// The plugin stores, every tick, by size alone. `Kin` holds one record for
+		// each live agent, so a destroy that skipped the purge leaves the size above
+		// the count at once. The count is one read for each archetype.
+		storageSizeCheck(where, world, fail);
 		// The change detection, every tick. A set of the ECS holds one tick, so this
 		// cannot wait for the cadence of the deep verification. The `deep` part is the
 		// comparison over each live agent, and that part follows the cadence.
@@ -390,13 +424,14 @@ export function lockstep(
 		// The row grain of the change detection. The reader walks every row, so it
 		// follows the cadence of the deep comparison.
 		if (deep) {
-			rowGrainCheck(where, ref, world, fail, touched);
-			stats.rowGrainRows += world.rowChangedAll.size;
+			rowGrainCheck(where, ref, world, fail, withLoaded(touched, loaded, world));
+			if (loaded === null) stats.rowGrainRows += world.rowChangedAll.size;
 			stats.sparseStamps += world.watchStamped.size;
 		}
 		// The query verbs. The cheap items run at each tick, and the sets over each
 		// agent follow the same cadence as the deep comparison.
-		queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef });
+		queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef, loaded });
+		loaded = null;
 		if (deep && world.termChainEnts.size > 0 && world.termUnagedEnts.size > 0) {
 			stats.termSplitTicks++;
 		}
@@ -434,6 +469,7 @@ export function lockstep(
 			compare(where, ref, world);
 			quarantineCheck(where, ref, world, fail);
 			sparseCheck(where, ref, world, fail);
+			stats.storageChecked += storageCheck(where, ref, world, fail);
 			if (provRef !== null) world.assertProvenance(`${where} [prov]`, provRef, fail);
 			for (const s of world.archetypeSignatures()) stats.archetypes.add(s);
 		}
@@ -446,21 +482,28 @@ export function lockstep(
 			// The result says if the round trip reached the sparse store. That write
 			// needs one agent in an active pair. A snapshot on the tick that used the
 			// last active pair finds none. The floor for non-vacuity counts the rest.
-			if (snapshotRoundTrip(where, world)) stats.sparseScribbles++;
+			const wrote = snapshotRoundTrip(where, world);
+			if (wrote.sparse) stats.sparseScribbles++;
+			if (wrote.storage) stats.storageScribbles++;
 			// The partition of the rows must survive the round trip, and so must the
 			// sparse store. Both are part of the state, and neither is a dense column.
 			quarantineCheck(`${where} [post-restore]`, ref, world, fail);
 			sparseCheck(`${where} [post-restore]`, ref, world, fail);
+			// The plugin stores too, and here, before the next tick. `net-aos` writes
+			// each touched record again, so a store that the restore left scribbled
+			// would heal at the next tick and pass every later check.
+			stats.storageChecked += storageCheck(`${where} [post-restore]`, ref, world, fail);
 			// A snapshot captures sparse relations, including multi forward target
 			// sets, which `stateHash` folds in, so the provenance layer has to survive
 			// the round-trip too, not only the dense agent columns.
 			if (provRef !== null) {
 				world.assertProvenance(`${where} [prov post-restore]`, provRef, fail);
 				// The restore rebuilt the reverse index from the forward links, which
-				// under `"orphan"` still name dead targets, so every key a previous
+				// under `"keep"` still name dead targets, so every key a previous
 				// `compact()` reclaimed is back. See `RefProv.noteRestored`.
 				provRef.noteRestored();
 			}
+			loaded = { agents: ref.liveAgents(), watch: world.watchSets().all };
 			stats.snapshots++;
 		}
 
@@ -474,9 +517,11 @@ export function lockstep(
 	// Each check above asks "did the ECS report the change". None of them asks "did
 	// the ECS report a change that did not happen". A layer that reported every
 	// archetype at every tick would pass each of them. These ticks close that hole.
-	// They apply no rewrite, so they write no column. Therefore the `onSet`
-	// observers and the `changed(Touch)` query must go quiet, and `changed(Age)` must
-	// stay busy, because `ageTick` keeps asking for its mutable accessor.
+	// They apply no rewrite, so they write no column, and the marks are the only
+	// changes. Therefore the `onSet` observers and the `changed(Touch)` query must
+	// report the marks and nothing more. The last tick has no mark, so they must report
+	// nothing there. `changed(Age)` must stay busy, because `ageTick` keeps asking for
+	// its mutable accessor.
 	//
 	// Only a run that reached a normal form can do this. A capped run still has
 	// active pairs, so a tick with no rewrite would put the two sides out of step.
@@ -500,16 +545,19 @@ export function lockstep(
 			// promotion is in UPDATE, so it sees the toggles of this tick.
 			ref.promoteFresh();
 			const idleRefUpd = world.phaseFpOn ? fingerprintRef(ref, { float }) : null;
-			// The tail marks agents on each of its ticks. This tick writes no column, so
-			// a mark is the only reason for a report, and the pair of assertions in
-			// `changeCheck` is then exact: the per-entity layer must give exactly these
-			// agents, and each archetype layer must give nothing.
-			const idleMarks = makeMarks(markRand, ref);
+			// The tail marks agents on each of its ticks except the last. A tick of the
+			// tail writes no column, so a mark is the only reason for a report, and the
+			// assertions in `changeCheck` are then exact: the per-entity layer must give
+			// exactly these agents, and each archetype layer exactly their archetypes.
+			const idleMarks = k === IDLE_TAIL - 1 ? [] : makeMarks(markRand, ref);
 			stats.markCalls += idleMarks.length;
 			// An idle tick applies no rewrite, so the two census phases must read one
 			// count. The ROOT still ages, so the reading of `Age.ticks` still moves.
 			const idleLive = ref.live;
 			const idleRootAge = ref.ageOf(rootRef);
+			armFaults(`${label} idle tick ${k + 1}`);
+			// The tail asserts that no archetype changes, so the host must not write one.
+			world.hostTouch = false;
 			world.runTick([], null, release, -1, true, idleMarks);
 			ref.ageTick();
 			stats.ticks++;
@@ -519,25 +567,28 @@ export function lockstep(
 			if (idleTouched.size !== 0) {
 				fail(iw, `the reference wrote ${idleTouched.size} agents on a tick with no rewrite`);
 			}
-			// The last two idle ticks must be quiet. The first ones may not be: a write
-			// at tick T stays visible to a system whose previous run was at T, and the
-			// promotion of `Fresh` on the first idle tick moves rows, which makes the
-			// archetype that receives them changed.
+			// The last three idle ticks report the marks alone. The first ones may report
+			// more: a write at tick T stays visible to a system whose previous run was at
+			// T, and the promotion of `Fresh` on the first idle tick moves rows, which
+			// makes the archetype that receives them changed.
 			changeCheck(iw, ref, world, fail, idleTouched, {
 				deep: true,
-				quiesce: k >= IDLE_TAIL - 2,
-				marked: idleMarks
+				quiesce: k >= IDLE_TAIL - 3,
+				marked: idleMarks,
+				unmarked: k === IDLE_TAIL - 1
 			});
+			hostEventCheck(iw, world, fail);
 			censusCheck(iw, world, fail, {
 				liveAtStart: idleLive,
 				liveAfterPlan: idleLive,
 				rootAge: idleRootAge
 			});
-			rowGrainCheck(iw, ref, world, fail, idleTouched);
+			rowGrainCheck(iw, ref, world, fail, withLoaded(idleTouched, loaded, world));
 			// The tail is where `firstEntity` must give `undefined`: the net reached its
 			// normal form, so no active pair is left. A query that always gave its first
 			// row passes each tick above and fails here.
-			queryVerbCheck(iw, ref, world, fail, { deep: true, phase: -1, rootRef });
+			queryVerbCheck(iw, ref, world, fail, { deep: true, phase: -1, rootRef, loaded });
+			loaded = null;
 			if (idleFp)
 				fingerprintCheck(iw, ref, world, fail, stats, { refPre: idleRefPre, refUpd: idleRefUpd });
 			compare(iw, ref, world);
@@ -565,6 +616,10 @@ export function lockstep(
 	compare(where, ref, world);
 	quarantineCheck(where, ref, world, fail);
 	sparseCheck(where, ref, world, fail);
+	stats.storageChecked += storageCheck(where, ref, world, fail);
+	stats.storagePurged = world.kin.purgedRecords + world.pair.purgedRecords;
+	stats.storageRemoved = world.kin.removed + world.pair.removed;
+	stats.storageJoins = world.aosJoins;
 	if (world.recorder !== null) commandLogCheck(where, world, fail);
 	if (provRef !== null) {
 		world.assertProvenance(`${where} [prov]`, provRef, fail);
@@ -690,15 +745,16 @@ function coversSet(where, fail, what, got, want) {
  * The reference counts `Touch.seq` in its own `setLink`. Therefore the set of agents
  * that a tick wrote comes from the model. Five things get a check:
  *
- *  1. `onSet` with the granularity of an entity, exact, in both directions. The
- *     observer drains the dirty list of each row, and its dispatch drops a dead
- *     entity, an entity that lost the component, and a disabled entity. The model
- *     applies the same three rules, so equality is the assertion.
+ *  1. `onSet` with the granularity of an entity, exact, in both directions. It
+ *     reports the agents that the tick wrote, marked or enabled. The observer drains
+ *     the dirty list of each row, and its dispatch drops a dead entity, an entity that
+ *     lost the component, and a disabled entity. The model applies the same three
+ *     rules, so equality is the assertion.
  *  2. `onSet` with the granularity of an archetype, each archetype that holds an
- *     agent that the tick wrote must be present. The set may hold more, because a
- *     row that moves into an archetype also makes its columns changed, and the
- *     documentation says that the detection is conservative on purpose. The idle
- *     tail is what bounds the report from above.
+ *     agent that the tick wrote, marked or enabled must be present. The set may hold
+ *     more, because a row that moves into an archetype also makes its columns changed,
+ *     and the documentation says that the detection is conservative on purpose. The
+ *     idle tail is what bounds the report from above.
  *  3. `changed(Touch)`, the same completeness rule. The window is "at or after the
  *     last run of the system", so a write stays visible for two ticks.
  *  4. `changed(Touch).not(Fresh)`, a `ChangedQuery` composes, and the
@@ -707,13 +763,13 @@ function coversSet(where, fail, what, got, want) {
  *  5. `changed(Age)` and the `onSet` observer on `Age`, exact, in both directions.
  *     `ageTick` asks for the mutable accessor of each archetype that its query gives,
  *     and that call sets the tick even when no write follows. `changeRead` lists the
- *     same archetypes through `forEach`. Therefore this one has an exact expected
+ *     same archetypes through `forEachArchetype`. Therefore this one has an exact expected
  *     value, and it is the sharp check on the path with the granularity of an
  *     archetype.
  *
  * `opts.quiesce` turns the idle-tail assertions on: no write happened, so items 1, 2
- * and 3 must all be empty, and item 5 must not be. Without that, a layer that
- * reported everything at every tick would pass items 1 to 4.
+ * and 3 must report the marks and nothing more, and item 5 must not be empty. Without
+ * that, a layer that reported everything at every tick would pass items 1 to 4.
  */
 /**
  * Pick the agents that this tick gives to `ctx.markChanged`.
@@ -765,20 +821,21 @@ export function makeUnlink(rand, provRef) {
 	return { serial, targetRef, remaining: targets.length - 1 };
 }
 
-export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, marked = [] }) {
+export function changeCheck(where, ref, world, fail, touched, opts) {
+	const { deep, quiesce, marked = [], unmarked = false } = opts;
 	// ── the expected value, from the model ──────────────────────────────────
 	const wantEnts = new Set();
-	// Every archetype that holds an agent that the tick wrote.
+	// Every archetype that holds an agent that the tick wrote, marked or enabled.
 	const wantSigs = new Set();
 	// The part of that set which holds at least one enabled agent. A default query
 	// gives the non-empty archetypes, and an archetype whose rows are all disabled is
 	// empty for it. Therefore a default `changed()` query cannot report such an
 	// archetype, and this smaller set is the correct expected value for it.
 	const wantSigsEnabled = new Set();
-	for (const a of touched) {
+	const expect = (a, why) => {
 		const e = world.byRef.get(a);
 		if (e === undefined) {
-			fail(where, `the model wrote ref agent ${a}, which has no ECS entity`);
+			fail(where, `the model ${why} ref agent ${a}, which has no ECS entity`);
 		}
 		const sig = ref.refSignature(a);
 		wantSigs.add(sig);
@@ -788,26 +845,21 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
 			wantEnts.add(e);
 			wantSigsEnabled.add(sig);
 		}
-	}
+	};
+	for (const a of touched) expect(a, "wrote");
+	// An enable is a change of each component that the agent holds, at each grain. An
+	// agent that the same drain disabled again stays out of the sets of enabled agents.
+	for (const a of ref.liveReleased()) expect(a, "enabled");
 
 	// The row-tick layer. `redexMaintain` records each touched agent through
-	// `cols.ticks(Seen)` in a chunk loop, and nothing records `Seen` by id, so the
-	// `onSet` observer on `Seen` gets its set from the scan of the tick plane alone.
-	// A mark does not reach it, so the expected set is the touched set before the
-	// marks join below.
+	// `cols.ticksMut(Seen)` in a chunk loop, and no write records `Seen` by id. An
+	// enable is the one other change of `Seen`. A mark does not reach it, so the
+	// expected set is the one before the marks join below.
 	const wantSeen = new Set(wantEnts);
 
-	// `ctx.markChanged` records a row for the per-entity observer, and it makes no
-	// change to the tick for the change on the archetype. Therefore a marked agent
-	// joins the set with the granularity of an entity, and it does not join `wantSigs`.
-	// Each archetype layer below reads `wantSigs`, so a mark cannot make one larger.
-	// The dispatch drops a disabled row, and the model applies the same rule here.
-	for (const a of marked) {
-		if (ref.isDisabled(a)) continue;
-		const e = world.byRef.get(a);
-		if (e === undefined) fail(where, `the model marked ref agent ${a}, which has no ECS entity`);
-		wantEnts.add(e);
-	}
+	// `ctx.markChanged` reports the row as a write does, at each grain. Therefore a
+	// marked agent joins each set.
+	for (const a of marked) expect(a, "marked");
 
 	// ── 1. the granularity of an entity: exact ──────────────────────────────
 	sameSet(
@@ -825,14 +877,18 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
 		wantSeen
 	);
 	// The sparse row grain. The harness recorded each member the mutable sparse
-	// cursor wrote, so this compares two reads of the ECS, and the model does not
-	// give the expected value.
+	// cursor wrote, so that part compares two reads of the ECS. The model gives the
+	// members that this tick enabled.
+	const wantWatch = new Set(world.watchStayed);
+	for (const a of ref.watchReleased()) {
+		if (!ref.isDisabled(a)) wantWatch.add(world.byRef.get(a));
+	}
 	sameSet(
 		where,
 		fail,
 		"onSet(Watch) with the granularity of an entity, from the sparse row ticks",
 		world.watchSetEntities,
-		world.watchStayed
+		wantWatch
 	);
 
 	// ── 2 and 3. the granularity of an archetype: complete ──────────────────
@@ -875,7 +931,7 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
 	// ── 5. changed(Age): exact, in both directions ──────────────────────────
 	// `ageTick` asks for the mutable accessor of each archetype that its default query
 	// gives, and that call sets the tick even when no write follows. `changeRead` lists
-	// the same archetypes through `forEach` on the same query. Therefore this is an
+	// the same archetypes through `forEachArchetype` on the same query. Therefore this is an
 	// exact expected value, and it is the sharp check on the path with the granularity
 	// of an archetype.
 	sameSet(
@@ -924,41 +980,31 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
 	if (quiesce) {
 		// This tick wrote no column, so the marks are the only reason for a report. Item
 		// 1 above pins the per-entity set to exactly those agents. The three checks
-		// below then require each archetype layer to stay quiet. Together they are the
-		// assertion about `ctx.markChanged`: it records a row for the per-entity
-		// observer, and it makes no archetype changed.
-		//
-		// The floor keeps that pair possible to break. With no mark, the per-entity
-		// layer must report nothing, and the difference between the two paths has no
-		// test.
-		if (marked.length === 0) {
+		// below pin each archetype layer to exactly their archetypes. On the tick with no
+		// mark, all four sets must be empty.
+		if (marked.length === 0 && !unmarked) {
 			fail(
 				where,
 				`an idle tick marked no agent, the checks below would then pass ` +
 					`against a world that reports nothing at all`
 			);
 		}
-		if (world.setArchSigs.size !== 0) {
-			fail(
-				where,
-				`onSet with the granularity of an archetype reported ` +
-					`${brief(world.setArchSigs)} on a tick that wrote no column`
-			);
-		}
-		if (world.changedTouchSigs.size !== 0) {
-			fail(
-				where,
-				`changed(Touch) reported ${brief(world.changedTouchSigs)} on a tick that ` +
-					`wrote no column, the layer over-reports, and every other check would pass`
-			);
-		}
-		if (world.changedTouchAllSigs.size !== 0) {
-			fail(
-				where,
-				`includeDisabled().changed(Touch) reported ` +
-					`${brief(world.changedTouchAllSigs)} on a tick that wrote no column`
-			);
-		}
+		const idle = "on a tick that wrote no column";
+		sameSet(
+			where,
+			fail,
+			`onSet(Touch) with the granularity of an archetype ${idle}`,
+			world.setArchSigs,
+			wantSigs
+		);
+		sameSet(where, fail, `changed(Touch) ${idle}`, world.changedTouchSigs, wantSigsEnabled);
+		sameSet(
+			where,
+			fail,
+			`includeDisabled().changed(Touch) ${idle}`,
+			world.changedTouchAllSigs,
+			wantSigs
+		);
 		// The layer must be busy while the checks above require it to be quiet. Without
 		// this, a `changed()` implementation that always reported nothing would pass
 		// every assertion in this function. The condition reads the model: if no enabled
@@ -990,7 +1036,7 @@ export function changeCheck(where, ref, world, fail, touched, { deep, quiesce, m
  *  1. `isDisabled` for each live agent.
  *  2. A default query gives exactly the enabled agents. This is the primary
  *     assertion about the partition, and `compare()` adds the strongest one: it
- *     compares `Age.ticks` exactly, and a disabled row that `forEachChunk` still visits
+ *     compares `Age.ticks` exactly, and a disabled row that `forEachColumns` still visits
  *     therefore gives a divergence at the next tick.
  *  3. `includeDisabled()` gives every agent.
  *  4. The set that `onDisable` and `onEnable` maintain alone.
@@ -1073,7 +1119,7 @@ export function sparseCheck(where, ref, world, fail) {
 		else wantNone.add(e);
 	}
 	const got = world.watchSets();
-	sameSet(where, fail, "includeDisabled().andSparse(Watch)", got.all, wantAll);
+	sameSet(where, fail, "includeDisabled().and(Watch)", got.all, wantAll);
 	sameSet(where, fail, "andSparse(Watch)", got.enabled, wantEnabled);
 	sameSet(where, fail, "notSparse(Watch)", got.none, wantNone);
 	// The direct probe, for each agent of an active pair, and the value: `hits`
@@ -1089,7 +1135,7 @@ export function sparseCheck(where, ref, world, fail) {
 				continue;
 			}
 			const want = ref._touch.get(agent) & 0xff;
-			const byName = world.ecs.getSparseField(e, world.Watch, "hits");
+			const byName = world.ecs.getField(e, world.Watch, "hits");
 			if (byName !== want) {
 				fail(
 					where,
@@ -1102,6 +1148,85 @@ export function sparseCheck(where, ref, world, fail) {
 			}
 		}
 	}
+}
+
+// ── the oracle for the plugin stores ────────────────────────────────────────
+/**
+ * The size of plugin store `Kin`, against the live agents. One read for each
+ * archetype, so it runs at each tick.
+ *
+ * `Kin` holds one record for each live agent. A destroy that skips the purge
+ * leaves a dead agent's record, and the size stays above the count from that
+ * tick on. `Pair` has no count this cheap: its model is the `Watch` set, and a
+ * query with a sparse term has no dense count. `storageCheck` reads it on the
+ * cadence of the deep comparison.
+ */
+export function storageSizeCheck(where, world, fail) {
+	const agents = world._countAgents();
+	if (world.kin.size !== agents) {
+		fail(where, `plugin store Kin holds ${world.kin.size} records, and ${agents} agents are live`);
+	}
+}
+
+/**
+ * The two plugin stores, record by record, against the model.
+ *
+ * `Kin` must hold a record for each live agent, with the agent's type and its
+ * `Touch.seq`, and no other record. `Pair` must hold a record for each agent in
+ * an active pair, with its `Touch.seq`, and no other record. The reference holds
+ * the type, the counter and the pairs, so the expected value is the model's and
+ * never the ECS's.
+ *
+ * The records are read two ways. `members()` lists them by the store's own scan,
+ * and `has` and `get` answer for one entity. A store that kept a dead record
+ * fails the first, and one that lost a record fails the second.
+ *
+ * Returns the count of the records it compared, for the floor.
+ */
+export function storageCheck(where, ref, world, fail) {
+	const { kin, pair } = world;
+	let checked = 0;
+	const live = ref.liveAgents();
+	const wantKin = new Set();
+	for (const r of live) {
+		const e = world.byRef.get(r);
+		wantKin.add(e);
+		if (!kin.has(e)) {
+			fail(where, `plugin store Kin holds no record for agent ref ${r}/ecs ${e}`);
+			continue;
+		}
+		const type = kin.get(e, "type");
+		if (type !== ref.typeOf(r)) {
+			fail(where, `Kin(${e}).type is ${type}, the model has ${ref.typeOf(r)} (agent ref ${r})`);
+		}
+		const seq = kin.get(e, "seq");
+		if (seq !== ref.touchOf(r)) {
+			fail(where, `Kin(${e}).seq is ${seq}, the model has ${ref.touchOf(r)} (agent ref ${r})`);
+		}
+		checked++;
+	}
+	sameSet(where, fail, "the members of plugin store Kin", new Set(kin.members()), wantKin);
+	const wantPair = new Set();
+	for (const [a, b] of ref.redexes()) {
+		for (const r of [a, b]) {
+			const e = world.byRef.get(r);
+			wantPair.add(e);
+			if (!pair.has(e)) {
+				fail(
+					where,
+					`plugin store Pair holds no record for agent ref ${r}/ecs ${e}, which is in an active pair`
+				);
+				continue;
+			}
+			const seq = pair.get(e, "seq");
+			if (seq !== ref.touchOf(r)) {
+				fail(where, `Pair(${e}).seq is ${seq}, the model has ${ref.touchOf(r)} (agent ref ${r})`);
+			}
+			checked++;
+		}
+	}
+	sameSet(where, fail, "the members of plugin store Pair", new Set(pair.members()), wantPair);
+	return checked;
 }
 
 // ── the oracle for the query verbs ──────────────────────────────────────────
@@ -1121,19 +1246,18 @@ export function sparseCheck(where, ref, world, fail) {
  *     The present span must carry the numbers that the reference holds, which
  *     `compare` reads by a different route. Both spans must occur, or the check is
  *     half a check, and the floors count them.
- *  3. `singleEntity`, exactly one ROOT exists for the whole run. A production build
- *     skips the count and gives the first match, so the identity of the agent is the
- *     assertion in both builds.
+ *  3. `singleEntity`, exactly one ROOT exists for the whole run. The call checks the
+ *     count, and this checks the identity of the agent.
  *  4. `firstEntity`, a member of an active pair while the net reduces, and
  *     `undefined` in the idle tail. The idle tail is what makes the second half
  *     reachable: a query that always gave its first row would pass the first half.
  *  5. `some`. It must stop at the archetype that the predicate accepts, and
- *     it must report that it stopped. `forEach` over the same query gives the count
+ *     it must report that it stopped. `forEachArchetype` over the same query gives the count
  *     of the archetypes, so this needs no model of the archetype graph.
  *  6. `ctx.getResource` and `ctx.hasResource`, the driver picks the phase number,
  *     so the driver knows the value. `surface.mjs` reads the host facade instead.
  */
-export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }) {
+export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef, loaded = null }) {
 	// ── the resource, from inside a system ──────────────────────────────────
 	if (!world.resourceHas)
 		fail(where, `ctx.hasResource(PhaseRes) is false, and the world registered it`);
@@ -1170,7 +1294,7 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
 		fail(
 			where,
 			`query.some visited ${world.untilVisited} archetypes, want ${wantVisited} ` +
-				`(forEach gives ${world.untilArchTotal})`
+				`(forEachArchetype gives ${world.untilArchTotal})`
 		);
 	}
 	const wantStopped = world.untilArchTotal >= 2;
@@ -1178,7 +1302,7 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
 		fail(
 			where,
 			`query.some reported ${world.untilStopped}, want ${wantStopped} ` +
-				`(forEach gives ${world.untilArchTotal} archetypes)`
+				`(forEachArchetype gives ${world.untilArchTotal} archetypes)`
 		);
 	}
 
@@ -1272,14 +1396,31 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
 	// `redexMaintain` recorded each member that it wrote through the mutable
 	// sparse cursor. `ctx.sparseChanged` reads the sparse tick that the same call
 	// stamped, and it applies no rule about a disabled row. Therefore the two must
-	// hold the same members, and the comparison is exact in both directions.
+	// hold the same members, and the comparison is exact in both directions. The
+	// model adds each member that this tick enabled. The first tick after a restore
+	// also reports each member that the restore loaded.
+	const wantStamped = new Set(world.watchStamped);
+	for (const a of ref.watchReleased()) wantStamped.add(world.byRef.get(a));
+	if (loaded !== null) {
+		const members = world.watchSets().all;
+		for (const e of loaded.watch) if (members.has(e)) wantStamped.add(e);
+	}
 	sameSet(
 		where,
 		fail,
-		"ctx.sparseChanged(Watch) against the members the cursor wrote",
+		"ctx.sparseChanged(Watch) against the members that the tick wrote or enabled",
 		world.sparseChangedEnts,
-		world.watchStamped
+		wantStamped
 	);
+}
+
+/** The agents a reader of `changed()` must see: the ones the tick wrote, and on the
+ * first tick after a restore each loaded agent that is still live. */
+export function withLoaded(touched, loaded, world) {
+	if (loaded === null) return touched;
+	const out = new Set(touched);
+	for (const a of loaded.agents) if (world.byRef.has(a)) out.add(a);
+	return out;
 }
 
 // ── the oracle for the row grain ────────────────────────────────────────────
@@ -1290,7 +1431,7 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
  * `Mix` carries no `onSet` observer. `setLink` writes `Mix` for both endpoints of
  * each link, through `ctx.ref` and through a cursor, and both record the row.
  * Therefore the rows that a tick stamps are exactly the agents that the reference
- * counted in its own `setLink`.
+ * counted in its own `setLink`, and the agents that it enabled.
  *
  * Three arms read that one set:
  *
@@ -1298,14 +1439,14 @@ export function queryVerbCheck(where, ref, world, fail, { deep, phase, rootRef }
  *  2. the default query, the touched agents that are not disabled. A chunk loop
  *     over a default query stops at the enabled count. So this arm also reads the
  *     partition of the rows.
- *  3. `changed(Mix).forEachChunk`, the same rows behind the filter on the
+ *  3. `changed(Mix).forEachColumns`, the same rows behind the filter on the
  *     archetype. The filter is conservative, and the row tick narrows it. So the
  *     result must be equal to the first arm.
  */
 export function rowGrainCheck(where, ref, world, fail, touched) {
 	const wantAll = new Set();
 	const wantEnabled = new Set();
-	for (const a of touched) {
+	for (const a of [...touched, ...ref.liveReleased()]) {
 		const e = world.byRef.get(a);
 		if (e === undefined) fail(where, `the model wrote ref agent ${a}, which has no ECS entity`);
 		wantAll.add(e);
@@ -1328,7 +1469,7 @@ export function rowGrainCheck(where, ref, world, fail, touched) {
 	sameSet(
 		where,
 		fail,
-		"changed(Mix).forEachChunk: the rows above cols.since",
+		"changed(Mix).forEachColumns: the rows above cols.since",
 		world.rowChangedFiltered,
 		wantAll
 	);
@@ -1379,6 +1520,19 @@ export function censusCheck(where, world, fail, { liveAtStart, liveAfterPlan, ro
 }
 
 // ── the event oracle ────────────────────────────────────────────────────────
+/** The events that the host queued before the tick. The tick must read each one in
+ * order, and none from another tick. */
+export function hostEventCheck(where, world, fail) {
+	const want = world.hostEvents(world._tick - 1);
+	const got = world.drainedHostEvents;
+	if (got.length !== want.length || got.some((v, i) => v !== want[i])) {
+		fail(where, `the tick read the host events [${got}], and the host queued [${want}]`);
+	}
+	if (world.drainedHostSignals !== 1) {
+		fail(where, `the tick read ${world.drainedHostSignals} host signals, and the host queued 1`);
+	}
+}
+
 /**
  * The channel of the events, against the plan of the tick.
  *
@@ -1416,6 +1570,7 @@ export function eventCheck(where, world, plan, roll, fail) {
 			);
 		}
 	}
+	hostEventCheck(where, world, fail);
 	const wantSignals = roll === null ? 0 : 1;
 	if (world.drainedSignals !== wantSignals) {
 		fail(where, `the signal gave a count of ${world.drainedSignals}, want ${wantSignals}`);
@@ -1789,7 +1944,7 @@ export function fingerprintCheck(where, ref, world, fail, stats, { refPre, refUp
  * `relations.compact()` against an exactly-predicted reclaim count.
  *
  * The prediction is possible because only the `EpochAncestors` relation can leak:
- * it is the only `"orphan"` one. Under `"clear"` a dying target unlinks every
+ * it is the only `"keep"` one. Under `"clear"` a dying target unlinks every
  * source, which empties and deletes its reverse key. Under `"delete"` the sources
  * die with it, and a dying *source* is purged from every reverse set. So the
  * expected count is exactly "dead epochs that a live epoch still lists as an
@@ -1878,10 +2033,35 @@ export function snapshotRoundTrip(where, world) {
 		scribbledSparse = true;
 		const hDense = ecs.snapshots.stateHash();
 		const victim = watched[0];
-		const before = ecs.getSparseField(victim, world.Watch, "hits");
-		ecs.setSparseField(victim, world.Watch, "hits", (before + 11) % 251);
+		const before = ecs.getField(victim, world.Watch, "hits");
+		ecs.setField(victim, world.Watch, "hits", (before + 11) % 251);
 		if (ecs.snapshots.stateHash() === hDense) {
 			fail(where, `stateHash is blind to a sparse write, the sparse round trip would be vacuous`);
+		}
+	}
+	// The plugin stores. One value in `Kin` and one whole record out of `Pair`,
+	// each through the plugin's own call, and each must move the digest: the
+	// storage seam folds both stores into `stateHash`. The caller then compares
+	// both stores against the model, so a restore that left them as scribbled
+	// fails there even when the digest does not.
+	let scribbledStorage = false;
+	const kinMembers = world.kin.members();
+	const pairMembers = world.pair.members();
+	if (kinMembers.length > 0 && pairMembers.length > 0) {
+		scribbledStorage = true;
+		const hPlain = ecs.snapshots.stateHash();
+		const victim = kinMembers[kinMembers.length >> 1];
+		world.kin.set(victim, "seq", world.kin.get(victim, "seq") + 13);
+		const hKin = ecs.snapshots.stateHash();
+		if (hKin === hPlain) {
+			fail(
+				where,
+				`stateHash is blind to a write into plugin store Kin, the storage round trip would be vacuous`
+			);
+		}
+		world.pair.remove(pairMembers[0]);
+		if (ecs.snapshots.stateHash() === hKin) {
+			fail(where, `stateHash is blind to a record removed from plugin store Pair`);
 		}
 	}
 	ecs.snapshots.restore(bytes);
@@ -1889,9 +2069,11 @@ export function snapshotRoundTrip(where, world) {
 	const h1 = ecs.snapshots.stateHash();
 	if (h0 !== h1) fail(where, `stateHash ${h0} -> ${h1} across capture and restore`);
 	world.assertSelfConsistent(`${where} [post-restore]`);
-	// The caller counts this result. A run that never wrote the sparse half shows
-	// nothing about `restoreSparse`. Refer to `stats.sparseScribbles`.
-	return scribbledSparse;
+	// The caller counts both results. A run that never wrote the sparse half shows
+	// nothing about `restoreSparse`, and one that never wrote a plugin store shows
+	// nothing about the storage section. Refer to `stats.sparseScribbles` and
+	// `stats.storageScribbles`.
+	return { sparse: scribbledSparse, storage: scribbledStorage };
 }
 
 // ── confluence: the same net under different reduction orders ───────────────
@@ -2205,6 +2387,215 @@ export async function workersArm(lib, spec, { count, workerUrl = WORKER_URL, ...
 	return { sequential, pooled, count };
 }
 
+// ── a tick that fails, goes back, and runs again ────────────────────────────
+/**
+ * Run one tick under `ecs.transact` until it lands: two attempts that throw or more,
+ * and then one that does not.
+ *
+ * The first fault is after the last observer call, so the whole tick must go back.
+ * That attempt also counts the calls of each site. The second fault is at a random
+ * call of the site with the fewest faults so far, so each run spreads over the sites.
+ *
+ * A world with a pool also fails inside the kernel of a worker, and a world with a
+ * byte cap also fails at that cap.
+ *
+ * After each fault the caller must get the error of that fault, and the world must
+ * equal its imprint from before the tick.
+ */
+export function faultTick(where, world, rand, stats) {
+	const { ecs } = world;
+	const before = world.imprint();
+	const archetypes = ecs.archetypeCount;
+	// `category` names an error that the engine makes itself. With none, the caller
+	// must get the injected error.
+	const attempt = (site, { at = 0, dt = 1, category = null } = {}) => {
+		const w = `${where} [ecs transact, fault at ${site}#${at}]`;
+		const error = new Error(`injected fault at ${site}#${at}`);
+		const fault = { site, at, error, seen: new Map() };
+		world.fault = fault;
+		let thrown = null;
+		try {
+			ecs.transact(dt);
+		} catch (err) {
+			thrown = err;
+		}
+		world.fault = null;
+		if (thrown === null) fail(w, `the tick landed, and the fault did not reach the caller`);
+		if (category === null ? thrown !== error : thrown.category !== category) {
+			fail(w, `the caller got another error, want ${category ?? error.message}: ${thrown.message}`);
+		}
+		let after;
+		try {
+			after = world.imprint();
+		} catch (err) {
+			fail(w, `the world cannot be read after the rollback: ${err.message}`);
+		}
+		for (const name of Object.keys(before)) {
+			const want = before[name];
+			const got = after[name];
+			const i = want.findIndex((v, k) => v !== got[k]);
+			if (i < 0 && got.length === want.length) continue;
+			const entry = i < 0 ? want.length : i;
+			fail(
+				w,
+				`the rollback did not return the ${name}: entry ${entry} was ${want[entry]} and is ` +
+					`${got[entry]} (${want.length} entries before, ${got.length} after)`
+			);
+		}
+		stats.faults.set(site, (stats.faults.get(site) ?? 0) + 1);
+		return fault.seen;
+	};
+	const seen = attempt(LAST_POINT);
+	if (ecs.archetypeCount > archetypes) stats.faultsWithNewArchetype++;
+	let site = null;
+	for (const s of FAULT_SITES) {
+		if (s === LAST_POINT || !seen.has(s)) continue;
+		if (site === null || (stats.faults.get(s) ?? 0) < (stats.faults.get(site) ?? 0)) site = s;
+	}
+	if (site !== null) attempt(site, { at: Math.floor(rand() * seen.get(site)) });
+	if (world.faultKernel) attempt("kernel", { dt: FAULT_DT, category: "PARALLEL_KERNEL_FAILED" });
+	if (world.faultCap) attempt("memory-cap", { category: "STORE_CAP_EXCEEDED" });
+	ecs.transact(1);
+}
+
+/** What one tick reported as changed, as text. The model bounds these sets from
+ * below, and two runs of one net must agree on them exactly. */
+function changeReport(world) {
+	const names = (ids) => new Set([...ids].map((id) => world.archNames.get(id)));
+	return [
+		world.setArchSigs,
+		names(world.setAgeArchIds),
+		world.changedTouchSigs,
+		world.changedTouchAllSigs,
+		names(world.changedAgeArchIds)
+	]
+		.map((set) => [...set].sort().join(","))
+		.join(" / ");
+}
+
+/**
+ * The same net two times: one run with no fault, and one run where each tick fails
+ * two times first. The two runs must end as one world.
+ *
+ * Both runs get the complete oracle. So a fault that leaves the change detection, the
+ * observers, the events or the run conditions out of step is a divergence at the
+ * retried tick. The comparison of the two runs reads what the model cannot hold: the
+ * allocation of the entity ids, through `stateHash`, and the count of the calls.
+ */
+export async function transactArm(
+	lib,
+	spec,
+	{ label, allocator, faultCap = false, pool = null, ...opts }
+) {
+	const run = async (name, faultEvery) => {
+		const world = new EcsNet(lib, {
+			strict: true,
+			prov: opts.prov,
+			float: opts.float,
+			record: opts.record,
+			sab: opts.sab,
+			maxBytes: opts.maxBytes,
+			allocator: allocator?.(),
+			parallel: pool !== null
+		});
+		world.faultCap = faultCap && faultEvery > 0;
+		world.faultKernel = pool !== null;
+		const attached = pool === null ? null : await world.ecs.workers.attach(pool);
+		try {
+			return runCase(lib, spec, {
+				...opts,
+				label: `${label}, ${name} ${spec.name}`,
+				parallel: pool !== null,
+				world,
+				faultEvery,
+				hostTouch: true
+			});
+		} finally {
+			await attached?.detach();
+		}
+	};
+	const clean = await run("no fault", 0);
+	const faulty = await run("each tick fails", 1);
+	if (pool !== null && faulty.ageSequentialRuns !== 0) {
+		fail(label, `the sequential body ran ${faulty.ageSequentialRuns} times in a world with a pool`);
+	}
+	const where = `the transact arm, ${label} [ecs]`;
+	for (const key of [
+		"finalHash",
+		"rewrites",
+		"ticks",
+		"live",
+		"observerAdds",
+		"observerRemoves",
+		"recordAdds",
+		"recordRemoves",
+		"setEntityCalls",
+		"setArchCalls",
+		"disableCalls",
+		"enableCalls",
+		"gatedRuns",
+		"storagePurged",
+		"storageJoins"
+	]) {
+		if (clean[key] !== faulty[key]) {
+			fail(where, `${key} is ${clean[key]} with no fault, and ${faulty[key]} with faults`);
+		}
+	}
+	const at = clean.changeTrace.findIndex((report, i) => report !== faulty.changeTrace[i]);
+	if (at >= 0) {
+		fail(
+			where,
+			`tick ${at + 1} reported these changes with no fault: ${clean.changeTrace[at]}\n` +
+				`    and these after a rollback: ${faulty.changeTrace[at]}`
+		);
+	}
+	if (clean.canonical.form !== faulty.canonical.form) {
+		fail(where, `the normal form with faults differs from the form with none`);
+	}
+	return { clean, faulty };
+}
+
+/** The profiles of the `transact` arm. `cap` is the byte ceiling of the two arms
+ * that also fail at that ceiling. A rollback does not return the bytes that the
+ * failed tick took, so the net must fit in what is left. The short window prunes an epoch
+ * in a short run, so a tick can fail in a cascade. */
+export async function transactArms(
+	lib,
+	{ spec, cap, workerUrl = WORKER_URL, prov = { epochEvery: 3, retain: 2 }, ...opts }
+) {
+	const arms = [];
+	for (const arm of [
+		{ label: "transact, the default world", record: true },
+		{ label: "transact, f64", float: true, snapEvery: 0 },
+		{ label: "transact, SharedArrayBuffer", sab: true },
+		{ label: "transact, a byte cap", sab: true, maxBytes: cap, faultCap: true },
+		{
+			label: "transact, a fixed buffer",
+			allocator: () => lib.fixedSabAllocator(cap),
+			maxBytes: cap,
+			faultCap: true
+		},
+		{ label: "transact, 2 workers", sab: true, pool: { count: 2, workerUrl } }
+	]) {
+		arms.push({ label: arm.label, ...(await transactArm(lib, spec, { ...opts, prov, ...arm })) });
+	}
+
+	const faults = new Map();
+	let withNewArchetype = 0;
+	for (const { faulty } of arms) {
+		withNewArchetype += faulty.faultsWithNewArchetype;
+		for (const [site, n] of faulty.faults) faults.set(site, (faults.get(site) ?? 0) + n);
+	}
+	const missing = FAULT_SITES.filter((site) => !faults.has(site));
+	if (missing.length > 0) {
+		fail("the transact arms non-vacuity", `no tick failed at: ${missing.join(", ")}`);
+	}
+	if (withNewArchetype === 0) {
+		fail("the transact arms non-vacuity", `no failed tick had made a new archetype`);
+	}
+	return { arms, faults, withNewArchetype };
+}
+
 // ── the cap on the backing ──────────────────────────────────────────────────
 /**
  * A byte ceiling that the net outgrows must refuse a grow, by name.
@@ -2324,6 +2715,12 @@ export class Pressure {
 		this.freshDisabledTicks = 0;
 		this.peakFreshDisabled = 0;
 		this.sparseScribbles = 0;
+		// the plugin stores
+		this.storageScribbles = 0;
+		this.storageChecked = 0;
+		this.storagePurged = 0;
+		this.storageRemoved = 0;
+		this.storageJoins = 0;
 		this.optionalSpansWithAge = 0;
 		this.optionalSpansWithoutAge = 0;
 		this.untilStops = 0;
@@ -2359,6 +2756,11 @@ export class Pressure {
 		this.freshDisabledTicks += stats.freshDisabledTicks;
 		this.peakFreshDisabled = Math.max(this.peakFreshDisabled, stats.peakFreshDisabled);
 		this.sparseScribbles += stats.sparseScribbles;
+		this.storageScribbles += stats.storageScribbles;
+		this.storageChecked += stats.storageChecked;
+		this.storagePurged += stats.storagePurged ?? 0;
+		this.storageRemoved += stats.storageRemoved ?? 0;
+		this.storageJoins += stats.storageJoins ?? 0;
 		this.optionalSpansWithAge += stats.optionalSpansWithAge;
 		this.optionalSpansWithoutAge += stats.optionalSpansWithoutAge;
 		this.untilStops += stats.untilStops;
@@ -2447,9 +2849,9 @@ export class Pressure {
 		// The early-out of `some`. A query that never gave two archetypes would
 		// always walk to the end, and the early-out would have no cover.
 		floor("ticks on which query.some stopped early", this.untilStops, 500);
-		// The calls of `ctx.markChanged`. A mark puts a row into the per-entity layer
-		// and leaves each archetype layer quiet. With no mark, the two layers agree, and
-		// the difference between them has no test.
+		// The calls of `ctx.markChanged`. In the idle tail, a mark is the only reason for
+		// a report. With no mark, those ticks would pass against a world that reports
+		// nothing at all.
 		floor("calls of ctx.markChanged", this.markCalls, 2000);
 		// The ticks whose rewrites changed the count of the live agents. On any other
 		// tick the census before UPDATE and the census after UPDATE read one number.
@@ -2502,7 +2904,21 @@ export class Pressure {
 			// A snapshot round trip that wrote into the sparse store. Without that write,
 			// a `restoreSparse` that makes no change passes the round trip.
 			floor("snapshot round trips that wrote a sparse byte", this.sparseScribbles, 5);
+			// A snapshot round trip that wrote into both plugin stores. Without that
+			// write, a restore that ignores the storage section passes the round trip.
+			floor("snapshot round trips that wrote a plugin store", this.storageScribbles, 5);
 		}
+		// The plugin stores. The purge floor is the pressure on the destroy path: a
+		// run in which no member died shows nothing about the purge. The compared
+		// records are the depth of the storage layer.
+		//
+		// No floor reads the plugin's own removes. An agent leaves an active pair
+		// only when a rewrite consumes the pair, and the rewrite destroys it, so the
+		// net takes every `Pair` record out through the purge. The one remove each
+		// round trip makes in `snapshotRoundTrip` is the whole count, and the floor
+		// on the scribbles above already covers it.
+		floor("plugin store records the destroy purge dropped", this.storagePurged, 20000);
+		floor("plugin store records compared against the model", this.storageChecked, 20000);
 		const missing = ALL_RULES.filter((r) => !this.rules.has(r));
 		if (missing.length > 0) bad.push(`rules never fired: ${missing.join(", ")}`);
 		if (this.maxGrowth < 2) {
@@ -2560,7 +2976,7 @@ export class Pressure {
 			`  query verbs         optional(Age) spans ${this.optionalSpansWithAge} with / ` +
 				`${this.optionalSpansWithoutAge} without, ${this.untilStops} query.some early stops`
 		);
-		console.log(`  markChanged         ${this.markCalls} marks that no archetype layer may report`);
+		console.log(`  markChanged         ${this.markCalls} marks that each layer must report`);
 		console.log(
 			`  added phases        ${this.censusSplitTicks} ticks where the census before UPDATE ` +
 				`and the census after it must differ`
@@ -2583,6 +2999,11 @@ export class Pressure {
 		);
 		console.log(
 			`  sparse scribbles    ${this.sparseScribbles} snapshot round trips wrote the sparse store`
+		);
+		console.log(
+			`  plugin stores       ${this.storageJoins} Kin joins, ${this.storagePurged} records purged ` +
+				`by a destroy, ${this.storageRemoved} removed by a scribble, ${this.storageChecked} ` +
+				`compared, ${this.storageScribbles} snapshot scribbles`
 		);
 		console.log(`  f64 arm             ${this.floatCases} cases with no determinism`);
 		console.log(`  SharedArrayBuffer   ${this.sabCases} cases on the opt-in backing`);
@@ -2641,7 +3062,9 @@ export function runCase(
 		parallel,
 		world,
 		fpEvery,
-		phaseEvery
+		phaseEvery,
+		faultEvery,
+		hostTouch
 	}
 ) {
 	const pre = refOnly(spec, seed, steps);
@@ -2665,7 +3088,9 @@ export function runCase(
 		parallel,
 		world,
 		fpEvery,
-		phaseEvery
+		phaseEvery,
+		faultEvery,
+		hostTouch
 	});
 	if (pre.normalised !== stats.normalised) {
 		fail(label, `reference-only run ${pre.normalised ? "normalised" : "capped"}, lockstep did not`);

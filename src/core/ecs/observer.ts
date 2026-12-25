@@ -14,7 +14,7 @@
 
 import type { ArchetypeView } from "./archetype_types";
 import type { ChangeFeed } from "./change_feed";
-import type { EntityID } from "./entity";
+import type { EntityID, StoredEntity } from "./entity";
 import type { FrameTraceSink } from "./frame_trace";
 import type { SystemContext } from "./system_context";
 import type { SystemAccessDeclaration, SystemDescriptor } from "./system";
@@ -26,6 +26,11 @@ import type { SystemAccessDeclaration, SystemDescriptor } from "./system";
 export interface ObserverHost extends ChangeFeed {
 	/** Dev-only frame-trace sink (`null` when unset, always null in prod). */
 	readonly trace: FrameTraceSink | null;
+	/** Whether an onSet of `cid` still fires for `eid`, which a drain gave: it is
+	 * alive and enabled, and it holds the component. */
+	reportsSet(cid: number, eid: EntityID): boolean;
+	/** The sparse form of `reportsSet`. */
+	reportsSparseSet(sid: number, eid: EntityID): boolean;
 }
 
 /** What the world calls into an observer registry it did not build.
@@ -45,6 +50,8 @@ export interface ObserverHooks {
 /** Per-entity observer callback (onAdd, onRemove, onDisable and onEnable, and
  * per-entity onSet). */
 export type ObserverFn = (entityId: EntityID, ctx: SystemContext) => void;
+/** The onRemove callback. A despawn calls it after the entity died. */
+export type RemoveObserverFn = (entityId: StoredEntity, ctx: SystemContext) => void;
 /** Archetype-granular onSet callback, fires once per changed archetype-column.
  * The consumer iterates `arch.entityCount` rows itself. */
 export type ArchetypeObserverFn = (arch: ArchetypeView, ctx: SystemContext) => void;
@@ -54,7 +61,7 @@ export type ArchetypeObserverFn = (arch: ArchetypeView, ctx: SystemContext) => v
  * over an all-empty declaration, so a caller spells out only what it touches. */
 interface ObserverConfigBase {
 	onAdd?: ObserverFn;
-	onRemove?: ObserverFn;
+	onRemove?: RemoveObserverFn;
 	/** Fires when an entity carrying this component is *disabled*, at the
 	 * deferred toggle drain, once per net transition. Mirrors `onRemove`:
 	 * a disable is a soft remove of the whole mask from default queries. An immediate

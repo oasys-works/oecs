@@ -53,9 +53,10 @@
  * them, and it does not ignore them.
  */
 import { ROOT, MAX_PORTS, NO_SLOT, PORTS, TYPE_NAME, applyRewrite, reduces } from "./spec.mjs";
-import { mirrorF32Of, mirrorOf, mixDefaults, mixSchema } from "./mirror.mjs";
+import { MIRROR_INT_FIELDS, mirrorF32Of, mirrorOf, mixDefaults, mixSchema } from "./mirror.mjs";
 import { fingerprintEcs } from "./fingerprint.mjs";
 import { ageStepI32 } from "./kernels.mjs";
+import { aos } from "./aos.mjs";
 
 /** The module that a `js` kernel names. The worker loads it by URL, and the
  * system body imports it, so one source serves both paths. */
@@ -75,6 +76,34 @@ const SLOT_F = ["s0", "s1", "s2"];
  * cohort that closes that gap. It has a limit, because the check is one call for
  * each id and for each relation. */
 const DEAD_COHORT = 64;
+
+/** The point after the last observer call of a tick. */
+export const LAST_POINT = "settle";
+
+/** Each place where a tick can throw. The `transact` arm must reach all of them. */
+export const FAULT_SITES = [
+	"link",
+	"rewrite-flush",
+	"rewrite",
+	"redex-add",
+	"redex-remove",
+	"cascade",
+	"entity-set",
+	"archetype-set",
+	"sparse-set",
+	"disable",
+	"enable",
+	"maintain",
+	"plugin-store",
+	"promote",
+	"epoch-roll",
+	"age",
+	"mark",
+	"unlink",
+	"kernel",
+	"memory-cap",
+	LAST_POINT
+];
 
 export class EcsNet {
 	/**
@@ -133,7 +162,7 @@ export class EcsNet {
 			signalKey,
 			resourceKey,
 			runIfResourceEq,
-			installHostCommandSeam,
+			installHostCommands,
 			HostCommandRecorder,
 			bundle,
 			snapshots,
@@ -176,7 +205,10 @@ export class EcsNet {
 		// never attaches a pool carries neither the pool nor the plan builder. The
 		// other arms keep the shape that the package ships.
 		this.parallel = parallel;
-		const plugins = [snapshots(), events(), relations(), observers()];
+		// `aos` is a plugin written outside the package, from the root exports alone
+		// (`aos.mjs`). It keeps two array-of-structs stores that the storage seam
+		// takes into the destroy purge, the digest and the snapshot.
+		const plugins = [snapshots(), events(), relations(), observers(), aos(lib)()];
 		if (parallel) plugins.push(workers());
 		this.ecs = ECS.create({ ...options, plugins });
 		const ecs = this.ecs;
@@ -192,7 +224,7 @@ export class EcsNet {
 		// of rewrites would hold a very large log. Therefore it is opt-in, and the
 		// short cases turn it on.
 		this.recorder = record ? new HostCommandRecorder(1) : null;
-		this.queue = installHostCommandSeam(
+		this.queue = installHostCommands(
 			ecs,
 			record ? { name: "net-host-apply", recorder: this.recorder } : { name: "net-host-apply" }
 		);
@@ -221,7 +253,7 @@ export class EcsNet {
 		this.Touch = ecs.registerComponent({ seq: "i32" }, { name: "Touch" });
 		// The column for the row grain of the change detection. `redexMaintain`
 		// copies `Touch.seq` into it for each touched agent through a chunk loop, and
-		// records the row through `cols.ticks(Seen)`, so its `onSet` observer reads the
+		// records the row through `cols.ticksMut(Seen)`, so its `onSet` observer reads the
 		// scan of the tick plane and never the dirty list. Nothing writes it by id.
 		this.Seen = ecs.registerComponent({ n: "i32" }, { name: "Seen" });
 		// A column that the host writes, through `queue.setField`. It counts the times
@@ -244,12 +276,22 @@ export class EcsNet {
 		// member at each comparison. The write goes through a sparse cursor for a
 		// member that stays, and through the values of `addSparse` for a member that
 		// joins, so both value paths of the sparse store run under the churn.
-		this.Watch = ecs.registerSparseComponent({ hits: "u8" }, { name: "Watch" });
+		this.Watch = ecs.registerComponent({ hits: "u8" }, { storage: "sparse", name: "Watch" });
 		// The cursors over `Watch`. A cursor made at host level is checked on each
 		// `at()` against the system that runs, so `redexMaintain` must declare the
-		// component in `sparseWrites`, which it does.
-		this.watchWrite = ecs.sparseCursor(this.Watch);
-		this.watchRead = ecs.sparseCursorRead(this.Watch);
+		// component in `writes`, which it does.
+		this.watchWrite = ecs.cursor(this.Watch);
+		this.watchRead = ecs.cursorRead(this.Watch);
+		// Two stores a plugin owns, array-of-structs, beside the core's own. `Kin`
+		// holds one record for each agent: its type and `Touch.seq`. `Pair` holds a
+		// record for each agent in an active pair, the rule that `Watch` follows,
+		// with `Touch.seq`. A rewrite destroys exactly the agents of an active pair,
+		// so the destroy purge runs on `Pair` members at each rewrite. The reference
+		// holds the type, the counter and the pairs, so both stores have an exact
+		// model and the harness adds no state for them.
+		this.kin = ecs.aos.define("net.Kin", ["type", "seq"]);
+		this.pair = ecs.aos.define("net.Pair", ["seq"]);
+		this.aosJoins = 0;
 		// The row grain of the change detection, on a component that carries no
 		// `onSet` observer. `Touch` and `Seen` get a tick plane from their
 		// observers, so neither one can show what `trackRows` does. `Mix` has no
@@ -285,7 +327,7 @@ export class EcsNet {
 		// ── the provenance layer ────────────────────────────────────────────
 		// A second entity population, an audit log of rewrites with epoch-based
 		// retention, whose only purpose is to reach the relation surface the net's
-		// own ports do not: multi target sets, the "delete" cascade, "orphan" plus
+		// own ports do not: multi target sets, the "delete" cascade, "keep" plus
 		// `compact()`, and the traversal helpers. See `prov.mjs` for the reasoning.
 		if (prov !== null) {
 			this.Record = ecs.registerComponent({ rule: "u8" }, { name: "Record" });
@@ -295,9 +337,9 @@ export class EcsNet {
 			// multi + "clear": a record's target set shrinks when a produced agent dies,
 			// which is the reverse-index path no source-side edit exercises.
 			this.Produced = ecs.relations.register({ multi: true, onDeleteTarget: "clear" });
-			// multi + "orphan": pruned epochs stay referenced as dangling handles, which
+			// multi + "keep": pruned epochs stay referenced as dangling handles, which
 			// is the documented reverse-index leak `compact()` reclaims.
-			this.EpochAncestors = ecs.relations.register({ multi: true, onDeleteTarget: "orphan" });
+			this.EpochAncestors = ecs.relations.register({ multi: true, onDeleteTarget: "keep" });
 			// exclusive + "clear": each record points at the record before it in the same
 			// EPOCH. That makes a chain with hundreds of levels. `InEpoch` is one level
 			// deep, so it cannot test `hierarchy` past depth 1, `maxDepth`, or the order
@@ -325,11 +367,11 @@ export class EcsNet {
 		// query gives the upper bound for that observer.
 		this.qAgeAll = ecs.query(this.Age).includeDisabled();
 		this.qTainted = ecs.query(this.Tainted).includeDisabled();
-		this.qWatch = ecs.query(this.Slot).andSparse(this.Watch);
-		this.qWatchAll = ecs.query(this.Slot).includeDisabled().andSparse(this.Watch);
-		this.qNoWatch = ecs.query(this.Slot).notSparse(this.Watch);
+		this.qWatch = ecs.query(this.Slot).and(this.Watch);
+		this.qWatchAll = ecs.query(this.Slot).includeDisabled().and(this.Watch);
+		this.qNoWatch = ecs.query(this.Slot).not(this.Watch);
 		// The change-detection queries. `changed()` needs its component in the include
-		// mask of the query, and it gives back a `ChangedQuery`, which has `forEach`
+		// mask of the query, and it gives back a `ChangedQuery`, which has `forEachArchetype`
 		// alone. A `ChangedQuery` also composes, and the two spellings below must give
 		// the same set.
 		this.qTouchChanged = ecs.query(this.Touch).changed(this.Touch);
@@ -433,12 +475,14 @@ export class EcsNet {
 				}
 				this.observedRedex.add(e);
 				this.observerAdds++;
+				this._point("redex-add");
 			},
 			onRemove: (e) => {
 				if (!this.observedRedex.delete(e)) {
 					throw new Error(`observer: onRemove for ${e}, which was not queued`);
 				}
 				this.observerRemoves++;
+				this._point("redex-remove");
 			}
 		});
 
@@ -466,6 +510,7 @@ export class EcsNet {
 						throw new Error(`observer: record onRemove for ${e}, which was not logged`);
 					}
 					this.recordRemoves++;
+					this._point("cascade");
 				}
 			});
 		}
@@ -484,9 +529,10 @@ export class EcsNet {
 			onSet: (e) => {
 				this.setEntities.add(e);
 				this.setEntityCalls++;
+				this._point("entity-set");
 			}
 		});
-		// The same observer on `Seen`. Its records come from `cols.ticks` in a chunk
+		// The same observer on `Seen`. Its records come from `cols.ticksMut` in a chunk
 		// loop alone, so this set is the exact test of the scan of the tick plane.
 		this.seenEntities = new Set();
 		this.seenEntityObserver = ecs.observe(this.Seen, {
@@ -501,7 +547,8 @@ export class EcsNet {
 		// through the mutable sparse cursor for a member that stays, and records
 		// each such agent in `watchStayed` itself, while a joiner takes its value
 		// through `addSparse`, which is structural and records nothing. So this
-		// set must equal `watchStayed`, and the comparison is exact both ways.
+		// set must equal `watchStayed` and the members that the tick enabled, and the
+		// comparison is exact both ways.
 		this.watchSetEntities = new Set();
 		this.watchStayed = new Set();
 		// The same record, with the disabled members kept. `ctx.sparseChanged` reads
@@ -513,6 +560,7 @@ export class EcsNet {
 			access: { reads: [], writes: [] },
 			onSet: (e) => {
 				this.watchSetEntities.add(e);
+				this._point("sparse-set");
 			}
 		});
 		// An `onSet` observer with the granularity of an archetype fires one time for
@@ -536,12 +584,15 @@ export class EcsNet {
 		// set of archetypes that `ageTick` visited, and the harness records that set
 		// itself. The comparison is exact in both directions.
 		this.setAgeArchIds = new Set();
+		this.archNames = new Map();
 		this.ageArchObserver = ecs.observe(this.Age, {
 			name: "age-arch",
 			granularity: "archetype",
 			access: { reads: [], writes: [] },
 			onSet: (arch) => {
 				this.setAgeArchIds.add(arch.id);
+				this.archNames.set(arch.id, this._archSignature(arch));
+				this._point("archetype-set");
 			}
 		});
 
@@ -570,12 +621,14 @@ export class EcsNet {
 				}
 				this.observedDisabled.add(e);
 				this.disableCalls++;
+				this._point("disable");
 			},
 			onEnable: (e) => {
 				if (!this.observedDisabled.delete(e)) {
 					throw new Error(`observer: onEnable for ${e}, which was not quarantined`);
 				}
 				this.enableCalls++;
+				this._point("enable");
 			},
 			onRemove: (e) => {
 				this.observedDisabled.delete(e);
@@ -591,6 +644,13 @@ export class EcsNet {
 		this.EpochSignal = signalKey("net-epoch-roll");
 		ecs.events.register(this.RewriteEvent, ["rule", "a", "b"]);
 		ecs.events.registerSignal(this.EpochSignal);
+		// The host queues these before each tick, so a tick that fails must return them.
+		this.HostEvent = eventKey("net-host");
+		this.HostSignal = signalKey("net-host-signal");
+		ecs.events.register(this.HostEvent, ["n"]);
+		ecs.events.registerSignal(this.HostSignal);
+		this.drainedHostEvents = [];
+		this.drainedHostSignals = 0;
 		this.drainedEvents = [];
 		this.drainedSignals = 0;
 		/** The count of the commands that the harness put into the host queue. The
@@ -624,6 +684,7 @@ export class EcsNet {
 				// Both directions, both stores: the relation carries the endpoint agent,
 				// the column carries the port index on that agent.
 				ctx.addRelation(a, self.P[p], b);
+				self._point("link");
 				ctx.setField(a, self.Slot, SLOT_F[p], q);
 				ctx.addRelation(b, self.P[q], a);
 				ctx.setField(b, self.Slot, SLOT_F[q], p);
@@ -681,6 +742,7 @@ export class EcsNet {
 				// the following `setLink` calls address live rows, and fires the
 				// structural observers for everything queued so far.
 				self._ctx.flush();
+				self._point("rewrite-flush");
 			},
 			onLoop() {
 				self.loops++;
@@ -699,7 +761,7 @@ export class EcsNet {
 		this._getEntityIndex = getEntityIndex;
 		this.refOfIndex = new Int32Array(1 << 16).fill(-1);
 		// Provenance bijections. Epoch entries are deliberately never pruned: the
-		// orphan policy is about dangling handles, so verifying it needs the entity id
+		// keep policy is about dangling handles, so verifying it needs the entity id
 		// of an epoch that is already dead.
 		this.recByRef = new Map(); // reference record serial -> entity id
 		this.epochByIndex = new Map(); // reference epoch index -> entity id
@@ -729,22 +791,7 @@ export class EcsNet {
 				]),
 				...provComps.map((c) => [c])
 			],
-			// A despawn removes every component that the entity carries. Therefore this
-			// list must name each one, and that includes the components that the host
-			// adds through the write seam.
-			despawns: [
-				this.Slot,
-				this.Touch,
-				this.Seen,
-				this.Quar,
-				this.Mix,
-				this.Tainted,
-				this.Fresh,
-				this.Age,
-				this.Redex,
-				...allTags,
-				...provComps
-			],
+			despawns: true,
 			relationReads: [...this.P, ...provRels],
 			relationWrites: [...this.P, ...provRels],
 			fn: (ctx) => {
@@ -796,6 +843,7 @@ export class EcsNet {
 						this._chainTail = rec;
 						this.recByRef.set(step.rec, rec);
 					}
+					this._point("rewrite");
 				}
 				this._plan = [];
 				this._ctx = null;
@@ -814,10 +862,9 @@ export class EcsNet {
 		const redexMaintain = ecs.registerSystem({
 			name: "net-redex-maintain",
 			reads: [this.Slot, this.Touch, this.Seen, ...allTags],
-			writes: [this.Seen],
+			writes: [this.Seen, this.Watch],
 			transitions: [{ whenHas: [this.Slot], add: [this.Redex], remove: [this.Redex] }],
 			relationReads: this.P,
-			sparseWrites: [this.Watch],
 			fn: (ctx) => {
 				const watch = this.watchWrite;
 				// The row grain. One chunk loop over every agent copies `seq` into `Seen`
@@ -826,10 +873,10 @@ export class EcsNet {
 				// of these rows in the flush of this phase, so the record must travel.
 				const touched = this._touched;
 				if (touched.size > 0) {
-					this.qSeen.forEachChunk((cols, count) => {
+					this.qSeen.forEachColumns((cols, count) => {
 						const seen = cols.mut(this.Seen).n;
 						const seq = cols.read(this.Touch).seq;
-						const t = cols.ticks(this.Seen);
+						const t = cols.ticksMut(this.Seen);
 						const eids = cols.arch.entityIds;
 						const now = cols.tick;
 						for (let i = 0; i < count; i++) {
@@ -865,6 +912,46 @@ export class EcsNet {
 						// so its expected set holds the disabled members as well.
 						this.watchStamped.add(e);
 					}
+					this._point("maintain");
+				}
+				// `_touched` stays for `net-aos`, which runs next and clears it.
+			}
+		});
+
+		// The two plugin stores, maintained for every agent a rewrite touched. It
+		// runs after `redexMaintain`, so `Watch` already holds this tick's pairs,
+		// and `Pair` follows it by the same rule. The declaration names the two
+		// access domains in `domainWrites` alone, and the body reads `Kin` too, so
+		// the rule that a write implies a read runs at each tick. The adds and the
+		// removes are the plugin's own and immediate. The destroyed agents left
+		// through the purge, inside the rewrite's flush.
+		const kin = this.kin;
+		const pair = this.pair;
+		const aosMaintain = ecs.registerSystem({
+			name: "net-aos",
+			reads: [this.Touch],
+			writes: [],
+			domainWrites: [kin.domain, pair.domain],
+			fn: (ctx) => {
+				for (const e of this._touched) {
+					if (!ctx.isAlive(e)) continue;
+					const seq = ctx.getField(e, this.Touch, "seq");
+					if (!kin.has(e)) {
+						kin.add(e, { type: this._typeOfCtx(ctx, e), seq });
+						this.aosJoins++;
+					} else if (kin.get(e, "seq") !== seq) {
+						kin.set(e, "seq", seq);
+					}
+					if (ctx.hasSparse(e, this.Watch)) {
+						if (pair.has(e)) pair.set(e, "seq", seq);
+						else pair.add(e, { seq });
+					} else if (pair.has(e)) {
+						// Unreached in a net: an agent leaves an active pair only when a
+						// rewrite consumes the pair, and the rewrite destroys it, so the
+						// purge takes the record first. The branch keeps the rule whole.
+						pair.remove(e);
+					}
+					this._point("plugin-store");
 				}
 				this._touched.clear();
 			}
@@ -891,6 +978,7 @@ export class EcsNet {
 				this.qFresh.forEachEntity((e) => {
 					ctx.commands.remove(e, this.Fresh);
 					ctx.commands.add(e, this.Age, float ? { ticks: 0, fticks: 0 } : { ticks: 0 });
+					this._point("promote");
 				});
 			}
 		});
@@ -908,10 +996,7 @@ export class EcsNet {
 						reads: [],
 						writes: [this.Epoch],
 						spawns: [[this.Epoch]],
-						// A cascade destroy removes every component its victims carry, so the
-						// record side has to be declared here too even though this system never
-						// names a record.
-						despawns: [this.Epoch, this.Record],
+						despawns: true,
 						relationReads: [this.InEpoch, this.EpochAncestors, this.Produced, this.PrevRec],
 						relationWrites: [this.InEpoch, this.EpochAncestors, this.Produced, this.PrevRec],
 						fn: (ctx) => {
@@ -936,17 +1021,18 @@ export class EcsNet {
 							}
 							// A signal is an event with no field. It counts the rolls.
 							ctx.emit(this.EpochSignal);
+							this._point("epoch-roll");
 						}
 					});
 
 		// The per-tick age bump, one hot `i32` column write per live aged agent,
-		// through the `forEachChunk` mutable path.
+		// through the `forEachColumns` mutable path.
 		//
 		// `cols.mut(def)` sets the tick for the change at the moment of the call, and
 		// it does that even if no write follows. This loop asks for that accessor for
 		// each archetype that the query gives. Therefore each of those archetypes must
 		// appear in a `changed(Age)` query and in the `onSet` observer on `Age`.
-		// `changeRead` below lists the same archetypes through `forEach`, which walks
+		// `changeRead` below lists the same archetypes through `forEachArchetype`, which walks
 		// the same set. That list is the expected value, and it needs no model of the
 		// archetype graph.
 		//
@@ -973,13 +1059,14 @@ export class EcsNet {
 			...ageParallel,
 			fn: (ctx, dt) => {
 				this.ageSequentialRuns++;
-				this.qAge.forEachChunk((cols, count) => {
+				this.qAge.forEachColumns((cols, count) => {
 					const c = cols.mut(this.Age);
 					ageStepI32(c.ticks, 0, count, dt);
 					if (float) {
 						const f = c.fticks;
 						for (let i = 0; i < count; i++) f[i] += dt;
 					}
+					this._point("age");
 				});
 			}
 		});
@@ -1005,7 +1092,7 @@ export class EcsNet {
 			fn: () => {
 				this.changedTouchSigs.clear();
 				this.changedTouchEnts.clear();
-				this.qTouchChanged.forEach((arch) => {
+				this.qTouchChanged.forEachArchetype((arch) => {
 					this.changedTouchSigs.add(this._archSignature(arch));
 					const ids = arch.entityIds;
 					for (let i = 0; i < arch.entityCount; i++) this.changedTouchEnts.add(ids[i]);
@@ -1013,40 +1100,41 @@ export class EcsNet {
 				// The arm that shows the disabled rows. An archetype whose rows are all
 				// disabled is absent from the default arm above, and it must be present here.
 				this.changedTouchAllSigs.clear();
-				this.qTouchChangedAll.forEach((arch) => {
+				this.qTouchChangedAll.forEachArchetype((arch) => {
 					this.changedTouchAllSigs.add(this._archSignature(arch));
 				});
 				// The same set through the two spellings of the composition. The
 				// documentation says that they give one set, so they must agree.
 				this.changedTouchNoFreshSigs.clear();
-				this.qTouchChangedNoFresh.forEach((arch) => {
+				this.qTouchChangedNoFresh.forEachArchetype((arch) => {
 					this.changedTouchNoFreshSigs.add(this._archSignature(arch));
 				});
 				this.changedTouchNoFreshAltSigs.clear();
-				this.qTouchNoFreshChanged.forEach((arch) => {
+				this.qTouchNoFreshChanged.forEachArchetype((arch) => {
 					this.changedTouchNoFreshAltSigs.add(this._archSignature(arch));
 				});
 				this.changedAgeArchIds.clear();
 				this.changedAgeEnts.clear();
-				this.qAgeChanged.forEach((arch) => {
+				this.qAgeChanged.forEachArchetype((arch) => {
 					this.changedAgeArchIds.add(arch.id);
+					this.archNames.set(arch.id, this._archSignature(arch));
 					const ids = arch.entityIds;
 					for (let i = 0; i < arch.entityCount; i++) this.changedAgeEnts.add(ids[i]);
 				});
 				// The expected value for the two lines above, and for the `onSet` observer
 				// on `Age`. `ageTick` ran a moment ago in this same phase, and it asked for
-				// the mutable accessor of each archetype that this query gives. `forEach`
-				// and `forEachChunk` walk the same list. Therefore this set is exactly the set
+				// the mutable accessor of each archetype that this query gives. `forEachArchetype`
+				// and `forEachColumns` walk the same list. Therefore this set is exactly the set
 				// of archetypes whose `Age` column the tick wrote.
 				this.ageArchIdsNow.clear();
 				this.ageEntsNow.clear();
-				this.qAge.forEach((arch) => {
+				this.qAge.forEachArchetype((arch) => {
 					this.ageArchIdsNow.add(arch.id);
 					const ids = arch.entityIds;
 					for (let i = 0; i < arch.entityCount; i++) this.ageEntsNow.add(ids[i]);
 				});
 				this.ageArchIdsAll.clear();
-				this.qAgeAll.forEach((arch) => this.ageArchIdsAll.add(arch.id));
+				this.qAgeAll.forEachArchetype((arch) => this.ageArchIdsAll.add(arch.id));
 			}
 		});
 
@@ -1057,7 +1145,7 @@ export class EcsNet {
 		// which agents those are, because `setLink` writes `Mix` for both endpoints.
 		//
 		// Three arms. The default query drops a disabled row. The `includeDisabled()`
-		// arm keeps it. `changed(Mix).forEachChunk` reaches the same rows behind the
+		// arm keeps it. `changed(Mix).forEachColumns` reaches the same rows behind the
 		// filter on the archetype. The body runs on the cadence of the deep
 		// comparison. The system runs at each tick, so `cols.since` still spans one
 		// tick.
@@ -1113,10 +1201,9 @@ export class EcsNet {
 		this._deep = false;
 		const verifyRead = ecs.registerSystem({
 			name: "net-verify-read",
-			reads: [this.Slot, this.Age, this.Redex, ...allTags],
+			reads: [this.Slot, this.Age, this.Redex, this.Watch, ...allTags],
 			writes: [],
 			relationReads: [this.P[1]],
-			sparseReads: [this.Watch],
 			resourceReads: [this.PhaseRes],
 			fn: (ctx) => {
 				// `hasResource` and `getResource` from inside a system. The facade
@@ -1125,18 +1212,18 @@ export class EcsNet {
 				this.resourceHas = ctx.hasResource(this.PhaseRes);
 				this.resourcePhase = ctx.getResource(this.PhaseRes);
 
-				// Exactly one ROOT. A production build skips the count in `singleEntity` and
-				// gives the first match, so the value is the assertion in both builds.
+				// Exactly one ROOT. `singleEntity` checks the count, and the driver checks
+				// the value.
 				this.rootSingle = this.qRoot.singleEntity();
 
 				// The first member of an active pair, or `undefined` when none is left.
 				this.redexFirst = this.qRedexAll.firstEntity();
 
 				// `some` must stop at the archetype that the predicate accepts, and
-				// it must report that it stopped. The count of the archetypes that `forEach`
+				// it must report that it stopped. The count of the archetypes that `forEachArchetype`
 				// gives is the expected value, so this needs no model of the graph.
 				this.untilArchTotal = 0;
-				this.qAgentsAll.forEach(() => this.untilArchTotal++);
+				this.qAgentsAll.forEachArchetype(() => this.untilArchTotal++);
 				this.untilVisited = 0;
 				this.untilStopped = this.qAgentsAll.some(() => {
 					this.untilVisited++;
@@ -1158,7 +1245,7 @@ export class EcsNet {
 				// is not an error.
 				this.optionalAgeSeen.clear();
 				this.optionalAgeAbsent.clear();
-				this.qOptionalAge.forEach((arch) => {
+				this.qOptionalAge.forEachArchetype((arch) => {
 					const ticks = arch.getOptionalColumnRead(this.Age, "ticks");
 					const ids = arch.entityIds;
 					if (ticks === undefined) {
@@ -1189,18 +1276,17 @@ export class EcsNet {
 		});
 
 		// ── the marks for the change detection ──────────────────────────────
-		// `ctx.markChanged` records a row for the per-entity `onSet` observer, and it
-		// makes no change to the tick for the change on the archetype. The engine gives
-		// it for the hot loop that writes a column through `getColumnMut`, where the engine
-		// sees no single write.
+		// `ctx.markChanged` reports one row of a component with row ticks. The engine
+		// gives it for the hot loop that writes a column through `getColumnMut`, where the
+		// engine sees no single write.
 		//
 		// Therefore a marked agent must appear in the set with the granularity of an
-		// entity, and it must not put its archetype into `changed(Touch)`. The driver
-		// picks the agents, so the model holds them.
+		// entity, and its archetype must be in `changed(Touch)`. The driver picks the
+		// agents, so the model holds them.
 		//
-		// The idle tail is where the difference is sharp. No write happens there. So each
-		// archetype layer must stay quiet, and the per-entity layer must report exactly
-		// these agents.
+		// The idle tail is where the check is sharp. No write happens there. So the
+		// per-entity layer must report exactly these agents, and each archetype layer
+		// exactly their archetypes.
 		// The driver gives reference ids, and this system maps them. The map must happen
 		// here, and not in the driver before the tick: the driver picks the agents after
 		// the reference applied the rewrites, and the ECS binds the agents that the same
@@ -1223,6 +1309,7 @@ export class EcsNet {
 					ctx.markChanged(e, this.Touch);
 				}
 				this.markCalls += this._marks.length;
+				if (this._marks.length > 0) this._point("mark");
 			}
 		});
 
@@ -1272,6 +1359,7 @@ export class EcsNet {
 							ctx.removeRelation(rec, this.Produced, tgt);
 							this.unlinkAfter = ctx.hasRelation(rec, this.Produced);
 							this.unlinkCalls++;
+							this._point("unlink");
 						}
 					});
 
@@ -1289,6 +1377,8 @@ export class EcsNet {
 					this.drainedEvents.push([r.rule[i], r.a[i], r.b[i]]);
 				}
 				this.drainedSignals = ctx.readEvents(this.EpochSignal).length;
+				this.drainedHostEvents = ctx.readEvents(this.HostEvent).n.slice();
+				this.drainedHostSignals = ctx.readEvents(this.HostSignal).length;
 			}
 		});
 
@@ -1366,9 +1456,43 @@ export class EcsNet {
 			}
 		});
 
+		// Junk that a failed tick leaves behind and the retried tick never writes. With
+		// the same writes in both, a rollback that kept a change mark would look right.
+		const faultJunk = ecs.registerSystem({
+			name: "net-fault-junk",
+			reads: [],
+			writes: [this.Touch, this.Watch],
+			resourceWrites: [this.PhaseRes],
+			spawns: [[this.TAG[ROOT], this.Slot, this.Touch, this.Seen, this.Quar, this.Mix, this.Fresh]],
+			fn: (ctx) => {
+				if (this.fault === null) return;
+				if (this.fault.site === "memory-cap") this._exceedCap(ctx);
+				const agents = [];
+				this.qAgentsAll.forEachEntity((e) => agents.push(e));
+				for (const e of agents) {
+					ctx.updateField(e, this.Touch, "seq", inc);
+					if (ctx.hasSparse(e, this.Watch)) ctx.setField(e, this.Watch, "hits", 77);
+				}
+				ctx.setResource(this.PhaseRes, 99);
+				ctx.emit(this.EpochSignal);
+				ctx.emit(this.HostEvent, { n: -1 });
+				ctx.emit(this.HostSignal);
+			}
+		});
+
 		this._pendingRoll = null;
+		// The driver swaps this for a tick that fails and is retried.
+		this.step = null;
+		this.fault = null;
+		this.hostTouch = false;
+		this.faultKernel = false;
+		this.faultCap = false;
+		// The harness keeps its own state beside the world, so a rollback must return it.
+		ecs.onTransact(() => this._saveHarness());
+		// `aos` installs after `observers`, so this runs after the last `onSet` call.
+		ecs.aos.onSettle(() => this._point(LAST_POINT));
 		// PRE_UPDATE holds the apply system of the write seam at its head, because
-		// `installHostCommandSeam` ran first. The two systems below therefore read the
+		// `installHostCommands` ran first. The two systems below therefore read the
 		// state of the quarantine from before this tick's toggles, because a deferred
 		// disable lands at the flush at the end of the phase. `ref.promoteFresh` runs
 		// before `ref.applyQuarantine` for that reason.
@@ -1389,7 +1513,8 @@ export class EcsNet {
 			SCHEDULE.UPDATE,
 			{ system: freshPromote, ordering: { before: [rewrite] } },
 			rewrite,
-			{ system: redexMaintain, ordering: { after: [rewrite] } }
+			{ system: redexMaintain, ordering: { after: [rewrite] } },
+			{ system: aosMaintain, ordering: { after: [redexMaintain] } }
 		);
 		ecs.addSystems(
 			SCHEDULE.POST_UPDATE,
@@ -1412,7 +1537,8 @@ export class EcsNet {
 			{ system: verifyRead, ordering: { after: [ageTick] } },
 			// the row grain. It must run after each write of `Mix` of this tick. Every
 			// one of those is in UPDATE, so any place in POST_UPDATE serves.
-			rowGrainRead
+			rowGrainRead,
+			{ system: faultJunk, ordering: { after: [changeRead, verifyRead, rowGrainRead] } }
 		);
 		ecs.addSystems(this.censusPrePhase, censusPre);
 		ecs.addSystems(this.censusPostPhase, censusPost);
@@ -1590,7 +1716,7 @@ export class EcsNet {
 	 * archetype, and none for each row, so a census system pays it at each tick. */
 	_countAgents() {
 		let n = 0;
-		this.qAgentsAll.forEach((arch) => {
+		this.qAgentsAll.forEachArchetype((arch) => {
 			n += arch.entityCount;
 		});
 		return n;
@@ -1642,8 +1768,154 @@ export class EcsNet {
 		// The one `Produced` pair that `net-unlink` removes on this tick, or `null`.
 		this._unlink = unlink;
 		if (quar !== null) this._enqueueQuarantine(quar);
-		this.ecs.update(1);
+		// A write from the host that changes no value. A failed tick reports it, and the
+		// retried tick must report it again.
+		if (this.hostTouch) {
+			for (const a of marks) {
+				const e = this.byRef.get(a);
+				if (e !== undefined) this.ecs.updateField(e, this.Touch, "seq", (v) => v);
+			}
+		}
+		for (const n of this.hostEvents()) this.ecs.events.emit(this.HostEvent, { n });
+		this.ecs.events.emit(this.HostSignal);
+		if (this.step === null) this.ecs.update(1);
+		else this.step();
 		this._tick++;
+	}
+
+	/** The values that the host queues before the tick `_tick`. */
+	hostEvents(tick = this._tick) {
+		return Array.from({ length: 1 + (tick % 3) }, (_, i) => tick * 10 + i);
+	}
+
+	// ── the faults ──────────────────────────────────────────────────────────
+	/** Spawn until the store refuses to grow. The caller must have declared a cap. */
+	_exceedCap(ctx) {
+		for (let batch = 0; batch < 64; batch++) {
+			for (let i = 0; i < 1024; i++) {
+				ctx.commands.spawn(
+					this.TAG[ROOT],
+					this.Slot({ s0: NO_SLOT, s1: NO_SLOT, s2: NO_SLOT }),
+					this.Touch({ seq: 0 }),
+					this.Seen({ n: 0 }),
+					this.Quar({ count: 0 }),
+					this.Mix(this._mixDefaults),
+					this.Fresh
+				);
+			}
+			ctx.flush();
+		}
+	}
+
+	/**
+	 * A place where the driver can make a tick throw. `fault.seen` counts the calls
+	 * of each site, and the armed call throws `fault.error`.
+	 */
+	_point(site) {
+		const fault = this.fault;
+		if (fault === null) return;
+		const n = fault.seen.get(site) ?? 0;
+		fault.seen.set(site, n + 1);
+		if (site === fault.site && n === fault.at) throw fault.error;
+	}
+
+	/**
+	 * Save each field that a tick can change, and give the call that returns it.
+	 * A collection goes back in place, because the closures of the systems hold it.
+	 */
+	_saveHarness() {
+		const undo = [];
+		for (const key of Object.keys(this)) {
+			const live = this[key];
+			undo.push(() => {
+				this[key] = live;
+			});
+			if (live instanceof Set || live instanceof Map) {
+				const kept = [...live];
+				undo.push(() => {
+					live.clear();
+					if (live instanceof Set) for (const v of kept) live.add(v);
+					else for (const [k, v] of kept) live.set(k, v);
+				});
+			} else if (Array.isArray(live)) {
+				const kept = live.slice();
+				undo.push(() => {
+					live.length = 0;
+					for (const v of kept) live.push(v);
+				});
+			} else if (ArrayBuffer.isView(live)) {
+				const kept = live.slice();
+				undo.push(() => live.set(kept));
+			}
+		}
+		for (const store of [this.kin, this.pair]) {
+			const { purgedRecords, removed } = store;
+			undo.push(() => Object.assign(store, { purgedRecords, removed }));
+		}
+		return () => {
+			for (const put of undo) put();
+		};
+	}
+
+	/**
+	 * The state of the world as named lists, in row order. The driver compares two of
+	 * these around a tick that failed. It reads the ECS alone, so it needs no model,
+	 * and it covers the float arm, which has no `stateHash`.
+	 */
+	imprint() {
+		const ecs = this.ecs;
+		const ids = (query) => {
+			const out = [];
+			query.forEachEntity((e) => out.push(e));
+			return out;
+		};
+		const agents = ids(this.qAgentsAll);
+		const fields = this.float ? [...MIRROR_INT_FIELDS, "mf32"] : MIRROR_INT_FIELDS;
+		const relations = [
+			...this.P,
+			...(this.prov === null
+				? []
+				: [this.InEpoch, this.Produced, this.EpochAncestors, this.PrevRec])
+		];
+		const out = {
+			"entity count": [ecs.entityCount],
+			"state hash": this.hashable ? [ecs.snapshots.stateHash()] : [],
+			"agent rows": agents,
+			"enabled rows": ids(this.qAgents),
+			"Redex rows": ids(this.qRedexAll),
+			"Tainted rows": ids(this.qTainted),
+			"Watch members": ids(this.qWatchAll),
+			"Watch.hits": ids(this.qWatchAll).map((e) => ecs.getField(e, this.Watch, "hits")),
+			"Fresh flags": agents.map((e) => ecs.hasComponent(e, this.Fresh)),
+			"Age.ticks": agents.map((e) =>
+				ecs.hasComponent(e, this.Age) ? ecs.getField(e, this.Age, "ticks") : -1
+			),
+			"Age.fticks": this.float
+				? agents.map((e) =>
+						ecs.hasComponent(e, this.Age) ? ecs.getField(e, this.Age, "fticks") : -1
+					)
+				: [],
+			"Touch.seq": agents.map((e) => ecs.getField(e, this.Touch, "seq")),
+			"Seen.n": agents.map((e) => ecs.getField(e, this.Seen, "n")),
+			"Quar.count": agents.map((e) => ecs.getField(e, this.Quar, "count")),
+			Slot: agents.flatMap((e) => SLOT_F.map((f) => ecs.getField(e, this.Slot, f))),
+			Mix: agents.flatMap((e) => fields.map((f) => ecs.getField(e, this.Mix, f))),
+			"Kin records": this.kin.members().flatMap((e) => [e, this.kin.get(e, "seq")]),
+			"Pair records": this.pair.members().flatMap((e) => [e, this.pair.get(e, "seq")]),
+			"phase resource": [ecs.resources.get(this.PhaseRes)],
+			"queued host commands": [this.queue.pendingCount]
+		};
+		relations.forEach((rel, i) => {
+			out[`pairs of relation ${i}`] = ecs.relations
+				.pairsOf(rel)
+				.map(([s, t]) => `${s}>${t}`)
+				.sort();
+		});
+		if (this.prov !== null) {
+			out["Record rows"] = ids(this.qRecords);
+			out["Epoch rows"] = ids(this.qEpochs);
+		}
+		return out;
 	}
 
 	/**
@@ -2073,7 +2345,7 @@ export class EcsNet {
 		// ── the deep chain: ancestorsOf past depth 1, and hierarchy order ────
 		this._assertRecordChain(where, prov, fail);
 
-		// ── the orphan policy: dangling handles survive, and are the only leak ─
+		// ── the keep policy: dangling handles survive, and are the only leak ─
 		for (const idx of prov.liveEpochs) {
 			const e = this.epochByIndex.get(idx);
 			const wantAnc = prov.epochs
@@ -2275,6 +2547,14 @@ export class EcsNet {
 						`${where}: sourcesOf(${e}, P${p}) = [${got}] but forward links say [${want}]`
 					);
 				}
+				const walked = [];
+				this.ecs.relations.forEachSource(e, this.P[p], (src) => walked.push(src));
+				walked.sort((x, y) => x - y);
+				if (walked.length !== want.length || walked.some((v, i) => v !== want[i])) {
+					throw new Error(
+						`${where}: forEachSource(${e}, P${p}) = [${walked}] but forward links say [${want}]`
+					);
+				}
 			}
 		}
 
@@ -2378,7 +2658,7 @@ function inc(v) {
 function collect(query, archs, ents) {
 	if (archs !== null) archs.clear();
 	ents.clear();
-	query.forEach((arch) => {
+	query.forEachArchetype((arch) => {
 		if (archs !== null) archs.add(arch.id);
 		const ids = arch.entityIds;
 		for (let i = 0; i < arch.entityCount; i++) ents.add(ids[i]);
@@ -2390,7 +2670,7 @@ function collect(query, archs, ents) {
  * that `ecs.trackRows(def)` installs. */
 function collectChangedRows(query, def, out) {
 	out.clear();
-	query.forEachChunk((cols, count) => {
+	query.forEachColumns((cols, count) => {
 		const t = cols.ticksRead(def);
 		const since = cols.since;
 		const eids = cols.arch.entityIds;

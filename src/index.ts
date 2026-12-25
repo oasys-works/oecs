@@ -28,6 +28,11 @@ export type { ECSResources, ECSSnapshots } from "./core/ecs";
 // `PluginsOf` computes the world type a plugin list builds.
 export type { Plugin, PluginHost, PluginsOf, ChangeFeed } from "./core/ecs";
 export type { SystemRoutePlanner, RouteControl, RouteDispatch, PluginMemory } from "./core/ecs";
+// The storage seam, see `PluginHost.registerStorage`.
+export type { StorageProvider, StorageHashFold } from "./core/ecs";
+// Access domains, the declared-access term for plugin state.
+export { accessDomain } from "./core/ecs";
+export type { AccessDomain } from "./core/ecs";
 
 // The change feed a plugin drains. `ChangeFeed` above names the seam.
 // These are the records that cross it.
@@ -114,8 +119,6 @@ export type {
 	DeclaredWrite,
 	DeclaredAdd,
 	DeclaredRemove,
-	DeclaredSparseRead,
-	DeclaredSparseWrite,
 	DeclaredRelationRead,
 	DeclaredRelationWrite,
 	DeclaredResourceRead,
@@ -124,9 +127,8 @@ export type {
 	DeclaredBundleOrDef,
 	DenseAccessDecl,
 	SpawnsAccessDecl,
-	DespawnsAccessDecl,
+	RemovesAccessDecl,
 	TransitionsAccessDecl,
-	SparseAccessDecl,
 	RelationsAccessDecl,
 	ResourcesAccessDecl
 } from "./core/ecs";
@@ -136,6 +138,7 @@ export type {
 	ObserverConfig,
 	ObserverHandle,
 	ObserverFn,
+	RemoveObserverFn,
 	ArchetypeObserverFn,
 	StructuralObserverConfig,
 	EntitySetObserverConfig,
@@ -148,18 +151,20 @@ export type {
 // The SAB command-ring transport (`HostCommandDispatcher`, `ring*Codec`,
 // `HOST_COMMAND_PAYLOAD_BYTES`) is wire and ABI surface, `@oasys/oecs/internal`.
 export {
-	installHostCommandSeam,
-	uninstallHostCommandSeam,
+	installHostCommands,
+	uninstallHostCommands,
 	applyHostCommand,
 	HostCommandQueue,
 	spawnEntry
 } from "./core/ecs";
 export type {
 	HostCommand,
+	HostEdit,
+	HostEditWorld,
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,
-	HostCommandSeamOptions,
+	HostCommandsOptions,
 	HostCommandSink
 } from "./core/ecs";
 
@@ -210,7 +215,7 @@ export type {
 // Queries
 export { Query, QueryBuilder, ChangedQuery, HIERARCHY_UNBOUNDED, and, or, not } from "./core/ecs";
 export type { ArchetypeTerm, ArchetypeExpr, HierarchyTerm } from "./core/ecs";
-// The forEachChunk cursor (`cols.mut` and `cols.read`) and the `ctx.commands`
+// The forEachColumns cursor (`cols.mut` and `cols.read`) and the `ctx.commands`
 // deferred facade.
 export { ChunkColumns, Commands } from "./core/ecs";
 
@@ -221,7 +226,7 @@ export type { ArchetypeView, ArchetypeID } from "./core/ecs";
 // packed EntityID, needed by replication-style consumers. The generational
 // guard stays the caller's job. The rest of the packed-ID codec
 // (`createEntityId`, the bounds constants) is `@oasys/oecs/internal`.
-export type { EntityID, ReadonlyEntityIDArray } from "./core/ecs";
+export type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./core/ecs";
 export { getEntityIndex } from "./core/ecs";
 
 // Components
@@ -232,6 +237,8 @@ export type {
 	ComponentDef,
 	ComponentHandle,
 	ComponentRegisterOptions,
+	DenseComponentDef,
+	StorageKind,
 	ComponentSchema,
 	SchemaOf,
 	DeclaredQueryTerm,
@@ -251,7 +258,7 @@ export { bundle } from "./core/ecs";
 export type { Bundle, BundleOrDef, StrictBundle, StrictBundles, DefsOf } from "./core/ecs";
 
 // Sparse storage class, out-of-identity components.
-export type { SparseComponentDef, SparseComponentID, SparseSchemaOf } from "./core/ecs";
+export type { SparseComponentDef, SparseComponentID } from "./core/ecs";
 export { SparseRestoreError } from "./core/ecs";
 
 // Relations, (relation, target) pairs on the sparse storage class.

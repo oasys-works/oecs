@@ -28,9 +28,17 @@
  * typed queue is the default for in-process hosts. The ring is the cross-thread
  * and wire path (the sim worker, later the server).
  */
-import type { ComponentDef, ComponentSchema, CompleteFieldValues, FieldValues } from "./component";
+import {
+	isSparseDef,
+	type ComponentDef,
+	type ComponentSchema,
+	type CompleteFieldValues,
+	type FieldValues
+} from "./component";
 import type { ECS } from "./ecs";
-import type { EntityID } from "./entity";
+import { assertEntityId, type EntityID, type StoredEntity } from "./entity";
+import type { RelationDef, RelationLink } from "./relation";
+import type { Store } from "./store";
 import type { SystemContext } from "./system_context";
 import type { SystemDescriptor } from "./system";
 import { SCHEDULE, phaseLoopOf, phaseNameOf } from "./phase";
@@ -107,23 +115,105 @@ export type HostCommand =
 			 * after the deferred create), lets a producer or editor learn it. */
 			readonly onSpawned?: (entityId: EntityID) => void;
 	  }
-	| { readonly kind: "despawn"; readonly eid: EntityID }
+	| { readonly kind: "despawn"; readonly eid: StoredEntity }
 	| {
 			readonly kind: "add_component";
-			readonly eid: EntityID;
+			readonly eid: StoredEntity;
 			readonly def: ComponentDef;
 			readonly values: FieldValues<ComponentSchema>;
 	  }
-	| { readonly kind: "remove_component"; readonly eid: EntityID; readonly def: ComponentDef }
+	| { readonly kind: "remove_component"; readonly eid: StoredEntity; readonly def: ComponentDef }
 	| {
 			readonly kind: "set_field";
-			readonly eid: EntityID;
+			readonly eid: StoredEntity;
 			readonly def: ComponentDef;
 			readonly field: string;
 			readonly value: number;
 	  }
-	| { readonly kind: "disable"; readonly eid: EntityID }
-	| { readonly kind: "enable"; readonly eid: EntityID };
+	| { readonly kind: "disable"; readonly eid: StoredEntity }
+	| { readonly kind: "enable"; readonly eid: StoredEntity }
+	| {
+			readonly kind: "add_relation" | "remove_relation";
+			readonly eid: StoredEntity;
+			readonly relation: RelationDef;
+			readonly target: StoredEntity;
+	  }
+	/** Apply what is deferred, so the next command sees it. */
+	| { readonly kind: "flush" };
+
+/** The world as a {@link HostEdit} sees it when it applies. */
+export class HostEditWorld {
+	private readonly _store: Store;
+
+	/** @internal */
+	constructor(
+		private readonly _ctx: SystemContext,
+		private readonly _tap: ((cmd: HostCommand) => void) | undefined
+	) {
+		this._store = _ctx["_store"];
+	}
+
+	/** Apply one plain command, and record it when the queue has a recorder. */
+	apply(cmd: HostCommand): void {
+		this._tap?.(cmd);
+		applyHostCommand(this._ctx, cmd);
+	}
+
+	/** @internal */
+	settle(): void {
+		if (this._store.hasPendingCommands) this.apply({ kind: "flush" });
+	}
+
+	isAlive(id: StoredEntity): id is EntityID {
+		return this._store.isAlive(id);
+	}
+
+	isDisabled(id: EntityID): boolean {
+		return this._store.isDisabled(id);
+	}
+
+	fieldOf(id: EntityID, def: ComponentDef, field: string): number | undefined {
+		return this._ctx.tryGetField(id, def, field);
+	}
+
+	valuesOf(id: EntityID, def: ComponentDef): FieldValues<ComponentSchema> | undefined {
+		return this._store.componentValues(id, def);
+	}
+
+	componentsOf(id: EntityID): SpawnEntry[] {
+		return this._store.componentsOf(id);
+	}
+
+	linksOf(id: EntityID): RelationLink[] {
+		return this._store.linksOf(id);
+	}
+
+	targetsOf(id: EntityID, relation: RelationDef): StoredEntity[] {
+		return this._ctx.targetsOf(id, relation);
+	}
+
+	/** `id`, then every entity that a despawn of `id` destroys with it. */
+	doomedWith(id: EntityID): EntityID[] {
+		return this._store.doomedWith(id);
+	}
+}
+
+/**
+ * A queued write that reads the world when it applies, and then sends plain
+ * commands through {@link HostEditWorld.apply}. A recorder logs those commands,
+ * so a replay needs no `HostEdit`.
+ */
+export interface HostEdit {
+	readonly kind: "edit";
+	/** Whether the commands before this one must apply first. */
+	readonly settled: boolean;
+	run(world: HostEditWorld): void;
+	/** Save what `run` changes. The function that it returns puts it back, for a
+	 * frame that is rolled back. */
+	save(): () => void;
+	/** The queue dropped this edit, so `run` will not be called for it. */
+	drop(): void;
+}
 
 /**
  * The one apply dispatch. Maps a `HostCommand` onto `SystemContext` ops. Only
@@ -133,24 +223,36 @@ export type HostCommand =
  * system's. `setField` is immediate and stamps the change tick. Returns the new
  * entity for `spawn`, otherwise `undefined`.
  *
- * That immediate and deferred split is a sharp edge: a `setField` targeting a
+ * A command for an entity that died, or a `setField` for a component that is
+ * gone, does nothing.
+ *
+ * The immediate and deferred split is a sharp edge: a `setField` targeting a
  * component the entity does not yet have, because an `add` or `spawn`
- * enqueued in the same drain is still pending its flush, would otherwise fail
- * deep in `getColumnMut` with an opaque "component not registered". The `DEV`
- * guard below turns that into an actionable message. The fix is structural, not a
+ * enqueued in the same drain is still pending its flush, would be dropped too.
+ * The `DEV` guard below reports that. The fix is structural, not a
  * retry: pass the value in `add` and `spawnEntry` (which carries complete
  * field values), or issue the `setField` on a later frame.
  */
 export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID | undefined {
-	switch (cmd.kind) {
-		case "spawn": {
-			const eid = ctx.commands.spawn();
-			for (const entry of cmd.components) {
-				ctx.commands.add(eid, entry.def, entry.values);
-			}
-			cmd.onSpawned?.(eid);
-			return eid;
+	if (cmd.kind === "spawn") {
+		const eid = ctx.commands.spawn();
+		for (const entry of cmd.components) {
+			ctx.commands.add(eid, entry.def, entry.values);
 		}
+		cmd.onSpawned?.(eid);
+		return eid;
+	}
+	if (cmd.kind === "flush") {
+		ctx.flush();
+		return undefined;
+	}
+	if (DEV) {
+		assertEntityId(`host ${cmd.kind}`, cmd.eid);
+		if ("target" in cmd) assertEntityId(`host ${cmd.kind} target`, cmd.target);
+	}
+	// The sender cannot know what dies before the drain, so this is no mistake.
+	if (!ctx.isAlive(cmd.eid)) return undefined;
+	switch (cmd.kind) {
 		case "despawn":
 			ctx.commands.despawn(cmd.eid);
 			return undefined;
@@ -161,19 +263,21 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 			ctx.commands.remove(cmd.eid, cmd.def);
 			return undefined;
 		case "set_field":
-			// `hasComponent` itself throws ENTITY_NOT_ALIVE in DEV for a dead
-			// eid, which is a clear error already. A `false` return is the alive-but-missing
-			// case the immediate and deferred split makes easy to hit (see the dispatch
-			// doc above).
-			if (DEV && !ctx.hasComponent(cmd.eid, cmd.def)) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`host set_field on entity ${cmd.eid} targets a component it does not have. ` +
-						`If you added that component via a host command this same frame, the add is ` +
-						`deferred to the phase flush while set_field is immediate. Carry the value in ` +
-						`add_component or in spawnEntry instead of a separate set_field, or set it next frame. ` +
-						`(host write seam)`
-				);
+			if (
+				!(isSparseDef(cmd.def)
+					? ctx.hasSparse(cmd.eid, cmd.def)
+					: ctx.hasComponent(cmd.eid, cmd.def))
+			) {
+				if (DEV && ctx.commands.hasPendingAdd(cmd.eid, cmd.def)) {
+					throw new ECSError(
+						ECS_ERROR.COMPONENT_NOT_REGISTERED,
+						`host set_field on entity ${cmd.eid} targets a component whose add is in this same frame. ` +
+							`The add is deferred to the phase flush while set_field is immediate. Carry the value in ` +
+							`add_component or in spawnEntry instead of a separate set_field, or set it next frame. ` +
+							`(host write seam)`
+					);
+				}
+				return undefined;
 			}
 			ctx.setField(cmd.eid, cmd.def, cmd.field, cmd.value);
 			return undefined;
@@ -183,6 +287,12 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 		case "enable":
 			ctx.commands.enable(cmd.eid);
 			return undefined;
+		case "add_relation":
+			if (ctx.isAlive(cmd.target)) ctx.addRelation(cmd.eid, cmd.relation, cmd.target);
+			return undefined;
+		case "remove_relation":
+			ctx.removeRelation(cmd.eid, cmd.relation, cmd.target);
+			return undefined;
 		default:
 			// Exhaustiveness: a new HostCommand kind that misses a case here is a
 			// compile error (and a hard throw for a foreign or deserialized value),
@@ -191,15 +301,29 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 	}
 }
 
+function dropEdits(dropped: readonly (HostCommand | HostEdit)[]): void {
+	for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
+}
+
+type CopyValues = (
+	def: ComponentDef,
+	values: FieldValues<ComponentSchema>
+) => FieldValues<ComponentSchema>;
+
 /**
  * The host-facing write handle. A mutating method enqueues, off-schedule and
  * pure. Nothing reaches the world until the apply system drains it at the next
  * schedule head. Mirrors Bevy's `Commands` ergonomics over the flat `HostCommand`
- * vocabulary. The returned-from-`installHostCommandSeam` instance is the
+ * vocabulary. The returned-from-`installHostCommands` instance is the
  * write counterpart to a read view the Solid plugin returns.
  */
 export class HostCommandQueue {
-	private readonly _pending: HostCommand[] = [];
+	private _pending: (HostCommand | HostEdit)[] = [];
+	private _batch: (HostCommand | HostEdit)[] = [];
+	private _next = 0;
+	/** Copies the values that a command carries. A caller's object can be a ref
+	 * into a row that moves before the drain. */
+	private _copyValues: CopyValues = (_def, values) => values;
 
 	/** Spawn an entity carrying `components`. `onSpawned` receives the new id
 	 * once the spawn applies. Each entry's `values` is checked against its own
@@ -209,11 +333,12 @@ export class HostCommandQueue {
 		onSpawned?: (entityId: EntityID) => void
 	): this;
 	spawn(components: readonly SpawnEntry[], onSpawned?: (entityId: EntityID) => void): this {
-		this._pending.push({ kind: "spawn", components, onSpawned });
+		this._pending.push({ kind: "spawn", components: this._copyEntries(components), onSpawned });
 		return this;
 	}
 
-	despawn(entityId: EntityID): this {
+	despawn(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.despawn", entityId);
 		this._pending.push({ kind: "despawn", eid: entityId });
 		return this;
 	}
@@ -225,17 +350,25 @@ export class HostCommandQueue {
 	 * complete (transport carries explicit intent per field, see `spawnEntry`),
 	 * unlike the authoring-side bundle sugar. */
 	add<S extends ComponentSchema>(
-		entityId: EntityID,
+		entityId: StoredEntity,
 		def: ComponentDef<S>,
 		values: CompleteFieldValues<S>
 	): this {
-		this._pending.push({ kind: "add_component", eid: entityId, def: def as ComponentDef, values });
+		if (DEV) assertEntityId("HostCommandQueue.add", entityId);
+		const added = def as ComponentDef;
+		this._pending.push({
+			kind: "add_component",
+			eid: entityId,
+			def: added,
+			values: this._copyValues(added, values)
+		});
 		return this;
 	}
 
 	/** Detach `def` from `entityId` (deferred to the drain). Bare `remove`
 	 * matching `ctx.commands.remove`, see `add`. */
-	remove(entityId: EntityID, def: ComponentDef): this {
+	remove(entityId: StoredEntity, def: ComponentDef): this {
+		if (DEV) assertEntityId("HostCommandQueue.remove", entityId);
 		this._pending.push({ kind: "remove_component", eid: entityId, def });
 		return this;
 	}
@@ -247,11 +380,12 @@ export class HostCommandQueue {
 	 * `add` or `spawnEntry` instead). `applyHostCommand` throws an
 	 * actionable error in `DEV` if you do. */
 	setField<S extends ComponentSchema>(
-		entityId: EntityID,
+		entityId: StoredEntity,
 		def: ComponentDef<S>,
 		field: string & keyof S,
 		value: number
 	): this {
+		if (DEV) assertEntityId("HostCommandQueue.setField", entityId);
 		this._pending.push({
 			kind: "set_field",
 			eid: entityId,
@@ -262,12 +396,14 @@ export class HostCommandQueue {
 		return this;
 	}
 
-	disable(entityId: EntityID): this {
+	disable(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.disable", entityId);
 		this._pending.push({ kind: "disable", eid: entityId });
 		return this;
 	}
 
-	enable(entityId: EntityID): this {
+	enable(entityId: StoredEntity): this {
+		if (DEV) assertEntityId("HostCommandQueue.enable", entityId);
 		this._pending.push({ kind: "enable", eid: entityId });
 		return this;
 	}
@@ -275,29 +411,58 @@ export class HostCommandQueue {
 	/** Enqueue a pre-built command. The path for a SAB-ring codec, an editor's
 	 * reified inverse, or a replay log, all of which produce `HostCommand` data
 	 * directly rather than calling the typed sugar above. */
-	push(cmd: HostCommand): this {
-		this._pending.push(cmd);
+	push(cmd: HostCommand | HostEdit): this {
+		if (cmd.kind === "spawn")
+			this._pending.push({ ...cmd, components: this._copyEntries(cmd.components) });
+		else if (cmd.kind === "add_component")
+			this._pending.push({ ...cmd, values: this._copyValues(cmd.def, cmd.values) });
+		else this._pending.push(cmd);
 		return this;
+	}
+
+	private _copyEntries(entries: readonly SpawnEntry[]): SpawnEntry[] {
+		const copies: SpawnEntry[] = new Array(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			const { def, values } = entries[i];
+			copies[i] = { def, values: this._copyValues(def, values) };
+		}
+		return copies;
 	}
 
 	/** Commands buffered but not yet applied. */
 	get pendingCount(): number {
-		return this._pending.length;
+		return this._pending.length + this._batch.length - this._next;
+	}
+
+	save(): () => void {
+		const saved = this._pending.slice();
+		const edits = saved.flatMap((cmd) => (cmd.kind === "edit" ? cmd.save() : []));
+		return () => {
+			const kept = new Set(saved);
+			const dropped = this._pending.filter((cmd) => !kept.has(cmd));
+			for (const restore of edits) restore();
+			this._pending.length = 0;
+			for (const cmd of saved) this._pending.push(cmd);
+			dropEdits(dropped);
+		};
 	}
 
 	/** Drop every buffered command without applying it, e.g. abandoning
 	 * queued edits on a scene unload. Returns how many were dropped. Does not
 	 * touch commands already drained into the world. */
 	clear(): number {
-		const n = this._pending.length;
+		const dropped = this._batch.slice(this._next).concat(this._pending);
 		this._pending.length = 0;
-		return n;
+		this._batch.length = this._next;
+		dropEdits(dropped);
+		return dropped.length;
 	}
 
 	/**
 	 * Apply and clear every buffered command. Called by the blessed apply system
 	 * inside its schedule span. Not part of the host-facing surface. Returns the
-	 * count applied.
+	 * count applied. A command that throws leaves the queue, and the ones behind
+	 * it stay for the next drain.
 	 *
 	 * `tap`, when present, is invoked with each command in apply order immediately before
 	 * it is applied, the record and replay hook ({@link HostCommandRecorder}). It is
@@ -305,21 +470,36 @@ export class HostCommandQueue {
 	 * un-recorded drain pays nothing.
 	 */
 	drain(ctx: SystemContext, tap?: (cmd: HostCommand) => void): number {
-		const n = this._pending.length;
-		if (n === 0) return 0;
-		// Snapshot length: a command's `onSpawned` could enqueue more, those run
+		if (this._pending.length === 0 || this._batch.length > 0) return 0;
+		// Take the batch: a command's `onSpawned` could enqueue more, those run
 		// next drain, not this one (keeps a frame's commands within one tick).
-		if (tap === undefined) {
-			for (let i = 0; i < n; i++) applyHostCommand(ctx, this._pending[i]);
-		} else {
-			for (let i = 0; i < n; i++) {
-				const cmd = this._pending[i];
-				tap(cmd);
+		const batch = this._pending;
+		this._pending = this._batch;
+		this._batch = batch;
+		let world: HostEditWorld | undefined;
+		try {
+			// `clear()` in a callback cuts the batch, so read the length each time.
+			while (this._next < batch.length) {
+				const cmd = batch[this._next];
+				if (cmd.kind === "edit") {
+					world ??= new HostEditWorld(ctx, tap);
+					// An observer can throw here, and the edit must still be in the queue.
+					if (cmd.settled) world.settle();
+					if (this._next >= batch.length) break;
+					this._next++;
+					cmd.run(world);
+					continue;
+				}
+				this._next++;
+				if (tap !== undefined) tap(cmd);
 				applyHostCommand(ctx, cmd);
 			}
+			return this._next;
+		} finally {
+			if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
+			batch.length = 0;
+			this._next = 0;
 		}
-		this._pending.splice(0, n);
-		return n;
 	}
 }
 
@@ -357,7 +537,7 @@ function assertRingOpCode(opCode: number): void {
  * | 11-bit generation). It always fits, and packing it this way is what frees
  * room for an `f64` value within the 15-byte slot (the prototype's finding: a
  * naïve `(eid: f64, value: f64)` is 16 B and would not fit). */
-function encodeEid(eid: EntityID): Uint8Array {
+function encodeEid(eid: StoredEntity): Uint8Array {
 	const out = new Uint8Array(HOST_COMMAND_PAYLOAD_BYTES);
 	new DataView(out.buffer).setUint32(0, eid, true);
 	return out;
@@ -509,7 +689,7 @@ export type RingCommandApplier = (
  *
  * Exactly one dispatcher should drain a given ring, a second drain would consume
  * the first's slots. The in-process apply system passes its dispatcher via
- * `installHostCommandSeam({ ring })`. A system that owns a timing-coupled drain
+ * `installHostCommands({ ring })`. A system that owns a timing-coupled drain
  * point (e.g. `wave_spawn`, which must drain between the spatial-index build and
  * the flow-field rebuild) constructs one and calls `drain` itself.
  */
@@ -579,10 +759,12 @@ export interface HostCommandSink {
 	/** Record one applied command, in apply order. Pre-bound so it can be passed
 	 * straight as a drain `tap` without per-tick closure allocation. */
 	readonly record: (cmd: HostCommand) => void;
+	/** Lets `ecs.transact` drop what a failed frame recorded. */
+	save?(): () => void;
 }
 
-/** Options for {@link installHostCommandSeam}. */
-export interface HostCommandSeamOptions {
+/** Options for {@link installHostCommands}. */
+export interface HostCommandsOptions {
 	/** Schedule phases whose head drains the queue. Default
 	 * `[PRE_STARTUP, PRE_UPDATE]`, seed-time edits plus every frame. Either
 	 * spelling of a phase is accepted, so a plugin drains at the phase its own
@@ -609,19 +791,21 @@ export interface HostCommandSeamOptions {
 
 // queue → the apply-system descriptors its seam registered, for uninstall.
 const seamSystems = new WeakMap<HostCommandQueue, SystemDescriptor[]>();
+const seamSavers = new WeakMap<HostCommandQueue, () => void>();
 
 /**
- * Tear down a seam installed by {@link installHostCommandSeam}: removes
+ * Tear down a seam installed by {@link installHostCommands}: removes
  * its apply systems from the world's schedule and clears any still-buffered
  * commands. The queue itself stays usable as a buffer, but nothing drains it
  * until a new seam is installed. No-op (returns `false`) if `queue` was not
- * produced by `installHostCommandSeam` on this world.
+ * produced by `installHostCommands` on this world.
  */
-export function uninstallHostCommandSeam(ecs: ECS, queue: HostCommandQueue): boolean {
+export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolean {
 	const descs = seamSystems.get(queue);
 	if (descs === undefined) return false;
 	for (const desc of descs) ecs.removeSystem(desc);
 	seamSystems.delete(queue);
+	seamSavers.get(queue)?.();
 	queue.clear();
 	return true;
 }
@@ -641,13 +825,32 @@ export function uninstallHostCommandSeam(ecs: ECS, queue: HostCommandQueue): boo
  * no framework dependency to quarantine. This is pure ECS plumbing over the
  * deferred buffers and `SystemContext` the core already owns.
  */
-export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions): HostCommandQueue {
+export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostCommandQueue {
 	const queue = new HostCommandQueue();
+	const store = ecs["_store"];
+	// A spread is the fast copy, and it misses what a prototype holds, as in a ref.
+	queue["_copyValues"] = (def, values) =>
+		!DEV && Object.getPrototypeOf(values) === Object.prototype
+			? { ...values }
+			: store.readValues(def, values);
 	const installed: SystemDescriptor[] = [];
 	seamSystems.set(queue, installed);
 	const name = opts?.name ?? "host_command_apply";
 	const ring = opts?.ring;
 	const recorder = opts?.recorder;
+	const offTransact = ecs.onTransact(() => {
+		const pending = queue.save();
+		const recorded = recorder?.save?.();
+		return () => {
+			pending();
+			recorded?.();
+		};
+	});
+	const offRestore = ecs.onRestore(() => queue.clear());
+	seamSavers.set(queue, () => {
+		offTransact();
+		offRestore();
+	});
 	// The drain tap: the recorder's pre-bound `record`, or undefined (tap-free
 	// drain). Stable across ticks, no per-tick allocation.
 	const tap = recorder?.record;
@@ -668,7 +871,7 @@ export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions):
 			if (phaseLoopOf(phase) !== "fixed") continue;
 			throw new ECSError(
 				ECS_ERROR.INVALID_RECORDER_SCHEDULE,
-				`installHostCommandSeam: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
+				`installHostCommands: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
 			);
 		}
 	}
@@ -696,11 +899,22 @@ export function installHostCommandSeam(ecs: ECS, opts?: HostCommandSeamOptions):
 				// Both transports resolve to the same `applyHostCommand`: the typed
 				// in-process queue, then the SAB ring (cross-thread or wire) if bound.
 				// `tap` (the recorder, if any) observes each in apply order.
-				queue.drain(ctx, tap);
-				if (ring !== undefined) {
-					const buffer = ecs.columnStore;
-					const ringOff = buffer.header.commandRingOff;
-					if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, tap);
+				try {
+					queue.drain(ctx, tap);
+					if (ring !== undefined) {
+						const buffer = ecs.columnStore;
+						const ringOff = buffer.header.commandRingOff;
+						if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, tap);
+					}
+				} catch (error) {
+					// The commands before the one that threw have left the queue, so
+					// apply them before the frame drops what is pending.
+					try {
+						ctx.flush();
+					} catch {
+						// The caller throws the error that came first.
+					}
+					throw error;
 				}
 			}
 		});

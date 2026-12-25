@@ -39,8 +39,8 @@ export interface ChangeFeed {
 	 * the same object. Once per run per component. */
 	drainSet(cid: number, run: number): DrainResult;
 	/** The members of sparse component `sid` recorded since the last drain,
-	 * alive and enabled, in member order. Memoized on `run` like `drainSet`,
-	 * and the array is store-owned. */
+	 * alive and enabled at the drain. Memoized on `run` like `drainSet`, and the
+	 * array is store-owned. */
 	drainSparseSet(sid: number, run: number): EntityID[];
 	/** Visit every non-empty archetype whose `cid` column changed after
 	 * `baseline`, in canonical order. The archetype grain. Costs one compare

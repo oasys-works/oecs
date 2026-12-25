@@ -143,7 +143,7 @@ async function denseWrite(kind) {
 		observer,
 		body: (ctx) => {
 			const tick = ctx.ecsTick;
-			w.q.forEachChunk((cols, count) => {
+			w.q.forEachColumns((cols, count) => {
 				const { x } = cols.mut(w.Pos);
 				const eids = cols.arch.entityIds;
 				if (kind === "raw") {
@@ -160,7 +160,7 @@ async function denseWrite(kind) {
 					}
 				} else if (kind === "ticks") {
 					// The library's row record: the tick column of the archetype.
-					const t = cols.ticks(w.Pos);
+					const t = cols.ticksMut(w.Pos);
 					const now = cols.tick;
 					for (let i = 0; i < count; i++) {
 						x[i] += 1;
@@ -258,14 +258,14 @@ async function drain(kind, K) {
 		return { name: `d:${kind}:${K}`, K, total: stat(total), fired: w.firedCount() };
 	}
 	if (kind === "ticks") {
-		// The library's scan drain end to end: K row stamps through `cols.ticks`
+		// The library's scan drain end to end: K row stamps through `cols.ticksMut`
 		// in a chunk loop, then the tick tail scans the plane, radix-sorts and
 		// fires K empty callbacks. The chunk loop runs over every row either way.
 		const w = await build({
 			observer: true,
 			body: () => {
-				w.q.forEachChunk((cols, count) => {
-					const t = cols.ticks(w.Pos);
+				w.q.forEachColumns((cols, count) => {
+					const t = cols.ticksMut(w.Pos);
 					const now = cols.tick;
 					for (let i = 0; i < count; i += stride) t[i] = now;
 				});
@@ -353,12 +353,12 @@ async function sparseWrite(kind) {
 	const ecs = ECS.create({ memory: { entities: N }, plugins: [observers()] });
 	KEEP.push(ecs);
 	const Pos = ecs.registerComponent({ x: "f32" });
-	const Cool = ecs.registerSparseComponent({ v: "f32" });
+	const Cool = ecs.registerComponent({ v: "f32" }, { storage: "sparse" });
 	let fired = 0;
 	if (kind.endsWith("-tracked")) {
 		ecs.observe(Cool, {
 			granularity: "entity",
-			access: { sparseReads: [Cool], reads: [], writes: [] },
+			access: { reads: [Cool], writes: [] },
 			onSet: () => {
 				fired++;
 			}
@@ -369,21 +369,19 @@ async function sparseWrite(kind) {
 	let cur = null;
 	const sys = ecs.registerSystem({
 		reads: [Pos],
-		writes: [],
-		sparseReads: [Cool],
-		sparseWrites: [Cool],
+		writes: [Cool],
 		fn: (ctx) => {
 			const t0 = performance.now();
 			if (kind === "cursor" || kind === "cursor-tracked") {
-				if (cur === null) cur = ctx.sparseCursor(Cool);
+				if (cur === null) cur = ctx.cursor(Cool);
 				for (let i = 0; i < N; i++) cur.at(ids[order[i]]).v = i;
 			} else if (kind === "cursorread") {
-				if (cur === null) cur = ctx.sparseCursorRead(Cool);
+				if (cur === null) cur = ctx.cursorRead(Cool);
 				let s = 0;
 				for (let i = 0; i < N; i++) s += cur.at(ids[order[i]]).v;
 				st.sink = s;
 			} else if (kind === "setfield" || kind === "setfield-tracked") {
-				for (let i = 0; i < N; i++) ctx.setSparseField(ids[order[i]], Cool, "v", i);
+				for (let i = 0; i < N; i++) ctx.setField(ids[order[i]], Cool, "v", i);
 			}
 			st.loopMs += performance.now() - t0;
 		}
@@ -394,7 +392,7 @@ async function sparseWrite(kind) {
 	const ids = new Uint32Array(N);
 	for (let i = 0; i < N; i++) {
 		ids[i] = ecs.spawn(T);
-		ecs.addSparse(ids[i], Cool, { v: 0 });
+		ecs.addComponent(ids[i], Cool, { v: 0 });
 	}
 	const w = { ecs, st };
 	const { total, loop } = timeUpdates(w);
@@ -467,7 +465,7 @@ async function facts() {
 			fn: (ctx) => {
 				if (mode === "ref") ctx.ref(Pos, ids[0]).x = 5;
 				else if (mode === "cursor") ctx.cursor(Pos).at(ids[1]).x = 6;
-				else if (mode === "mut, no write") q.forEachChunk((cols) => void cols.mut(Pos));
+				else if (mode === "mut, no write") q.forEachColumns((cols) => void cols.mut(Pos));
 				else if (mode === "setField") ctx.setField(ids[2], Pos, "x", 7);
 				else if (mode === "markChanged") ctx.markChanged(ids[3], Pos);
 			}
@@ -477,7 +475,7 @@ async function facts() {
 			writes: [],
 			fn: () => {
 				seen = 0;
-				changed.forEach(() => seen++);
+				changed.forEachArchetype(() => seen++);
 			}
 		});
 		ecs.addSystems(SCHEDULE.UPDATE, writer, reader);
@@ -517,7 +515,7 @@ async function facts() {
 			writes: [],
 			fn: () => {
 				let n = 0;
-				changed.forEach(() => n++);
+				changed.forEachArchetype(() => n++);
 				if (n) seen.push(tick);
 			}
 		});
@@ -534,7 +532,7 @@ async function facts() {
 	// Sparse components.
 	{
 		const ecs = ECS.create({ memory: { entities: 1000 }, plugins: [observers()] });
-		const S = ecs.registerSparseComponent({ v: "f32" });
+		const S = ecs.registerComponent({ v: "f32" }, { storage: "sparse" });
 		const Pos = ecs.registerComponent({ x: "f32" });
 		try {
 			ecs.observe(S, { granularity: "entity", access: { reads: [], writes: [] }, onSet: () => {} });
@@ -543,7 +541,7 @@ async function facts() {
 			lines.push(`observe(sparse): throws "${e.message}"`);
 		}
 		try {
-			ecs.query(Pos).andSparse(S).changed(S);
+			ecs.query(Pos).and(S).changed(S);
 			lines.push(
 				"changed(sparse): accepted, and nothing stamps a sparse column, so it never matches"
 			);

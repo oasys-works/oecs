@@ -76,7 +76,7 @@ export type PhaseName = SCHEDULE | (string & {});
  *
  * A handle from `addPhase` carries its loop. A built-in is one of seven, and
  * its loop is fixed at construction. Pure and cold, so a caller outside the
- * schedule classifies a phase without holding the world. `installHostCommandSeam`
+ * schedule classifies a phase without holding the world. `installHostCommands`
  * is that caller. It refuses a recorder on a fixed-loop phase, and `addPhase`
  * can put a phase of any name in that loop. */
 export function phaseLoopOf(phase: SchedulePhase): PhaseLoop {

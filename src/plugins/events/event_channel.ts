@@ -9,6 +9,8 @@
  ***/
 
 import { DEV } from "../../dev_flag";
+import { emptyArray } from "../../core/ecs/utils/arrays";
+import { changedByGetterError } from "../../core/ecs/value_read";
 import { ECSError, ECS_ERROR } from "../../core/ecs/utils/error";
 import type { EventReader, EventSchema } from "../../core/ecs/event";
 
@@ -23,6 +25,8 @@ export class EventChannel {
 	// so the channel keeps this private alias to the same
 	// object for emit and clear bookkeeping.
 	private readonly _readerLen: { length: number };
+	// DEV-only: a getter that emits on this channel mixes its row with ours.
+	private _emitting = false;
 
 	constructor(fieldNames: string[]) {
 		this.fieldNames = fieldNames;
@@ -63,8 +67,18 @@ export class EventChannel {
 					);
 				}
 			}
+			if (this._emitting) throw changedByGetterError("emit");
+			this._emitting = true;
 		}
-		for (let i = 0; i < names.length; i++) cols[i].push(values[names[i]]);
+		try {
+			for (let i = 0; i < names.length; i++) cols[i].push(values[names[i]]);
+		} catch (error) {
+			// A getter threw. The columns before it are one row ahead of the rest.
+			for (let i = 0; i < cols.length; i++) cols[i].length = this._readerLen.length;
+			if (DEV) this._emitting = false;
+			throw error;
+		}
+		if (DEV) this._emitting = false;
 		this._readerLen.length++;
 	}
 
@@ -73,11 +87,21 @@ export class EventChannel {
 		this._readerLen.length++;
 	}
 
+	public save(): () => void {
+		const length = this._readerLen.length;
+		const saved = this.columns.map((col) => col.slice());
+		return () => {
+			this.clear();
+			this._readerLen.length = length;
+			for (let i = 0; i < saved.length; i++) for (const v of saved[i]) this.columns[i].push(v);
+		};
+	}
+
 	public clear(): void {
 		this._readerLen.length = 0;
 		const cols = this.columns;
 		for (let i = 0; i < cols.length; i++) {
-			cols[i].length = 0;
+			emptyArray(cols[i]);
 		}
 	}
 }

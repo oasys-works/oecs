@@ -16,6 +16,7 @@ import type { TypedArrayTag } from "../../type_primitives";
 import type { ArchetypeID } from "./archetype_types";
 import type { ComponentDef } from "./component";
 import type { EntityID } from "./entity";
+import type { SparseComponentStore } from "./sparse_store";
 
 export interface ComponentMeta {
 	/** Optional debug name from `registerComponent(schema, { name })`,
@@ -57,7 +58,7 @@ export interface ComponentMeta {
 	 * entity count, so the switch lands where the two costs cross whatever the
 	 * size of the world. */
 	listCap: number;
-	/** The change tick of the last `cols.ticks(def)` call. Above `drainTick`, a
+	/** The change tick of the last `cols.ticksMut(def)` call. Above `drainTick`, a
 	 * chunk loop stamped rows the list does not hold, so the drain scans. */
 	scanTick: number;
 	/** The `run` of the last `drainSet`. A second drain at the same run returns
@@ -106,10 +107,9 @@ export interface StructuralObserverEvents {
 /** What `Store.drainSet` hands a consumer of the change feed: the rows a
  * tick-plane scan found and the rows the dirty list held.
  *
- * A `scanned` row is alive, a member and enabled by construction, so a
- * consumer fires it with no check. A `listed` entity may hold a duplicate, and
- * it may have died, left the component or been disabled since its record, so a
- * consumer checks each one.
+ * Each entity was alive, a member and enabled at the drain. An observer that
+ * runs before a consumer can change that, so a consumer checks each one again.
+ * `listed` can hold an entity twice, and no entity is in both.
  *
  * Both arrays belong to the store and both are reused. A consumer may sort,
  * dedupe or truncate them in place, and the observer registry does exactly
@@ -125,14 +125,21 @@ export interface DrainResult {
 // overrides against it. Optional, and erased at runtime. Deliberately
 // covariant, unlike the invariant `ResourceKey` and `EventKey` phantoms. A
 // `Template<[…]>` must erase to bare `Template` in a system's `spawns` and
-// `despawns` access declaration. Widening only loosens the advisory override
+// `removes` access declaration. Widening only loosens the advisory override
 // check, so there is no write-direction hole to close.
 declare const __templateDefs: unique symbol;
+
+export interface TemplateSparseRow {
+	readonly store: SparseComponentStore;
+	/** The override index of the first field, past the dense columns. */
+	readonly base: number;
+	readonly row: readonly number[];
+}
 
 /** A resolved template, an archetype template produced by
  * `ECS.template(...)`. Opaque apart from `defs`. A caller holds it and passes
  * it to `ECS.spawn` or to `ECS.spawnMany`. A caller may also name it in a
- * system's `spawns` or `despawns` access declaration, which the scheduler
+ * system's `spawns` or `removes` access declaration, which the scheduler
  * expands to `defs`. The remaining fields are engine-internal and may change.
  * `spawn` lands an entity directly in `archetype_id` with no archetype
  * transition, and writes `flatValues` (defaults in `_flatColumns` order) in one
@@ -147,5 +154,6 @@ export interface Template<Defs extends readonly ComponentDef[] = readonly Compon
 	readonly overrideIndex: Map<string, number>;
 	/** The component set this template spawns into, in entry order. */
 	readonly defs: readonly ComponentDef[];
+	readonly sparse: readonly TemplateSparseRow[] | null;
 	readonly [__templateDefs]?: Defs;
 }

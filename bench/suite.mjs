@@ -43,13 +43,21 @@ export function makeSuite(lib, filter = "") {
 		return lib.ECS.create({ ...options, plugins });
 	};
 	const { ECS, SCHEDULE } = lib;
+	// A build from before 0.7.0 names the iterators `forEach` and `forEachChunk`.
+	// Give the new names the old functions. Both sides then make the same call.
+	for (const cls of [lib.Query, lib.ChangedQuery]) {
+		const proto = cls?.prototype;
+		if (proto === undefined || typeof proto.forEachArchetype === "function") continue;
+		proto.forEachArchetype = proto.forEach;
+		proto.forEachColumns = proto.forEachChunk;
+	}
 	const cases = [];
 	const add = (name, fn, opts) => {
 		if (name.includes(filter)) cases.push({ name, fn, opts });
 	};
 
 	// ────────────────────────────────────────────────────────────────────────
-	// 1. SoA iteration, the core promise. forEachChunk over N entities.
+	// 1. SoA iteration, the core promise. forEachColumns over N entities.
 	// ────────────────────────────────────────────────────────────────────────
 	{
 		const ecs = new ECS();
@@ -62,7 +70,7 @@ export function makeSuite(lib, filter = "") {
 			"iter/eachChunk_2comp",
 			() => {
 				for (let r = 0; r < 100; r++) {
-					q.forEachChunk((cols, count) => {
+					q.forEachColumns((cols, count) => {
 						const { x, y } = cols.mut(Pos);
 						const { vx, vy } = cols.read(Vel);
 						for (let i = 0; i < count; i++) {
@@ -97,7 +105,7 @@ export function makeSuite(lib, filter = "") {
 			"iter/forEach_getColumnRead",
 			() => {
 				for (let r = 0; r < 100; r++) {
-					q.forEach((arch) => {
+					q.forEachArchetype((arch) => {
 						const x = arch.getColumnRead(Pos, "x");
 						const y = arch.getColumnRead(Pos, "y");
 						const n = arch.entityCount;
@@ -132,7 +140,7 @@ export function makeSuite(lib, filter = "") {
 			"iter/frag_64arch",
 			() => {
 				for (let r = 0; r < 300; r++) {
-					q.forEachChunk((cols, count) => {
+					q.forEachColumns((cols, count) => {
 						const { x, y } = cols.mut(Pos);
 						for (let i = 0; i < count; i++) x[i] += y[i];
 					});
@@ -140,6 +148,26 @@ export function makeSuite(lib, filter = "") {
 			},
 			{ iters: 300 * per * 64 }
 		);
+		for (const [name, walk] of [
+			["iter/frag_64arch_changed", q.changed(Pos)],
+			["iter/frag_64arch_includeDisabled", q.includeDisabled()]
+		]) {
+			let seen = 0;
+			walk.forEachColumns((cols, count) => (seen += count));
+			if (seen !== per * 64) throw new Error(`${name} visits ${seen} entities`);
+			add(
+				name,
+				() => {
+					for (let r = 0; r < 300; r++) {
+						walk.forEachColumns((cols, count) => {
+							const { x, y } = cols.mut(Pos);
+							for (let i = 0; i < count; i++) x[i] += y[i];
+						});
+					}
+				},
+				{ iters: 300 * per * 64 }
+			);
+		}
 	}
 
 	// ────────────────────────────────────────────────────────────────────────
@@ -156,7 +184,7 @@ export function makeSuite(lib, filter = "") {
 				for (let r = 0; r < 20; r++) {
 					let s = 0;
 					q.forEachEntity((e) => {
-						s += e;
+						s += lib.getEntityIndex(e);
 					});
 					sink = s;
 				}
@@ -204,6 +232,35 @@ export function makeSuite(lib, filter = "") {
 			},
 			{ iters: 20 * N }
 		);
+		// 72 field names at one call site. A name lookup can win with one component
+		// and lose here. See the `_fieldIndex` note in `archetype.ts`.
+		{
+			const ecs = new ECS(PRESIZED);
+			const defs = [];
+			const names = [];
+			for (let c = 0; c < 24; c++) {
+				const fields = [`c${c}_a`, `c${c}_b`, `c${c}_c`];
+				defs.push(
+					ecs.registerComponent({ [fields[0]]: "f64", [fields[1]]: "f64", [fields[2]]: "f64" })
+				);
+				names.push(fields);
+			}
+			const M = 1000;
+			const many = ecs.spawnMany(ecs.template(...defs.map((d) => d({}))), M);
+			add(
+				"access/getField_manyNames",
+				() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++)
+						for (let i = 0; i < M; i++) {
+							const c = (i + r) % 24;
+							s += ecs.getField(many[i], defs[c], names[c][(i + c) % 3]);
+						}
+					sink = s;
+				},
+				{ iters: 20 * M }
+			);
+		}
 		add(
 			"access/setField",
 			() => {
@@ -450,6 +507,55 @@ export function makeSuite(lib, filter = "") {
 		}
 	);
 
+	const valued = (entries) => () => {
+		const ecs = new ECS(PRESIZED_BULK);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" });
+		const body = ecs.template(Pos({ x: 1, y: 1 }), Vel({ vx: 1, vy: 1 }));
+		const ids = ecs.spawnMany(body, entries);
+		for (const e of [ecs.spawnBundle(Pos, Vel), ecs.spawn(body)]) ecs.despawn(e);
+		return { ecs, Pos, Vel, body, ids };
+	};
+	add(
+		"struct/overwrite_valued",
+		({ ecs, ids, Vel }) => {
+			for (let r = 0; r < 5; r++)
+				for (let i = 0; i < ids.length; i++) ecs.addComponent(ids[i], Vel, { vx: i, vy: 2 });
+		},
+		{ iters: 5 * N, setup: valued(N) }
+	);
+	add(
+		"struct/addComponents_2",
+		({ ecs, ids, Pos, Vel }) => {
+			for (let i = 0; i < ids.length; i++)
+				ecs.addComponents(ids[i], Pos({ x: i, y: 2 }), Vel({ vx: 3, vy: 4 }));
+		},
+		{
+			iters: 3 * N,
+			setup: () => {
+				const s = valued(0)();
+				const ids = Array.from({ length: 3 * N }, () => s.ecs.spawn());
+				s.ecs.addComponents(ids[0], s.Pos, s.Vel);
+				s.ecs.removeComponents(ids[0], s.Pos, s.Vel);
+				return { ...s, ids };
+			}
+		}
+	);
+	add(
+		"struct/spawn_overrides",
+		({ ecs, body }) => {
+			for (let i = 0; i < 3 * N; i++) ecs.spawn(body, { x: i });
+		},
+		{ iters: 3 * N, setup: valued(0) }
+	);
+	add(
+		"struct/spawnBundle_2",
+		({ ecs, Pos, Vel }) => {
+			for (let i = 0; i < 3 * N; i++) ecs.spawnBundle(Pos({ x: i, y: 2 }), Vel({ vx: 3, vy: 4 }));
+		},
+		{ iters: 3 * N, setup: valued(0) }
+	);
+
 	// Archetype registration ramp-up, the O(N²) extend cascade, where creating a
 	// new archetype re-publishes column views to every existing one. `refreshViews`
 	// is tuned to be allocation-free there, and the row plane adds work to it, so
@@ -491,7 +597,7 @@ export function makeSuite(lib, filter = "") {
 				ecs.registerSystem({
 					writes: [Pos],
 					fn: () => {
-						q.forEachChunk((cols, count) => {
+						q.forEachColumns((cols, count) => {
 							const { x } = cols.mut(Pos);
 							for (let j = 0; j < count; j++) x[j] += 1;
 						});
@@ -559,6 +665,31 @@ export function makeSuite(lib, filter = "") {
 			{ iters: 600 * 2000 }
 		);
 	}
+	{
+		const ecs = new ECS(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
+		ecs.addSystems(
+			SCHEDULE.UPDATE,
+			ecs.registerSystem({
+				writes: [Pos],
+				fn: (ctx) => {
+					for (let i = 0; i < N; i++) {
+						ctx.commands.remove(ids[i], Pos);
+						ctx.commands.add(ids[i], Pos({ x: 1, y: 1 }));
+					}
+				}
+			})
+		);
+		ecs.startup();
+		add(
+			"cmd/replace_10000",
+			() => {
+				for (let f = 0; f < 10; f++) ecs.update(0.016);
+			},
+			{ iters: 10 * N }
+		);
+	}
 
 	// ────────────────────────────────────────────────────────────────────────
 	// 8. Relations.
@@ -593,6 +724,17 @@ export function makeSuite(lib, filter = "") {
 			},
 			{ iters: 5 * 2000 }
 		);
+		const tree = ecs.query(Pos).hierarchy(ChildOf);
+		add(
+			"rel/hierarchy",
+			() => {
+				for (let r = 0; r < 5; r++)
+					tree.forEachEntity((e) => {
+						sink = e;
+					});
+			},
+			{ iters: 5 * N }
+		);
 	}
 
 	// ────────────────────────────────────────────────────────────────────────
@@ -601,9 +743,11 @@ export function makeSuite(lib, filter = "") {
 	{
 		const ecs = new ECS();
 		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
-		const Spark = ecs.registerSparseComponent({ v: "f64" });
+		// 0.7 merged the sparse methods into the component ones. Each case picks its
+		// body before it runs, so both builds keep a direct call in the timed loop.
+		const Spark = sparseComponent(ecs, { v: "f64" });
 		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
-		for (let i = 0; i < N; i += 2) ecs.addSparse(ids[i], Spark, { v: 1 });
+		for (let i = 0; i < N; i += 2) addSparse(ecs, ids[i], Spark, { v: 1 });
 		add(
 			"sparse/hasSparse",
 			() => {
@@ -616,12 +760,19 @@ export function makeSuite(lib, filter = "") {
 		);
 		add(
 			"sparse/getSparseField",
-			() => {
-				let s = 0;
-				for (let r = 0; r < 20; r++)
-					for (let i = 0; i < N; i += 2) s += ecs.getSparseField(ids[i], Spark, "v");
-				sink = s;
-			},
+			MERGED(ecs)
+				? () => {
+						let s = 0;
+						for (let r = 0; r < 20; r++)
+							for (let i = 0; i < N; i += 2) s += ecs.getField(ids[i], Spark, "v");
+						sink = s;
+					}
+				: () => {
+						let s = 0;
+						for (let r = 0; r < 20; r++)
+							for (let i = 0; i < N; i += 2) s += ecs.getSparseField(ids[i], Spark, "v");
+						sink = s;
+					},
 			{ iters: 20 * (N / 2) }
 		);
 		// The sparse cursor is the read by id that the docs recommend: the columns
@@ -629,8 +780,8 @@ export function makeSuite(lib, filter = "") {
 		// It sits beside `getSparseField` so the two paths are visible as a pair.
 		// A build from before sparse cursors has no `sparseCursorRead`, so a
 		// comparison with such a ref runs without this row.
-		if (typeof ecs.sparseCursorRead === "function") {
-			const spark = ecs.sparseCursorRead(Spark);
+		if (MERGED(ecs) || typeof ecs.sparseCursorRead === "function") {
+			const spark = sparseCursorRead(ecs, Spark);
 			add(
 				"sparse/cursor_read",
 				() => {
@@ -645,17 +796,164 @@ export function makeSuite(lib, filter = "") {
 				{ iters: 20 * (N / 2) }
 			);
 		}
+		// The sparse query driver. `_2` is the `oecs-sparse` shape of `vs/`.
+		{
+			const q = andSparse(ecs, ecs.query(Pos), Spark);
+			const spark = sparseCursorRead(ecs, Spark);
+			add(
+				"iter/sparse_forEachEntity_1",
+				() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++)
+						q.forEachEntity((e) => {
+							spark.at(e);
+							s += spark.v;
+						});
+					sink = s;
+				},
+				{ iters: 20 * (N / 2) }
+			);
+			// A build from before `forEachIds` runs without the batch rows.
+			if (typeof q.forEachIds === "function")
+				add(
+					"iter/sparse_batch_1",
+					() => {
+						let s = 0;
+						for (let r = 0; r < 20; r++)
+							q.forEachIds((ids, count) => {
+								let t = 0;
+								for (let i = 0; i < count; i++) {
+									spark.at(ids[i]);
+									t += spark.v;
+								}
+								s += t;
+							});
+						sink = s;
+					},
+					{ iters: 20 * (N / 2) }
+				);
+		}
+		{
+			const Vel = sparseComponent(ecs, { vx: "f64", vy: "f64" });
+			for (let i = 0; i < N; i += 2) addSparse(ecs, ids[i], Vel, { vx: 1, vy: 1 });
+			const q = andSparse(ecs, ecs.query(Pos), Spark, Vel);
+			const spark = MERGED(ecs) ? ecs.cursor(Spark) : ecs.sparseCursor(Spark);
+			const vel = sparseCursorRead(ecs, Vel);
+			add(
+				"iter/sparse_forEachEntity_2",
+				() => {
+					for (let r = 0; r < 20; r++)
+						q.forEachEntity((e) => {
+							spark.at(e);
+							vel.at(e);
+							spark.v += vel.vx * 0.016;
+						});
+				},
+				{ iters: 20 * (N / 2) }
+			);
+			if (typeof q.forEachIds === "function")
+				add(
+					"iter/sparse_batch_2",
+					() => {
+						for (let r = 0; r < 20; r++)
+							q.forEachIds((ids, count) => {
+								for (let i = 0; i < count; i++) {
+									const e = ids[i];
+									spark.at(e);
+									vel.at(e);
+									spark.v += vel.vx * 0.016;
+								}
+							});
+					},
+					{ iters: 20 * (N / 2) }
+				);
+		}
 		// Membership churn on a sparse tag: a bit flip and no archetype move.
-		const SparkTag = ecs.registerSparseTag();
+		const SparkTag = sparseComponent(ecs, {});
 		add(
 			"sparse/add_remove_tag",
-			() => {
-				for (let r = 0; r < 5; r++) {
-					for (let i = 0; i < N; i++) ecs.addSparse(ids[i], SparkTag);
-					for (let i = 0; i < N; i++) ecs.removeSparse(ids[i], SparkTag);
-				}
-			},
+			MERGED(ecs)
+				? () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) ecs.addComponent(ids[i], SparkTag);
+							for (let i = 0; i < N; i++) ecs.removeComponent(ids[i], SparkTag);
+						}
+					}
+				: () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) ecs.addSparse(ids[i], SparkTag);
+							for (let i = 0; i < N; i++) ecs.removeSparse(ids[i], SparkTag);
+						}
+					},
 			{ iters: 10 * N }
+		);
+	}
+	// The `where` keeps every entity: an old build ignores it, and both sides must
+	// do equal work.
+	{
+		const ecs = new ECS();
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Tag = ecs.registerTag();
+		const Spark = sparseComponent(ecs, { v: "f64" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 1 })), N);
+		for (let i = 0; i < N; i++) {
+			if (i % 2 === 0) ecs.addComponent(ids[i], Tag);
+			addSparse(ecs, ids[i], Spark, { v: 1 });
+		}
+		const spark = sparseCursorRead(ecs, Spark);
+		const plain = andSparse(ecs, ecs.query(Pos), Spark);
+		const rows = [["iter/sparse_mixed", plain]];
+		if (typeof plain.where === "function" && typeof lib.or === "function")
+			rows.push(["iter/sparse_mixed_where", plain.where(lib.or(Tag, Pos))]);
+		for (const [name, q] of rows)
+			add(
+				name,
+				() => {
+					let s = 0;
+					for (let r = 0; r < 20; r++)
+						q.forEachEntity((e) => {
+							spark.at(e);
+							s += spark.v;
+						});
+					sink = s;
+				},
+				{ iters: 20 * N }
+			);
+	}
+
+	// A spawn with two sparse components. A build from before the merge has no
+	// sparse template, so it spawns and then adds each one.
+	{
+		const ecs = new ECS(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const A = sparseComponent(ecs, { x: "f64", y: "f64" });
+		const B = sparseComponent(ecs, { x: "f64", y: "f64" });
+		const a = { x: 1, y: 2 };
+		const b = { x: 3, y: 4 };
+		const made = new Array(N).fill(0);
+		const body = MERGED(ecs)
+			? ecs.template(Pos({ x: 1, y: 1 }), A(a), B(b))
+			: ecs.template(Pos({ x: 1, y: 1 }));
+		add(
+			"sparse/spawn_2_despawn",
+			MERGED(ecs)
+				? () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) made[i] = ecs.spawn(body);
+							for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+						}
+					}
+				: () => {
+						for (let r = 0; r < 5; r++) {
+							for (let i = 0; i < N; i++) {
+								const e = (made[i] = ecs.spawn(body));
+								ecs.addSparse(e, A, a);
+								ecs.addSparse(e, B, b);
+							}
+							for (let i = 0; i < N; i++) ecs.despawn(made[i]);
+						}
+					},
+			{ iters: 5 * N }
 		);
 	}
 
@@ -693,8 +991,86 @@ export function makeSuite(lib, filter = "") {
 		);
 	}
 
+	// ────────────────────────────────────────────────────────────────────────
+	// 11. The world digest, dense columns and a sparse store.
+	// ────────────────────────────────────────────────────────────────────────
+	// No plugin store, so the row shows the cost of the storage seam to a world
+	// that does not use it. Skipped by the filter, for the reason section 8 gives.
+	if ("digest/".includes(filter) || filter.startsWith("digest/")) {
+		const ecs = makeWorld({ ...PRESIZED, deterministic: true });
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const Mark = sparseComponent(ecs, { v: "i32" });
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 2 })), N);
+		for (let i = 0; i < N; i += 4) addSparse(ecs, ids[i], Mark, { v: i });
+		add(
+			"digest/stateHash",
+			() => {
+				for (let r = 0; r < 10; r++) sink = ecs.snapshots.stateHash();
+			},
+			{ iters: 10 * N }
+		);
+		const mixed = makeWorld({ ...PRESIZED, deterministic: true });
+		const Late = sparseComponent(mixed, { v: "i32" });
+		const members = mixed.spawnMany(
+			mixed.template(mixed.registerComponent({ x: "i32" })({ x: 1 })),
+			N
+		);
+		for (let i = 0; i < N; i++) addSparse(mixed, members[(i * 7919) % N], Late, { v: i });
+		add(
+			"digest/stateHash_mixedOrder",
+			() => {
+				for (let r = 0; r < 10; r++) sink = mixed.snapshots.stateHash();
+			},
+			{ iters: 10 * N }
+		);
+	}
+
+	// ────────────────────────────────────────────────────────────────────────
+	// 12. The host queue.
+	// ────────────────────────────────────────────────────────────────────────
+	if ("host/".includes(filter) || filter.startsWith("host/")) {
+		const ecs = makeWorld(PRESIZED);
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const queue = lib.installHostCommands(ecs);
+		const ids = ecs.spawnMany(ecs.template(Pos({ x: 1, y: 2 })), N);
+		ecs.startup();
+		add(
+			"host/drain_setField",
+			() => {
+				for (let i = 0; i < N; i++) queue.setField(ids[i], Pos, "x", i);
+				ecs.update(0.016);
+			},
+			{ iters: N }
+		);
+		const spawned = [];
+		const keep = (e) => spawned.push(e);
+		const body = [lib.spawnEntry(Pos, { x: 1, y: 1 })];
+		add(
+			"host/drain_spawn_despawn",
+			() => {
+				for (let i = 0; i < 1000; i++) queue.spawn(body, keep);
+				ecs.update(0.016);
+				for (let i = 0; i < 1000; i++) queue.despawn(spawned[i]);
+				spawned.length = 0;
+				ecs.update(0.016);
+			},
+			{ iters: 2000 }
+		);
+	}
+
 	return cases;
 }
+
+const MERGED = (ecs) => typeof ecs.registerSparseComponent !== "function";
+const sparseComponent = (ecs, schema) =>
+	MERGED(ecs)
+		? ecs.registerComponent(schema, { storage: "sparse" })
+		: ecs.registerSparseComponent(schema);
+const addSparse = (ecs, e, def, values) =>
+	MERGED(ecs) ? ecs.addComponent(e, def, values) : ecs.addSparse(e, def, values);
+const sparseCursorRead = (ecs, def) =>
+	MERGED(ecs) ? ecs.cursorRead(def) : ecs.sparseCursorRead(def);
+const andSparse = (ecs, q, ...defs) => (MERGED(ecs) ? q.and(...defs) : q.andSparse(...defs));
 
 export let sink;
 

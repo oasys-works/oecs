@@ -20,7 +20,6 @@
 export {
 	growableSabAllocator,
 	fixedSabAllocator,
-	wasmMemoryAllocator,
 	DEFAULT_SAB_ALLOCATOR,
 	SabUnavailableError
 } from "./core/store";

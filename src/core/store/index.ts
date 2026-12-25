@@ -69,7 +69,6 @@ export {
 	columnKey,
 	createColumnStore,
 	StoreLayoutOverflowError,
-	STORE_MAX_BYTE_OFFSET,
 	STORE_BASE_ALIGNMENT,
 	assertStoreBase,
 	COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
@@ -103,6 +102,7 @@ export {
 	createEntityIndexViews,
 	entityIndexCapacity,
 	entityIndexLength,
+	entityIndexLimit,
 	entityIndexRegionBytes,
 	initEntityIndexRegion,
 	setEntityIndexLength
@@ -138,8 +138,12 @@ export {
 	type GrowPlan,
 	type GrowResult,
 	StoreGrowError,
-	growColumnStore
+	growColumnStore,
+	moveColumns
 } from "./grow";
+export { shrinkColumnStore } from "./shrink";
+export { growEntityIndex, grownIndexSpan } from "./grow_index";
+export { resizeColumnStore } from "./resize";
 
 export { type ExtendPlan, type ExtendResult, StoreExtendError, extendColumnStore } from "./extend";
 
@@ -157,7 +161,10 @@ export {
 	wasmMemoryAllocator,
 	growableSabAllocator,
 	heapArrayBufferAllocator,
-	fixedSabAllocator
+	fixedSabAllocator,
+	STORE_MAX_BYTE_OFFSET,
+	allocatorLimit,
+	limitAllocator
 } from "./allocator";
 
 export {

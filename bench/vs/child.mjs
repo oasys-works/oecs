@@ -49,8 +49,10 @@ for (let i = 0; i < warmup; i++) {
 	if (isThenable(r)) await r;
 }
 const times = [];
+let lastState;
 for (let s = 0; s < samples; s++) {
 	const state = setup ? await setup() : undefined;
+	lastState = state;
 	const t0 = process.hrtime.bigint();
 	const r = c.fn(state);
 	if (isThenable(r)) await r;
@@ -64,11 +66,16 @@ times.sort((a, b) => a - b);
 // wrong entity set, dropped writes to an out-of-bounds index, or no-opped
 // entirely, its checksum parts company with the rest. Without this a benchmark
 // can measure nothing happening very quickly.
+const checksum = c.check ? await c.check(lastState) : null;
+// JSON writes NaN as `null`, which reads as "no checksum". Fail here instead.
+if (c.check && !Number.isFinite(checksum)) {
+	throw new Error(`${implName}/${caseName}: checksum is ${checksum}`);
+}
 process.stdout.write(
 	JSON.stringify({
 		bestMs: times[0],
 		medianMs: times[(times.length / 2) | 0],
 		iters: c.iters,
-		checksum: c.check ? await c.check() : null
+		checksum
 	})
 );

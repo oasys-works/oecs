@@ -12,7 +12,6 @@ export type { ECSResources, ECSSnapshots } from "./facades";
 // ECS. The constants document the budget arm's derivation inputs.
 export {
 	resolveECSMemory,
-	DEFAULT_ECS_CAP_BYTES,
 	WASM_STORE_BASE_BYTES,
 	storeBaseAbove,
 	BUDGET_GROWTH_HEADROOM,
@@ -97,8 +96,6 @@ export type {
 	DeclaredWrite,
 	DeclaredAdd,
 	DeclaredRemove,
-	DeclaredSparseRead,
-	DeclaredSparseWrite,
 	DeclaredRelationRead,
 	DeclaredRelationWrite,
 	DeclaredResourceRead,
@@ -106,9 +103,8 @@ export type {
 	DespawnArg,
 	DenseAccessDecl,
 	SpawnsAccessDecl,
-	DespawnsAccessDecl,
+	RemovesAccessDecl,
 	TransitionsAccessDecl,
-	SparseAccessDecl,
 	RelationsAccessDecl,
 	ResourcesAccessDecl
 } from "./system";
@@ -133,6 +129,7 @@ export type {
 	ObserverConfig,
 	ObserverHandle,
 	ObserverFn,
+	RemoveObserverFn,
 	ArchetypeObserverFn,
 	StructuralObserverConfig,
 	EntitySetObserverConfig,
@@ -143,13 +140,13 @@ export type {
 // plugin's read side. A host, UI or editor enqueues typed `HostCommand`s
 // off-schedule into a `HostCommandQueue`. A blessed `exclusive` apply system
 // drains them at the schedule head through `applyHostCommand` into the existing
-// deferred buffers. `installHostCommandSeam(world)` wires it and returns the
+// deferred buffers. `installHostCommands(world)` wires it and returns the
 // queue. The SAB `command_ring` is the second transport: a
 // `HostCommandDispatcher` and `ring*Codec` decode cross-thread and wire bytes into
 // the same `applyHostCommand`.
 export {
-	installHostCommandSeam,
-	uninstallHostCommandSeam,
+	installHostCommands,
+	uninstallHostCommands,
 	applyHostCommand,
 	HostCommandQueue,
 	HostCommandDispatcher,
@@ -163,16 +160,18 @@ export {
 } from "./host_commands";
 export type {
 	HostCommand,
+	HostEdit,
+	HostEditWorld,
 	SpawnEntry,
 	SpawnEntryFor,
 	SpawnEntries,
-	HostCommandSeamOptions,
+	HostCommandsOptions,
 	HostCommandSink,
 	RingCommandApplier
 } from "./host_commands";
 
 // Record and replay over the host command log, part of the write seam.
-// Wire `HostCommandRecorder` via `installHostCommandSeam(world, { recorder })`
+// Wire `HostCommandRecorder` via `installHostCommands(world, { recorder })`
 // to log the applied `HostCommand`s + per-tick `dt` + seed. `replayCommandLog`
 // re-applies a `CommandLog` against a fresh world (per-tick `stateHash` matches
 // under the determinism opt-in). `serializeCommandLog` and
@@ -224,7 +223,7 @@ export { ECS_SNAPSHOT_VERSION } from "./snapshot";
 // suffix (`ctx.refRead`, `Archetype.getColumnRead`).
 //
 // The column-cursor family shares this convention in a second spelling: the
-// forEachChunk cursors `cols.mut(def)` and `cols.read(def)` are the
+// forEachColumns cursors `cols.mut(def)` and `cols.read(def)` are the
 // explicit-verb pair, and `ctx.ref` and `ctx.refRead` are their
 // outside-iteration single-entity analog. All are def-first (`ref(Pos, e)`,
 // `cols.mut(Pos)`), a cursor is named for what it points at, deliberately
@@ -246,7 +245,7 @@ export { Query, QueryBuilder } from "./query";
 export { ChangedQuery } from "./changed_query";
 export { HIERARCHY_UNBOUNDED, and, or, not } from "./query_terms";
 export type { ArchetypeTerm, ArchetypeExpr, HierarchyTerm, QueryTerms } from "./query_terms";
-// forEachChunk cursor (cols.mut/read) + the ctx.commands deferred facade.
+// forEachColumns cursor (cols.mut/read) + the ctx.commands deferred facade.
 export { ChunkColumns } from "./chunk_columns";
 export { Commands } from "./system_context";
 
@@ -255,7 +254,7 @@ export { Commands } from "./system_context";
 export type { ArchetypeView, ArchetypeID } from "./archetype";
 
 // Entities
-export type { EntityID, ReadonlyEntityIDArray } from "./entity";
+export type { EntityID, StoredEntity, ReadonlyEntityIDArray } from "./entity";
 // `getEntityIndex` decodes the dense 20-bit slot index out of a packed
 // EntityID, needed by replication's entity-index-keyed state store
 // (services and server diff). The generational guard stays the caller's job.
@@ -284,6 +283,8 @@ export type {
 	ComponentDef,
 	ComponentHandle,
 	ComponentRegisterOptions,
+	DenseComponentDef,
+	StorageKind,
 	ComponentSchema,
 	SchemaOf,
 	DeclaredQueryTerm,
@@ -307,7 +308,7 @@ export type { Bundle, BundleOrDef, StrictBundle, StrictBundles, DefsOf } from ".
 // `SparseRestoreError` is thrown by `ecs.snapshots.restoreSparse` on a shape,
 // field-identity, index-bounds, or trailing-bytes mismatch, so it's part
 // of the public determinism surface.
-export type { SparseComponentDef, SparseComponentID, SparseSchemaOf } from "./sparse_store";
+export type { SparseComponentDef, SparseComponentID } from "./sparse_store";
 export { SparseRestoreError } from "./sparse_store";
 
 // Relations, (relation, target) pairs on the sparse storage class.
@@ -341,6 +342,9 @@ export { eventKey, signalKey } from "./event";
 // Resources
 export type { ResourceKey, ResourceValueOf } from "./resource";
 export { resourceKey } from "./resource";
+// Plugin access domains.
+export type { AccessDomain } from "./access_domain_types";
+export { accessDomain } from "./access_domain";
 
 // Dispatch trace (dev-mode only, gated by DEV + VISUAL_INTEL_TRACE)
 export {
@@ -367,6 +371,8 @@ export type { Plugin, PluginHost, PluginsOf, ChangeFeed } from "./plugin";
 // The route seam a plugin implements. Structural, and exported so a plugin author
 // can name what `installRoute` takes and hands back.
 export type { SystemRoutePlanner, RouteControl, PluginMemory } from "./plugin";
+// The storage seam, see `PluginHost.registerStorage`.
+export type { StorageProvider, StorageHashFold } from "./storage_provider";
 export type { RouteDispatch } from "./schedule";
 export { storeOnlyHost } from "./plugin";
 

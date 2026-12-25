@@ -10,17 +10,17 @@
  * They are functionally complete over archetype membership, thus no fourth
  * connective exists and none is coming.
  *
- * This file holds no iteration. Every function here runs once per derive, on
- * a query cache miss, and never per row. `query.ts` owns the rows.
+ * This file holds no iteration. A function here runs once per derive, on a
+ * query cache miss, and `ArchetypeFilter` once per run of rows that share an
+ * archetype. `query.ts` owns the rows.
  ***/
 
+import type { Archetype } from "./archetype";
 import type { ComponentDef, ComponentID } from "./component";
 import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import type { BitSet } from "../../type_primitives";
 import { componentDebugName } from "./debug_names";
-import { ECSError, ECS_ERROR } from "./utils/error";
-import { DEV } from "../../dev_flag";
 
 // Frozen empty sparse-term list, shared by every dense-only Query so the
 // common path allocates no per-query arrays.
@@ -51,7 +51,7 @@ const NO_RELATION_TERMS: readonly RelationDef[] = Object.freeze([]);
  * of the three went unnoticed. Add a term by adding a field here and a line to
  * `deriveTerms`.
  *
- * Cold path. Read once per `forEach` call, never per row. */
+ * Cold path. Read once per `forEachArchetype` call, never per row. */
 /** An archetype-level term a plugin contributes.
  *
  * The engine already answers three archetype questions with a bit mask: hold
@@ -207,7 +207,7 @@ export const NO_TERMS: QueryTerms = Object.freeze({
  *
  * The result never equals `NO_TERMS`, and `_carryNondense` depends on that.
  * Every caller adds a term and none removes one, so a derive always widens the
- * record. The zero-argument forms (`optional()`, `andSparse()`) return the
+ * record. The zero-argument forms (`optional()`, `and()`) return the
  * receiver before they reach here, which is what keeps the rule true. A future
  * term that can be removed breaks it, and must collapse an emptied record back
  * to `NO_TERMS` here.
@@ -224,6 +224,47 @@ export function deriveTerms(base: QueryTerms, patch: Partial<QueryTerms>): Query
 		hierarchyTerm: patch.hierarchyTerm !== undefined ? patch.hierarchyTerm : base.hierarchyTerm,
 		archetypeTerms: patch.archetypeTerms ?? base.archetypeTerms
 	});
+}
+
+const UNKNOWN = 0;
+const YES = 1;
+const NO = 2;
+
+/** Every archetype term behind one call. A walk gets no masks, so it can't
+ * test some terms and forget the others. */
+export class ArchetypeFilter {
+	public readonly terms: QueryTerms;
+	private readonly _include: BitSet;
+	private readonly _exclude: BitSet | null;
+	private readonly _anyOf: BitSet | null;
+	// By archetype id. An id is never used again, and a term never changes its answer.
+	private readonly _verdicts: number[] | null;
+
+	constructor(include: BitSet, exclude: BitSet | null, anyOf: BitSet | null, terms: QueryTerms) {
+		this.terms = terms;
+		this._include = include;
+		this._exclude = exclude;
+		this._anyOf = anyOf;
+		this._verdicts = terms.archetypeTerms.length === 0 ? null : [];
+	}
+
+	public admits(arch: Archetype): boolean {
+		const mask = arch.mask;
+		return (
+			mask.contains(this._include) &&
+			(this._exclude === null || !mask.overlaps(this._exclude)) &&
+			(this._anyOf === null || mask.overlaps(this._anyOf)) &&
+			(this._verdicts === null || this._termsHold(arch, this._verdicts))
+		);
+	}
+
+	private _termsHold(arch: Archetype, verdicts: number[]): boolean {
+		const id = arch.id as number;
+		while (verdicts.length <= id) verdicts.push(UNKNOWN);
+		if (verdicts[id] === UNKNOWN)
+			verdicts[id] = this.terms.archetypeTerms.every((term) => term.matches(arch.mask)) ? YES : NO;
+		return verdicts[id] === YES;
+	}
 }
 
 /** No depth limit on a `.hierarchy(R)` term, yield every matched entity
@@ -243,29 +284,8 @@ export interface HierarchyTerm {
 	readonly maxDepth: number;
 }
 
-// The single-term sparse caches key on `(queryId << 16) | sparseId`, which
-// is injective only while both halves fit 16 bits. Dense component ids are
-// hard-capped at 128, but sparse ids are deliberately uncapped (they escape the
-// 128 identity cap) and the query-id counter is unbounded, so nothing
-// structurally guarantees the bound the packing assumes. Assert it in `DEV`
-// so an overflow surfaces as a loud error at the (astronomically unlikely) pack
-// site rather than a silent wrong-cache-hit. 2^16 = 65536 distinct sparse
-// components or live queries in one ECS is the trigger. Realistic counts are
-// in the tens. The dense caches share the same packing and the same (smaller,
-// since cid < 128) latent risk on the query-id half.
-const CACHE_KEY_HALF_LIMIT = 0x10000;
-export function termCacheKey(queryId: number, sparseId: number): number {
-	if (DEV && (queryId >= CACHE_KEY_HALF_LIMIT || sparseId >= CACHE_KEY_HALF_LIMIT)) {
-		throw new ECSError(
-			ECS_ERROR.SPARSE_CACHE_KEY_OVERFLOW,
-			`sparse query cache key would overflow, queryId=${queryId} and sparseId=${sparseId} must each be < ${CACHE_KEY_HALF_LIMIT}`
-		);
-	}
-	return ((queryId << 16) | sparseId) >>> 0;
-}
-
 // Append a sparse id to a term list, de-duplicating. Returns the same list
-// (no allocation) when the id is already present, so `q.andSparse(R)`
+// (no allocation) when the id is already present, so `q.and(R)`
 // twice resolves to the identical term set. Term lists are tiny (a query has
 // a handful of sparse terms at most), so the linear scan is free.
 export function appendSparse(

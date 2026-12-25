@@ -68,6 +68,7 @@ const SINGLE: Readonly<Record<string, CoreEntry>> = {
  * observe. Each reason states what would have to be true for the copy to
  * matter, and why it is not. */
 const DUPLICABLE: Readonly<Record<string, string>> = {
+	"core/ecs/component.ts": "handle constructors and id-range tests, pure functions over numbers",
 	"core/ecs/entity.ts": "packed-id codec, pure functions over numbers",
 	"core/ecs/event.ts":
 		"event keys and schema types, and two symbol factories a caller calls for itself",
@@ -75,6 +76,7 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 		"delegates to the store and holds no state, and its error, access-check and trace imports are single",
 	"core/ecs/relation.ts":
 		"relation handle types and the seam interfaces, plus three primitive constants two copies agree on",
+	"core/ecs/saved_state.ts": "two typed-array prefix copies, pure functions",
 	"core/ecs/snapshot.ts": "the frame version and the host-state shapes, constants and types",
 	"core/ecs/utils/arrays.ts": "bucket push and the entity-id radix, pure functions over numbers",
 	"core/ecs/sparse_store.ts":
@@ -82,6 +84,9 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 	"core/ecs/system.ts":
 		"system ids and the empty access record, which is spread and never compared",
 	"core/ecs/utils/constants.ts": "numeric limits",
+	"core/ecs/utils/unplaced.ts": "one row marker, a number",
+	"core/ecs/value_read.ts":
+		"a counter that only the core raises, and a plugin asks for it through the access check, which is single",
 	"core/store/allocator.ts":
 		"allocator factories, and a plugin uses the allocator the store hands it, so the copy builds none",
 	"core/store/column_store.ts": "column views, plain records the store discriminates structurally",
@@ -91,6 +96,8 @@ const DUPLICABLE: Readonly<Record<string, string>> = {
 	"core/store/snapshot.ts": "dense snapshot codec, and its error class is single",
 	"core/store/state_hash.ts": "FNV-1a steps, pure",
 	"core/store/vendored_abi/abi.ts": "ABI constants",
+	"type_primitives/bitset/bitset.ts":
+		"component masks, read by content through their own methods and never by class",
 	"dev_flag.ts": "one boolean, and each variant compiles it to the same literal",
 	"type_primitives/assertions.ts":
 		"identity casts, because every caller the plugin graph reaches throws an ECSError instead of an assertion"

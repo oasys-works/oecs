@@ -10,15 +10,28 @@
  * Cold path. Every member here belongs to a capture or a mount.
  ***/
 
-import type { Archetype } from "./archetype";
+import type { EntityID } from "./entity";
+import type { Archetype, ArchetypeColumnLayout } from "./archetype";
+import type { ArchetypeID } from "./archetype_types";
 import type { RelationStoreView } from "./relation";
 import type { SparseComponentStore } from "./sparse_store";
-import type { ColumnStore, InPlaceBufferAllocator } from "../store";
+import type { StorageProvider } from "./storage_provider";
+import type { ColumnStore } from "../store";
+import type { BitSet } from "../../type_primitives";
+import type { SaveState } from "./saved_state";
 
 /** Combined-frame format version. Bumped if the section framing or host-state
  * layout changes. Independent of `SIM_ABI_VERSION` (which gates the dense
- * bytes). */
-export const ECS_SNAPSHOT_VERSION = 1;
+ * bytes). Version 2 adds the plugin storage section. A restore still reads
+ * version 1. Version 3 adds the frame clock to the host state, and a restore
+ * still reads version 2. Version 4 adds the visit order of the sparse stores and
+ * the relations, and a restore still reads version 3. */
+export const ECS_SNAPSHOT_VERSION = 4;
+
+export interface FrameClock {
+	nextTick: number;
+	accumulator: number;
+}
 
 /** Per-archetype host-side row bookkeeping the SAB doesn't carry authoritatively. */
 export interface ArchetypeRowState {
@@ -43,41 +56,62 @@ export interface HostState {
 	readonly freeIndices: readonly number[];
 	/** Per-archetype row state, one entry per SAB-backed archetype. */
 	readonly archetypeRows: readonly ArchetypeRowState[];
+	readonly clock: Readonly<FrameClock>;
 }
 
 /** What the snapshot and resume orchestration needs from `Store`, closure-
  * injected (the `RelationServiceHost` style). Accessors re-read live fields
- * per call (the column store and the entity-index views are replaced on
- * restore). The three mutation members keep Store-owned state transitions on
- * the Store side. All cold-path. */
+ * per call (the column store and the entity-index views are replaced when an
+ * archetype is added or grows). All cold-path. */
 export interface SnapshotHost {
 	readonly sparseStores: () => readonly SparseComponentStore[];
 	/** The relation stores, narrowed to what the codec folds and rebuilds. A
 	 * world without the relations plugin answers with an empty list. */
 	readonly relationStores: () => readonly RelationStoreView[];
-	/** Live SAB generations view (replanted on restore), for rebuilding
-	 * relation ids from entity indices. */
+	readonly isAlive: (id: EntityID) => boolean;
+	/** The plugin stores, in registration order. */
+	readonly storages: () => readonly StorageProvider[];
+	/** Live SAB generations view, for rebuilding relation ids from entity
+	 * indices. */
 	readonly generations: () => Int32Array;
 	readonly archetypes: () => readonly Archetype[];
 	readonly columnStore: () => ColumnStore;
-	readonly bufferAllocator: () => InPlaceBufferAllocator;
-	readonly entityIndexCapacity: () => number;
+	/** The most live entities, see `Store._entityLimit`. */
+	readonly entityLimit: () => number;
 	readonly tick: () => number;
 	readonly setTick: (tick: number) => void;
+	readonly frameClock: () => FrameClock;
 	/** Stamp live row counts into the dense descriptors so a bare dense
 	 * reader of the snapshot sees self-consistent counts. */
 	readonly publishRowCounts: () => void;
-	/** Adopt a restored dense store: swap the live backing, refresh archetype
-	 * views, recover the allocator high-water from the restored region, and
-	 * republish (the grow tail). Owned by Store, see `_mountRestoredDense`. */
-	readonly mountRestoredDense: (restored: ColumnStore) => void;
-	/** Rebuild each archetype's host-side `length` and `enabledCount`/entity-id
-	 * back-references from the restored entity-index region + captured host
-	 * state. Owned by Store, see `_reconstructHostRows`. */
-	readonly reconstructHostRows: (host: HostState) => void;
+	readonly layoutsFor: (mask: BitSet) => ArchetypeColumnLayout[] | null;
+	/** Find or create the archetype of each mask, with room for `rows[i]` rows, and make the
+	 * entity index hold `slots` slots. All of it or, with a throw, nothing. */
+	readonly archetypesFor: (
+		masks: readonly BitSet[],
+		rows: readonly number[],
+		slots: number
+	) => ArchetypeID[];
 	/** Every archetype's membership only changed, bump the query epoch and
 	 * force the next descriptor publish. */
 	readonly invalidateCaches: () => void;
+	readonly entityArchetypes: () => Int32Array;
+	readonly entityRows: () => Int32Array;
+	/** The rings and the consumer regions of the live store, or of a saved one,
+	 * see `storeRegionBytes`. */
+	readonly regionBytes: (
+		store?: Pick<ColumnStore, "buffer" | "view" | "storeBase">
+	) => Uint8Array[];
+	/** The row capacity of each archetype's columns, by archetype ID. */
+	readonly rowCapacities: (into: number[]) => void;
+	/** Give back the column space claimed since `rowCapacities`. Every archetype
+	 * must be empty. False when there is none. */
+	readonly shrinkColumns: (rowCapacities: readonly number[]) => boolean;
+	readonly notifyLayoutMoved: () => void;
+	/** The change records and the command queues. */
+	readonly saveScheduling: SaveState;
+	/** What `Store.onTransact` took, in order. */
+	readonly savers: () => readonly SaveState[];
 }
 
 /** What the world calls into a snapshot service it did not build.

@@ -41,12 +41,23 @@ import {
 	createEntityId,
 	INDEX_BITS as INDEX_BITS_IMPORT,
 	INDEX_MASK as INDEX_MASK_IMPORT,
-	MAX_ENTITY_ID as MAX_ENTITY_ID_IMPORT,
 	RETIRED_GENERATION as RETIRED_GENERATION_IMPORT,
 	type EntityID,
-	entityNotAliveError
+	StoredEntity,
+	type ReadonlyEntityIDArray,
+	assertEntityId,
+	entityNotAliveError,
+	MAX_INDEX,
+	MAX_LIVE_GENERATION
 } from "./entity";
-import { type AccessorColumns, type CursorBinder, type SparseCursorCheck } from "./ref";
+import {
+	type AccessorColumns,
+	type CursorBinder,
+	type SparseCursorCheck,
+	plainValues,
+	rememberRow,
+	valuesAfterThrow
+} from "./ref";
 import type { FrameTraceSink } from "./frame_trace";
 import {
 	appendComponentMeta,
@@ -56,6 +67,13 @@ import {
 	fieldIdOfMeta
 } from "./component_registry";
 import {
+	asComponentId,
+	bundleDef,
+	createComponentDef,
+	isSparseDef,
+	SPARSE_ID_BASE,
+	sparseIdOf,
+	type BundleOrDef,
 	type ComponentDef,
 	type ComponentHandle,
 	type ComponentID,
@@ -69,15 +87,22 @@ import {
 } from "./sparse_store";
 // Type-only, and every one of these is a seam the core declares and a plugin
 // implements. The bodies live under `src/plugins`, which the core never names.
-import type { RelationDef, RelationHooks, RelationServiceHost } from "./relation";
+import type {
+	RelationDef,
+	RelationHooks,
+	RelationLink,
+	RelationServiceHost,
+	RelationStoreView
+} from "./relation";
 import type { EventHooks } from "./event";
 import { ResourceRegistry } from "./resource_registry";
 import { QueryRegistry } from "./query_registry";
 import { unsafeCast, BitSet, type TypedArrayTag } from "../../type_primitives";
 import { Archetype, _moveResult, type ArchetypeColumnLayout, type ArchetypeID } from "./archetype";
+import { UNPLACED_DISABLED as UNPLACED_DISABLED_IMPORT } from "./utils/unplaced";
 import type { Query } from "./query";
 import type { QueryHost } from "./query_cache";
-import type { QueryTerms } from "./query_terms";
+import type { ArchetypeFilter, QueryTerms } from "./query_terms";
 // The store shapes a consumer names without holding a `Store`. They live in a
 // leaf so a module that only needs one does not import this file.
 import type {
@@ -85,7 +110,8 @@ import type {
 	DrainResult,
 	ObservationFlags,
 	StructuralObserverEvents,
-	Template
+	Template,
+	TemplateSparseRow
 } from "./store_types";
 export type {
 	ComponentMeta,
@@ -100,14 +126,22 @@ export type {
 import type { ObserverHost } from "./observer";
 import type { ChangeFeed } from "./change_feed";
 import { ECS_ERROR, ECSError } from "./utils/error";
+import { MAX_KEPT_ENTRIES, emptyArray } from "./utils/arrays";
 import { pluginMissingError, pluginInstalledTwiceError } from "./utils/plugin_error";
 import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
-import type { HostState, SnapshotHooks, SnapshotHost } from "./snapshot";
-import { ArchetypeGraph } from "./archetype_graph";
-import { adoptRestoredBacking, reconstructHostRows } from "./snapshot_mount";
+import type { SaveState } from "./saved_state";
+import { storeRegionBytes } from "../store/store_regions";
+import type { FrameClock, SnapshotHooks, SnapshotHost } from "./snapshot";
+import type { StorageProvider } from "./storage_provider";
+import { ArchetypeGraph, doubledCapacity, type RowRoom } from "./archetype_graph";
 import { accessCheck } from "./access_check";
-import { UNASSIGNED, EMPTY_VALUES, DEFAULT_COLUMN_CAPACITY } from "./utils/constants";
+import { assertNoValueRead, duringValues, enterValues, leaveValues } from "./value_read";
+import {
+	UNASSIGNED as UNASSIGNED_IMPORT,
+	EMPTY_VALUES,
+	DEFAULT_COLUMN_CAPACITY
+} from "./utils/constants";
 import {
 	ACTION_RING_DEFAULT_CAPACITY_SLOTS,
 	createEntityIndexViews,
@@ -115,6 +149,7 @@ import {
 	createColumnStore,
 	ENTITY_INDEX_DEFAULT_CAPACITY,
 	ENTITY_INDEX_HEADER_OFFSETS,
+	entityIndexCapacity,
 	EVENT_RING_DEFAULT_CAPACITY_SLOTS,
 	extendColumnStore,
 	findRegionEntry,
@@ -123,12 +158,19 @@ import {
 	FNV1A_PRIME,
 	fnv1aStepWord,
 	growColumnStore,
+	growEntityIndex,
+	grownIndexSpan,
+	moveColumns,
+	resizeColumnStore,
+	shrinkColumnStore,
 	growableSabAllocator,
 	ARCHETYPE_DESCRIPTOR_HEADER_BYTES,
 	ARCHETYPE_DESCRIPTOR_OFFSETS,
 	COLUMN_DESCRIPTOR_BYTES,
 	STORE_HEADER_OFFSETS,
+	STORE_MAX_BYTE_OFFSET,
 	StoreCapExceededError,
+	StoreLayoutOverflowError,
 	type ArchetypeGrowSpec,
 	type ArchetypeSpec,
 	type InPlaceBufferAllocator,
@@ -139,21 +181,32 @@ import {
 import type { ECSMemoryCapContext } from "./ecs_memory";
 import { DEV } from "../../dev_flag";
 
-// Local copies of the entity-id constants. The by-id paths (`_liveIndex`,
-// `resolveEntity`, the cursor binders) compare and mask with them on every
-// call, and an imported binding is not a constant to the optimizer: the
-// package build puts this file and `entity.ts` in different chunks, and a
-// value read through the import cell is a load, not an immediate. See the note
-// on the accessor state in ref.ts for the measurement.
+// Local copies of the entity-id constants and `UNASSIGNED`. The by-id paths
+// (`_liveIndex`, `resolveEntity`, the cursor binders) and the sparse drivers
+// compare and mask with them for each entity, and an imported binding is not a
+// constant to the optimizer: the package build puts this file and the modules
+// of these constants in different chunks, and a value read through the import
+// cell is a load, not an immediate. For the same reason the sparse drivers
+// compose an id inline and do not call `createEntityId`. See the note on the
+// accessor state in ref.ts for the measurement.
 const INDEX_BITS = INDEX_BITS_IMPORT;
 const INDEX_MASK = INDEX_MASK_IMPORT;
-const MAX_ENTITY_ID = MAX_ENTITY_ID_IMPORT;
 const RETIRED_GENERATION = RETIRED_GENERATION_IMPORT;
+const UNASSIGNED = UNASSIGNED_IMPORT;
+const UNPLACED_DISABLED = UNPLACED_DISABLED_IMPORT;
 
 /** Sentinel in a `Template.overrideIndex`: the field name is owned by more
  * than one component, so a flat per-instance override cannot disambiguate
  * which column it means. Overriding such a field throws in `DEV`. */
 const TEMPLATE_OVERRIDE_AMBIGUOUS = -1;
+
+const NO_NAMES: readonly string[] = Object.freeze([]);
+const NO_ROW = -1;
+/** The id of a queued add until its spawn has one. */
+const NO_ENTITY = unsafeCast<EntityID>(-1);
+
+/** The ids in one run of `forEachSparseIds`. The buffer stays in L1. */
+const SPARSE_BATCH = 1024;
 
 /** Scratch buffer for folding an f64 sparse field into `stateHash` as two
  * little-endian u32 words. One `Store` runs on one thread, so calls reuse it.
@@ -221,12 +274,15 @@ export interface StoreOptions {
 	 * views by the time this fires. `ECS` uses it to call `setLayout` on every
 	 * subscribed layout listener, so a WASM-side cached pointer re-walks. */
 	onBufferReplaced?: () => void;
-	/** Max live entities the SAB entity-index region holds.
+	/** Max live entities. The entity-index region starts with this many slots,
+	 * and it grows when retired slots use them up.
 	 * Default `ENTITY_INDEX_DEFAULT_CAPACITY` (`1 << 20`, the full EntityID
 	 * index space). Exceeding this at runtime throws `EID_MAX_INDEX_OVERFLOW`.
 	 * Tests with small entity counts may set lower to shrink the SAB region or
 	 * to make index exhaustion reachable. */
 	entityIndexCapacity?: number;
+	/** `ECSOptions.onWarn`. Default `console.warn`. */
+	onWarn?: (message: string) => void;
 	/** Byte offset inside the backing where the store header goes. Default 0.
 	 * Forwarded verbatim to `createColumnStore`, and every offset in the bytes
 	 * is relative to it. `ECSOptions.memory.storeBase` resolves to it. */
@@ -258,6 +314,23 @@ export interface StoreOptions {
 	 * plugin gate, not a hot-path switch. `stateHash` and the snapshot are
 	 * never called per tick. */
 	deterministic?: boolean;
+}
+
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+const RETIRED_SLOT_REASON = `A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them`;
+
+function missingSparseError(): ECSError {
+	return new ECSError(
+		ECS_ERROR.COMPONENT_NOT_REGISTERED,
+		`entity does not hold this sparse component`
+	);
+}
+
+function foldWords(digest: number, words: Uint32Array): number {
+	let h = digest | 0;
+	for (let w = 0; w < words.length; w++) h = Math.imul(h ^ words[w], FNV1A_PRIME);
+	return h;
 }
 
 export class Store implements ChangeFeed, ObserverHost, QueryHost {
@@ -331,7 +404,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// entityIndex → ArchetypeID (`UNASSIGNED` = not in any archetype).
 	// SAB-backed. `EntityAllocator.generations` carries the lifecycle comment.
 	private _entityArchetypes: Int32Array;
-	// entityIndex → row within its archetype (`UNASSIGNED` = no row).
+	// entityIndex → row within its archetype (`UNASSIGNED` = no row,
+	// `UNPLACED_DISABLED` = no row and disabled).
 	// SAB-backed.
 	private _entityRows: Int32Array;
 
@@ -354,11 +428,18 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// --- Snapshot and resume service ---
 	// Snapshot and resume orchestration, serialization, framing,
 	// and fail-closed validation live in the snapshots plugin. The Store keeps
-	// the DETERMINISM_DISABLED gates and the live-world mutation seams
-	// (`_mountRestoredDense`, `_reconstructHostRows`).
+	// the DETERMINISM_DISABLED gates and the scheduling state around a restore.
 	// Installed by the snapshot plugin, `null` until then. Cold path: every
 	// read goes through the `snapshots` accessor, which is never in a loop.
 	private _snapshots: SnapshotHooks | null;
+
+	// --- Plugin storage providers ---
+	// Registration order sets the digest fold order and the snapshot section
+	// order. `_purgers` holds the providers that supply `purge`.
+	private readonly _storages: StorageProvider[] = [];
+	private readonly _purgers: StorageProvider[] = [];
+	private readonly _savers: SaveState[] = [];
+	private readonly _restoreHooks: (() => void)[] = [];
 
 	// =======================================================
 	// Plugin install seams and the accessors a caller reaches by name
@@ -403,13 +484,44 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			pushSparseStore: (fieldNames, fieldTypes) => this._pushSparseStore(fieldNames, fieldTypes),
 			sparseStoreOf: (def) => this._sparseStoreOf(def),
 			sparseStores: () => this._sparseStores,
+			entitySpan: () => this._entityAllocator.highWater,
 			generations: () => this._entityAllocator.generations,
 			entityArchetypes: () => this._entityArchetypes,
 			entityRows: () => this._entityRows,
 			archetypes: () => this._archGraph.archetypes,
-			forEachSparseMatch: (include, exclude, anyOf, terms, denseArchetypes, cb) =>
-				this.forEachSparseMatch(include, exclude, anyOf, terms, denseArchetypes, cb)
+			forEachSparseMatch: (filter, denseArchetypes, cb) =>
+				this.forEachSparseMatch(filter, denseArchetypes, cb)
 		};
+	}
+
+	/** See `PluginHost.registerStorage`. Cold. */
+	public registerStorage(provider: StorageProvider): void {
+		const name = provider.name;
+		if (typeof name !== "string" || name.length === 0) {
+			throw new ECSError(
+				ECS_ERROR.INVALID_STORAGE_PROVIDER,
+				"a storage provider needs a non-empty name. The snapshot matches its section to the live store by that name"
+			);
+		}
+		if ((provider.capture === undefined) !== (provider.restore === undefined)) {
+			throw new ECSError(
+				ECS_ERROR.INVALID_STORAGE_PROVIDER,
+				`storage '${name}' supplies ${provider.capture === undefined ? "restore" : "capture"} ` +
+					`alone. A store that writes a snapshot section must read it back, so supply both or neither`,
+				{ storage: name }
+			);
+		}
+		for (let i = 0; i < this._storages.length; i++) {
+			if (this._storages[i].name === name) {
+				throw new ECSError(
+					ECS_ERROR.INVALID_STORAGE_PROVIDER,
+					`a storage named '${name}' is already registered on this world. Give each store its own name`,
+					{ storage: name }
+				);
+			}
+		}
+		this._storages.push(provider);
+		if (provider.purge !== undefined) this._purgers.push(provider);
 	}
 
 	/** Install the relations plugin. Called once, by the plugin. */
@@ -451,22 +563,60 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// an empty section is what the snapshot format already writes for a
 			// world that registered no relation.
 			relationStores: () => (this._relations === null ? [] : this._relations.stores),
+			isAlive: (id) => this.isAlive(id),
+			storages: () => this._storages,
 			generations: () => this._entityAllocator.generations,
 			archetypes: () => this._archGraph.archetypes,
 			columnStore: () => this._columnStore,
-			bufferAllocator: () => this._bufferAllocator,
-			entityIndexCapacity: () => this._entityIndexCapacity,
+			entityLimit: () => this._entityLimit,
 			tick: () => this.tick,
 			setTick: (tick) => {
 				this.tick = tick;
 			},
+			frameClock: () => this.frameClock,
 			publishRowCounts: () => this.publishRowCounts(),
-			mountRestoredDense: (restored) => this._mountRestoredDense(restored),
-			reconstructHostRows: (host) => this._reconstructHostRows(host),
+			layoutsFor: (mask) => this._archGraph.layoutsFor(mask),
+			archetypesFor: (masks, rows, slots) => {
+				if (DEV) assertNoValueRead("startup");
+				return this._archGraph.getOrCreateFromMasks(
+					masks,
+					(i, arch) => rows[i] - (arch === null ? 0 : arch.length),
+					slots
+				);
+			},
 			invalidateCaches: () => {
 				this.queryDirtyEpoch++;
 				this._rowCountsDirty = true;
-			}
+				this._emptyArchetype().holdsUnplacedDisabled = true;
+			},
+			entityArchetypes: () => this._entityArchetypes,
+			entityRows: () => this._entityRows,
+			regionBytes: (store = this._columnStore) => storeRegionBytes(store),
+			rowCapacities: (into) => {
+				for (const [id, arch] of this._columnStore.archetypes) into[id] = arch.rowCapacity;
+			},
+			shrinkColumns: (rowCapacities) => this._shrinkColumns(rowCapacities),
+			notifyLayoutMoved: () => this._notifyLayoutMoved(),
+			saveScheduling: () => this._saveScheduling(),
+			savers: () => this._savers
+		};
+	}
+
+	/** See `ECS.onTransact`. */
+	public onTransact(save: SaveState): () => void {
+		this._savers.push(save);
+		return () => {
+			const i = this._savers.indexOf(save);
+			if (i >= 0) this._savers.splice(i, 1);
+		};
+	}
+
+	/** See `ECS.onRestore`. */
+	public onRestore(fn: () => void): () => void {
+		this._restoreHooks.push(fn);
+		return () => {
+			const i = this._restoreHooks.indexOf(fn);
+			if (i >= 0) this._restoreHooks.splice(i, 1);
 		};
 	}
 
@@ -507,6 +657,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// own. It sat under the deferred-buffer banner only because no banner
 	// separated the two.
 	public tick: number = 0;
+	public readonly frameClock: FrameClock;
 
 	/** The change tick. A monotonic counter that the schedule advances before
 	 * each system run, before each phase flush, before the onSet dispatch and
@@ -633,12 +784,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// A component with row ticks (`trackRows`) has a tick column in every
 	// archetype that holds it (`Archetype.rowTicks`), and every write path
 	// stamps the row. A reader compares a row's tick with its own last run
-	// (`cols.ticksRead`, `ChangedQuery.forEachChunk`). An entity-level onSet
+	// (`cols.ticksRead`, `ChangedQuery.forEachColumns`). An entity-level onSet
 	// adds the dirty list: a by-id record (`setField`, `ref`, a cursor,
-	// `markChanged`) also pushes the entity when the row's previous stamp lay
-	// at or below the last drain, so a row joins the list one time per drain
-	// and no per-entity dedup byte exists. A chunk loop records through
-	// `cols.ticks(def)` with one store per row and no push, and the drain
+	// `markChanged`, an overwrite, an enable) also pushes the entity when the
+	// row's previous stamp lay at or below the last drain, so a row joins the
+	// list one time per drain and no per-entity dedup byte exists. A chunk loop records through
+	// `cols.ticksMut(def)` with one store per row and no push, and the drain
 	// scans the plane of each stamped archetype in the frames where that
 	// happened, or where the list outgrew `listCap`. Drained at the
 	// post-update detection point.
@@ -735,16 +886,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				rowCount: a.hasColumns ? a.length : 0
 			});
 		}
-		// No cap-fallback, by design. If `_bufferAllocator` is the default
-		// `growableSabAllocator`, this call throws once the requested size
-		// crosses the allocator's 256 MiB cap. The throw propagates, rather than
-		// being caught to realloc into a fresh allocator or compact holes. A
-		// world sized for the default column capacity stays far below the cap,
-		// and the entity-ID space (`1<<20`) caps total entities below the point
-		// where columns could fill 256 MiB. So hitting the cap means runaway
-		// entity creation upstream, a defect to diagnose, not a limit to paper
-		// over. See `growableSabAllocator`'s doc comment for the footprint
-		// analysis.
+		// No cap-fallback, by design. This call throws once the requested size
+		// crosses the allocator's cap. The throw propagates, rather than being
+		// caught to realloc into a fresh allocator or compact holes.
 		// The catch below does not soften that: a cap hit is re-thrown, still
 		// fatal, with the caller's declared sizing intent attached so
 		// the failure is diagnosable in the caller's own terms.
@@ -756,8 +900,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				this._bufferAllocator
 			);
 		} catch (cause) {
-			if (cause instanceof StoreCapExceededError) throw this._capExceededError(cause);
-			throw cause;
+			throw this._explainRefusal(cause);
 		}
 		this._columnStore = growResult.store;
 		// In-place fast path (the grow-side analogue): only the grown
@@ -778,18 +921,112 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._handleBufferResized();
 	};
 
+	/** @internal Leave the bytes of these columns to a worker that may still write to them. Throws
+	 * when the backing has no room for new ones, and then nothing has moved. */
+	public leaveColumns(archetypes: readonly Archetype[]): void {
+		const moved = archetypes.filter((arch) => arch.isBufferBacked && arch.hasColumns);
+		this._columnStore = moveColumns(
+			this._columnStore,
+			moved.map((arch) => ({ archetypeId: arch.id as number, rowCount: arch.length }))
+		);
+		for (const arch of moved) arch.refreshViews(this._columnStore);
+		this._rowCountsDirty = true;
+		this._handleBufferResized();
+	}
+
+	private _notifyLayoutMoved(): void {
+		this._onBufferResized?.();
+	}
+
+	private _shrinkColumns(rowCapacities: readonly number[]): boolean {
+		const shrunk = shrinkColumnStore(
+			this._columnStore,
+			(id) => rowCapacities[id] ?? this._initialCapacity
+		);
+		if (shrunk === null) return false;
+		this._columnStore = shrunk;
+		this._refreshEntityIndexViews();
+		for (const arch of this._archGraph.archetypes)
+			if (arch.isBufferBacked) arch.refreshViews(shrunk);
+		return true;
+	}
+
+	/** Only retired slots push the index past its first capacity, so this runs
+	 * once for each doubling and never on the path of a live entity. */
+	private _growEntityIndex(slots: number): void {
+		const capacity = this._indexCapacityFor(slots);
+		if (capacity === 0) return;
+		try {
+			this._columnStore = growEntityIndex(this._columnStore, capacity);
+		} catch (cause) {
+			throw this._explainSlots(cause, capacity);
+		}
+		this._handleBufferResized();
+	}
+
+	/** The next capacity of an index that must hold `slots`, or 0 when it holds them. */
+	private _indexCapacityFor(slots: number): number {
+		let capacity = this._entityIndexCapacity;
+		if (slots <= capacity) return 0;
+		while (capacity < slots) capacity *= 2;
+		return Math.min(capacity, MAX_INDEX + 1);
+	}
+
+	private _explainSlots(cause: unknown, capacity: number): unknown {
+		if (!(cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError))
+			return cause;
+		const bytes = cause instanceof StoreCapExceededError ? cause.requestedBytes : Infinity;
+		const limit = (cause instanceof StoreCapExceededError ? cause.capBytes : null) ?? 0;
+		// The slots fit alone, so it is the columns that have no room.
+		if (this._storeBase + grownIndexSpan(this._columnStore, capacity) <= limit)
+			return this._explainRefusal(cause);
+		return new ECSError(
+			ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
+			`This world needs more entity slots, and its memory limit leaves no room for them: ` +
+				`${this._entityAllocator.retiredCount} of its ${this._entityIndexCapacity} slots are retired. ${RETIRED_SLOT_REASON}. ` +
+				`${this._howToGetSlots(bytes)}. ` +
+				`Caused by: ${cause.message}`
+		);
+	}
+
+	private _howToGetSlots(bytes: number): string {
+		return bytes > STORE_MAX_BYTE_OFFSET
+			? "A world cannot use more memory than this one has. Move the entities to a new world"
+			: "Raise memory.maxBytes, or the maximum of the wasm memory";
+	}
+
+	private _warnRetiredSlots(): void {
+		const capacity = this._entityIndexCapacity;
+		const retired = this._entityAllocator.retiredCount;
+		if (this._warnedRetired || retired * 2 < capacity) return;
+		const capBytes = this._capContext?.capBytes ?? Infinity;
+		const usedUp = capacity > MAX_INDEX;
+		const span = usedUp ? 0 : grownIndexSpan(this._columnStore, capacity * 2);
+		const bytes = this._storeBase + span;
+		if (!usedUp && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
+		this._warnedRetired = true;
+		this._onWarn(
+			`${retired} of ${capacity} entity slots are retired, and this world cannot add slots. ${RETIRED_SLOT_REASON}. ` +
+				`Spawning stops when no slot is left. ` +
+				(usedUp ? "Move the entities to a new world before that" : this._howToGetSlots(bytes))
+		);
+	}
+
 	/** Build the intent-aware fatal for an allocator cap hit. The
 	 * allocator can only name raw bytes. The Store knows what the caller
 	 * declared (`capContext`) and how many entities are live, so the error
 	 * names the live count as a multiple of the declared budget instead
 	 * of leaving the caller to reverse-engineer byte counts. Fatality is
 	 * unchanged (no grow-beyond-cap fallback). */
-	private _capExceededError(cause: StoreCapExceededError): ECSError {
+	private _capExceededError(cause: StoreCapExceededError | StoreLayoutOverflowError): ECSError {
 		const ctx = this._capContext;
-		const live = this._entityAllocator.aliveCount;
+		// The constructor can get here before it makes the entity allocator.
+		const live = (this._entityAllocator as EntityAllocator | undefined)?.aliveCount ?? 0;
 		const requested =
-			`SAB grow refused: requested ${cause.requestedBytes} bytes exceeds ` +
-			(cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`);
+			cause instanceof StoreLayoutOverflowError
+				? `SAB grow refused: a store cannot use more than ${STORE_MAX_BYTE_OFFSET} bytes.`
+				: `SAB grow refused: requested ${cause.requestedBytes} bytes exceeds ` +
+					(cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`);
 		let intent: string;
 		if (ctx === undefined) {
 			intent = ` The ECS holds ${live} live entities (no sizing intent declared).`;
@@ -812,9 +1049,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		);
 	}
 
+	private _explainRefusal(cause: unknown): unknown {
+		return cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError
+			? this._capExceededError(cause)
+			: cause;
+	}
+
 	private readonly _bufferAllocator: InPlaceBufferAllocator;
 	private readonly _capContext: ECSMemoryCapContext | undefined;
 	private readonly _onBufferResized: (() => void) | undefined;
+	private readonly _onWarn: (message: string) => void;
+	private _warnedRetired = false;
 
 	/** Construct with an `_initialCapacity` number (legacy form) or an
 	 * options object (adds `bufferAllocator` and
@@ -828,11 +1073,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// hot extend path skips the realloc-and-republish work that
 		// dominated lazy archetype registration. Callers wanting the
 		// classical per-extend fresh-SAB behavior (or `wasmMemoryAllocator`
-		// for the WASM FFI) pass an explicit `bufferAllocator`. The default cap
-		// of 256 MiB sits well below browser per-origin SAB ceilings, and a
-		// larger cap is slower to construct, because V8 does per-byte
-		// bookkeeping at the `maxByteLength` reservation. See the allocator.ts
-		// header note.
+		// for the WASM FFI) pass an explicit `bufferAllocator`.
 		this._bufferAllocator = opts.bufferAllocator ?? growableSabAllocator();
 		// Enforced at the boundary: a live Store's flush loops
 		// hoist entity-index views across grows, which is only correct for an
@@ -850,6 +1091,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		this._capContext = opts.capContext;
 		this._onBufferResized = opts.onBufferReplaced;
+		this._onWarn = opts.onWarn ?? ((message) => console.warn(message));
 		// Initialise empty so the first `extendColumnStore` call in
 		// `_archGetOrCreateFromMask` has a base to extend. An empty store is
 		// 32 bytes, the header alone. The constructor's
@@ -861,7 +1103,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// engine-side wiring for the in-place growable-SAB fast path. 64 KiB
 		// holds enough descriptors for runtime archetype discovery, and it
 		// leaves an empty store small.
-		this._entityIndexCapacity = opts.entityIndexCapacity ?? ENTITY_INDEX_DEFAULT_CAPACITY;
+		this._entityLimit = opts.entityIndexCapacity ?? ENTITY_INDEX_DEFAULT_CAPACITY;
 		this._storeBase = opts.storeBase ?? 0;
 		this._regions = opts.regions;
 		this._bindingsRegionBytes = opts.bindingsRegionBytes ?? 0;
@@ -871,13 +1113,30 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// live Store state per flush call, never per entity.
 		this._deferred = new DeferredCommandBuffer(
 			{
-				applyAdds: () => this._flushAdds(),
-				applyRemoves: () => this._flushRemoves(),
+				settleOrder: () => this._settleCommandOrder(),
+				applyAdds: () => {
+					try {
+						this._flushAdds();
+					} finally {
+						this._settleFlushDirty();
+					}
+				},
+				applyRemoves: () => {
+					try {
+						this._flushRemoves();
+					} finally {
+						this._settleFlushDirty();
+					}
+				},
 				applyDestroys: () => this._flushDestroys(),
 				applyToggles: () => this._flushToggles(),
 				structuralObserverCount: () => this._structuralObserverCount,
 				toggleObserverCount: () => this._toggleObserverCount,
-				structuralHooks: () => this._structuralHooks
+				structuralHooks: () => this._structuralHooks,
+				unfinishedSpawns: (from) => this._unfinishedSpawns(from),
+				destroyNow: (id) => {
+					if (this.isAlive(id)) this.destroyEntity(id);
+				}
 			},
 			this._obsEvents
 		);
@@ -902,23 +1161,27 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// ECS option. Now an always-on engine region at the
 		// default capacity (like the command and event rings), so the public surface
 		// carries no ring-sizing knob. The TS→WASM action drain finds it present.
-		this._columnStore = createColumnStore([], this._bufferAllocator, {
-			storeBase: this._storeBase,
-			reservedDescriptorBytes: 64 * 1024,
-			entityIndexCapacity: this._entityIndexCapacity,
-			eventRingCapacitySlots: EVENT_RING_DEFAULT_CAPACITY_SLOTS,
-			commandRingCapacitySlots: COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
-			actionRingCapacitySlots: ACTION_RING_DEFAULT_CAPACITY_SLOTS,
-			regions: this._regions,
-			bindingsRegionBytes: this._bindingsRegionBytes
-		});
+		try {
+			this._columnStore = createColumnStore([], this._bufferAllocator, {
+				storeBase: this._storeBase,
+				reservedDescriptorBytes: 64 * 1024,
+				entityIndexCapacity: this._entityLimit,
+				eventRingCapacitySlots: EVENT_RING_DEFAULT_CAPACITY_SLOTS,
+				commandRingCapacitySlots: COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
+				actionRingCapacitySlots: ACTION_RING_DEFAULT_CAPACITY_SLOTS,
+				regions: this._regions,
+				bindingsRegionBytes: this._bindingsRegionBytes
+			});
+		} catch (cause) {
+			throw this._explainRefusal(cause);
+		}
 		// Build the initial Int32Array views over the SAB entity-index
 		// region. Mutated by every entity create, destroy and move. Refreshed
 		// inside `_handleBufferResized` after an extend and a grow.
 		const views = createEntityIndexViews(
 			this._columnStore.buffer,
 			this._storeBase + this._columnStore.header.entityIndexOff,
-			this._entityIndexCapacity
+			this._entityLimit
 		);
 		this._entityArchetypes = views.archetypes;
 		this._entityRows = views.rows;
@@ -926,7 +1189,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// view plus a single-slot view over the region's `length` field (the
 		// pre-built-view optimization).
 		this._entityAllocator = new EntityAllocator(
-			this._entityIndexCapacity,
+			this._entityLimit,
 			views.generations,
 			new Uint32Array(
 				this._columnStore.buffer,
@@ -934,7 +1197,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					this._columnStore.header.entityIndexOff +
 					ENTITY_INDEX_HEADER_OFFSETS.length,
 				1
-			)
+			),
+			{
+				grow: (slots) => this._growEntityIndex(slots),
+				onRetired: () => this._warnRetiredSlots()
+			}
 		);
 		// Snapshot and resume orchestration. Closure host, accessors
 		// re-read live fields per call, because restore replaces the column
@@ -945,7 +1212,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// other late. The registry's closures do, which keeps the graph's
 		// `fanIntoQueries` a direct call on the creation path.
 		this._queries = new QueryRegistry({
-			archetypes: () => this._archGraph.archetypes,
+			archetypes: () => this._archGraph.ordered,
 			componentIndex: () => this._archGraph.componentIndex,
 			archetypeAt: (id) => this._archGraph.get(id)
 		});
@@ -954,18 +1221,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._archGraph = new ArchetypeGraph({
 			componentMetas: () => this._componentMetas,
 			initialCapacity: () => this._initialCapacity,
-			extendStore: (specs) => this._extendStore(specs),
+			extendStore: (specs, room, slots) => this._extendStore(specs, room, slots),
 			materialize: (id, ownedMask, layouts) => this._materializeArchetype(id, ownedMask, layouts),
 			fanIntoQueries: (archetype) => this._queries.fanIn(archetype)
 		});
 		this._emptyArchetypeId = this._archGetOrCreateFromMask(new BitSet());
+		this.frameClock = { nextTick: 0, accumulator: 0 };
 	}
 
-	/** Capacity of the entity-index SAB region (max slots ≈ max live
-	 * entities). Fixed at construction. A future
-	 * follow-up will grow it via `growColumnStore` when `entityHighWater`
-	 * hits the cap. */
-	private readonly _entityIndexCapacity: number;
+	/** The most live entities, and the first capacity of the entity index. */
+	private readonly _entityLimit: number;
+	private get _entityIndexCapacity(): number {
+		return this._entityAllocator.generations.length;
+	}
 	/** Byte offset of the store header inside the backing. Fixed at
 	 * construction, and every offset in the bytes is relative to it. */
 	private readonly _storeBase: number;
@@ -1022,7 +1290,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const views = createEntityIndexViews(
 			this._columnStore.buffer,
 			base + off,
-			this._entityIndexCapacity
+			entityIndexCapacity(this._columnStore.view, off)
 		);
 		this._entityArchetypes = views.archetypes;
 		this._entityRows = views.rows;
@@ -1183,7 +1451,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * per-byte loop it replaces. Trailing 0 to 3 tail bytes (only possible for
 	 * u8 or u16 columns at odd row counts) are folded together as a single
 	 * little-endian word so the algorithm stays branch-free in the inner
-	 * loop. The 4-byte `id` and `len` headers are folded as words for the
+	 * loop. The 4-byte mask and `len` headers are folded as words for the
 	 * same reason. Byte order is little-endian to match the platform's
 	 * native TypedArray layout. The digest is opaque (no consumer compares
 	 * against a literal value), so endianness is an implementation detail
@@ -1200,14 +1468,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public stateHash(): number {
 		this._assertDeterministic("stateHash()");
 		let h = FNV1A_OFFSET_BASIS;
-		const archs = this._archGraph.archetypes;
+		const archs = this._archGraph.ordered;
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
-			const id = arch.id as number;
 			const len = arch.length;
-			// Fold archetype_id as one word, catches "missing archetype"
-			// divergence even when both sides have zero rows in the archetype.
-			h = fnv1aStepWord(h, id);
+			// An archetype outlives its last entity, a failed transact and a
+			// restore, so an empty one is history and not state.
+			if (len === 0) continue;
+			h = fnv1aStepWord(h, arch.mask.hash());
 			// Fold live row count as one word, so removed rows show up even
 			// when their bytes happen to remain in trailing slots.
 			h = fnv1aStepWord(h, len);
@@ -1218,11 +1486,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// pins which of those rows are inert. Determinism holds under lockstep, same op
 			// sequence ⇒ same row order ⇒ same boundary (same basis as swap-remove).
 			h = fnv1aStepWord(h, arch.enabledCount);
-			if (len === 0) continue;
 			const cols = arch.flatColumns;
 			for (let j = 0; j < cols.length; j++) {
 				const buf = cols[j].buf;
 				const lenBytes = len * buf.BYTES_PER_ELEMENT;
+				if (LITTLE_ENDIAN && (buf.byteOffset & 3) === 0 && (lenBytes & 3) === 0) {
+					h = foldWords(h, new Uint32Array(buf.buffer, buf.byteOffset, lenBytes >>> 2));
+					continue;
+				}
 				const view = new Uint8Array(buf.buffer, buf.byteOffset, lenBytes);
 				const wordCount = lenBytes >>> 2;
 				let k = 0;
@@ -1256,6 +1527,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
+		h = this._foldUnplacedDisabled(h);
+
 		// Fold the sparse stores (out-of-identity components) so the
 		// per-tick digest covers their membership + data too. Sparse data lives
 		// outside the archetype graph, so the loop above misses it entirely.
@@ -1274,6 +1547,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			h = fnv1aStepWord(h, s);
 			h = fnv1aStepWord(h, store.size);
 			const idxs = store.canonicalIndices();
+			const fieldCount = store.fieldNames.length;
 			for (let i = 0; i < idxs.length; i++) {
 				const index = idxs[i];
 				// Fold the source entity index so identical rows on different
@@ -1281,17 +1555,46 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				// the digest (the destroy and purge path drops stale indices, so a
 				// recycled slot can't smuggle a previous occupant's data in).
 				h = fnv1aStepWord(h, index);
-				const row = store.getRow(index)!;
-				for (let f = 0; f < row.length; f++) {
+				for (let f = 0; f < fieldCount; f++) {
 					// f64 field → two little-endian u32 words, matching the dense
 					// column path's explicit LE byte order (architecture-stable).
-					F64_HASH_SCRATCH.setFloat64(0, row[f], true);
+					F64_HASH_SCRATCH.setFloat64(0, store.memberField(index, f), true);
 					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(0, true));
 					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(4, true));
 				}
 			}
 		}
 
+		if (this._relations !== null) h = this._foldRelations(h, this._relations.stores);
+
+		// A world with no provider keeps the digest it had before this seam.
+		if (this._storages.length > 0) h = this._foldStorages(h);
+		return h >>> 0;
+	}
+
+	/** The disabled entities with no component are in no archetype row. */
+	private _foldUnplacedDisabled(digest: number): number {
+		const empty = this._emptyArchetype();
+		if (!empty.holdsUnplacedDisabled) return digest;
+		const rows = this._entityRows;
+		const n = this._entityAllocator.highWater;
+		let h = digest;
+		let found = false;
+		for (let i = 0; i < n; i++) {
+			if (rows[i] !== UNPLACED_DISABLED) continue;
+			found = true;
+			h = fnv1aStepWord(h, i);
+		}
+		if (!found) empty.holdsUnplacedDisabled = false;
+		return h;
+	}
+
+	private _emptyArchetype(): Archetype {
+		return this._archGet(this._emptyArchetypeId);
+	}
+
+	// The closure captures `h`. An int32 there is a small integer, and a uint32 would be boxed.
+	private _foldRelations(digest: number, rels: readonly RelationStoreView[]): number {
 		// Fold multi-relation forward target sets. Their *values* live in the
 		// relation store's side map, not the sparse store (which carries only
 		// multi membership as a tag), so the sparse loop above misses them.
@@ -1300,26 +1603,46 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// index, targets ascending by id) so add and remove history doesn't perturb
 		// the digest. The relation id is folded as a header, mirroring the
 		// sparse-store and archetype headers.
-		const rels = this._relations === null ? [] : this._relations.stores;
+		let h = digest | 0;
 		for (let r = 0; r < rels.length; r++) {
 			const rs = rels[r];
 			if (rs.exclusive) continue; // exclusive targets already folded via their sparse field
 			// Fold the relation id header even for an empty multi relation (mirrors
 			// the sparse-store and archetype headers): a relation present on one
 			// side but empty on the other still perturbs the digest.
-			h = fnv1aStepWord(h, r);
+			h = fnv1aStepWord(h, r) | 0;
 			// Canonical source and target ordering and the empty-set skip live solely in
 			// `forEachCanonicalTargetSet`, shared with
 			// `snapshotRelations` and `pairsOf`, so the three can't disagree. Fold
 			// the source index + target count, then each target id (full EntityID,
 			// generation included, matching the exclusive sparse-field path).
-			rs.forEachCanonicalTargetSet((idx, targets) => {
-				h = fnv1aStepWord(h, idx);
-				h = fnv1aStepWord(h, targets.length);
-				for (let t = 0; t < targets.length; t++) h = fnv1aStepWord(h, targets[t]);
+			rs.forEachCanonicalTargetSet((idx, targets, count) => {
+				h = fnv1aStepWord(h, idx) | 0;
+				h = fnv1aStepWord(h, count) | 0;
+				for (let t = 0; t < count; t++) h = fnv1aStepWord(h, targets[t]) | 0;
 			});
 		}
 		return h >>> 0;
+	}
+
+	/** The position folds first, so a store that folds no word still moves
+	 * the digest.
+	 *
+	 * Keep this out of `stateHash`. A `fold` closure there captures its `h`,
+	 * and V8 then moves `h` to a heap context for the whole column loop. */
+	private _foldStorages(digest: number): number {
+		let h = digest;
+		const fold = (word: number): void => {
+			h = fnv1aStepWord(h, word >>> 0);
+		};
+		const storages = this._storages;
+		for (let s = 0; s < storages.length; s++) {
+			const provider = storages[s];
+			if (provider.hash === undefined) continue;
+			h = fnv1aStepWord(h, s);
+			provider.hash(fold);
+		}
+		return h;
 	}
 
 	// =======================================================
@@ -1342,10 +1665,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public entityIdAtRow(archetypeId: number, row: number): EntityID {
 		const arch = this._archGet(archetypeId as ArchetypeID);
 		if (DEV) {
-			if (row < 0 || row >= arch.entityCount) {
+			if (row < 0 || row >= arch.totalCount) {
 				throw new ECSError(
 					ECS_ERROR.ARCHETYPE_NOT_FOUND,
-					`entity_id_at_row: archetype ${archetypeId} has ${arch.entityCount} rows, requested row ${row}`
+					`entity_id_at_row: archetype ${archetypeId} has ${arch.totalCount} rows, requested row ${row}`
 				);
 			}
 		}
@@ -1362,6 +1685,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * call for the whole batch (the prewarm pass). See
 	 * `ArchetypeGraph.getOrCreateFromMasks`. */
 	public archCreateManyFromMasks(masks: readonly BitSet[]): ArchetypeID[] {
+		if (DEV) assertNoValueRead("startup");
 		return this._archGraph.getOrCreateFromMasks(masks);
 	}
 
@@ -1372,43 +1696,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * every archetype on every extend made the cost of the N-th archetype grow
 	 * with N. The bulk variant makes one extend for many archetypes, so the
 	 * list is built at most one time for them all. */
-	private _extendStore(newSpecs: ArchetypeSpec[]): void {
-		const existing = (): ArchetypeGrowSpec[] => {
-			const list: ArchetypeGrowSpec[] = [];
-			const archs = this._archGraph.archetypes;
-			for (let i = 0; i < archs.length; i++) {
-				const a = archs[i];
-				const storeArch = this._columnStore.archetypes.get(a.id as number);
-				if (storeArch === undefined) continue;
-				list.push({
-					archetypeId: a.id as number,
-					// `newRowCapacity` is required by the shared `ArchetypeGrowSpec`
-					// shape but is ignored by `extendColumnStore` (extend never resizes
-					// existing rows. That's `growColumnStore`'s job). Carry the
-					// current capacity for clarity.
-					newRowCapacity: storeArch.rowCapacity,
-					// Tag-only archetypes' `length` lives on the heap-backed
-					// `_entityIds` and is allowed to exceed the SAB descriptor's
-					// `row_capacity` (which is meaningless when there are no
-					// columns). Report row_count=0 for them so extendColumnStore
-					// doesn't reject the spec on a vacuous bound check.
-					rowCount: a.hasColumns ? a.length : 0
-				});
-			}
-			return list;
-		};
+	private _extendStore(newSpecs: ArchetypeSpec[], room: readonly RowRoom[] = [], slots = 0): void {
+		if (room.length > 0 || slots > 0) {
+			this._resize(newSpecs, room, slots);
+			return;
+		}
 		// Like the grow path: a cap hit here stays fatal, it's only
 		// re-thrown with the declared sizing intent attached.
 		let extendResult;
 		try {
 			extendResult = extendColumnStore(
 				this._columnStore,
-				{ newArchetypes: newSpecs, existing },
+				{ newArchetypes: newSpecs, existing: () => this._liveRows() },
 				this._bufferAllocator
 			);
 		} catch (cause) {
-			if (cause instanceof StoreCapExceededError) throw this._capExceededError(cause);
-			throw cause;
+			throw this._explainRefusal(cause);
 		}
 		this._columnStore = extendResult.store;
 		// In-place fast path, generalised to the wasm allocator. When
@@ -1426,6 +1729,66 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
 			}
 		}
+		this._handleBufferResized();
+	}
+
+	/** Every archetype with its live rows, for a step that moves the whole store. */
+	private _liveRows(): ArchetypeGrowSpec[] {
+		const list: ArchetypeGrowSpec[] = [];
+		const archs = this._archGraph.archetypes;
+		for (let i = 0; i < archs.length; i++) {
+			const a = archs[i];
+			const storeArch = this._columnStore.archetypes.get(a.id as number);
+			if (storeArch === undefined) continue;
+			list.push({
+				archetypeId: a.id as number,
+				// `newRowCapacity` is required by the shared `ArchetypeGrowSpec`
+				// shape but is ignored by `extendColumnStore` (extend never resizes
+				// existing rows. That's `growColumnStore`'s job). Carry the
+				// current capacity for clarity.
+				newRowCapacity: storeArch.rowCapacity,
+				// Tag-only archetypes' `length` lives on the heap-backed
+				// `_entityIds` and is allowed to exceed the SAB descriptor's
+				// `row_capacity` (which is meaningless when there are no
+				// columns). Report row_count=0 for them so extendColumnStore
+				// doesn't reject the spec on a vacuous bound check.
+				rowCount: a.hasColumns ? a.length : 0
+			});
+		}
+		return list;
+	}
+
+	/** Make archetypes, rows and entity slots in one step. A refusal changes nothing. */
+	private _resize(newSpecs: ArchetypeSpec[], room: readonly RowRoom[], slots: number): void {
+		const grown: ArchetypeGrowSpec[] = [];
+		for (const { arch, rows } of room) {
+			const { rowCapacity } = this._columnStore.archetypes.get(arch.id as number)!;
+			if (!arch.hasColumns || arch.length + rows <= rowCapacity) continue;
+			grown.push({
+				archetypeId: arch.id as number,
+				newRowCapacity: doubledCapacity(rowCapacity, arch.length + rows),
+				rowCount: arch.length
+			});
+		}
+		const indexCapacity = this._indexCapacityFor(slots);
+		if (newSpecs.length === 0 && grown.length === 0 && indexCapacity === 0) return;
+		let resized;
+		try {
+			resized = resizeColumnStore(
+				this._columnStore,
+				{ newArchetypes: newSpecs, grown, indexCapacity, existing: () => this._liveRows() },
+				this._bufferAllocator
+			);
+		} catch (cause) {
+			throw indexCapacity > 0
+				? this._explainSlots(cause, indexCapacity)
+				: this._explainRefusal(cause);
+		}
+		this._columnStore = resized.store;
+		const moved = resized.viewsPreserved
+			? grown.map((spec) => this._archGet(spec.archetypeId as ArchetypeID))
+			: this._archGraph.archetypes;
+		for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
 		this._handleBufferResized();
 	}
 
@@ -1470,6 +1833,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 
 	public createEntity(): EntityID {
+		if (DEV) assertNoValueRead("spawn");
 		const id = this._entityAllocator.alloc();
 		const index = this._entityAllocator.lastIndex;
 
@@ -1521,19 +1885,38 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * `_flatColumns` order, and build the override index (field name → flat
 	 * column index. `TEMPLATE_OVERRIDE_AMBIGUOUS` for a name shared by more than
 	 * one component, which a flat override cannot target). */
-	public createTemplate(entries: readonly TemplateEntryData[]): Template {
+	public createTemplate(items: readonly TemplateEntryData[]): Template {
+		if (DEV) assertNoValueRead("template");
+		const entries = this._readEntries(items);
 		const mask = new BitSet();
-		for (let i = 0; i < entries.length; i++) mask.set(entries[i].def.id);
+		for (const { def } of entries) if (!isSparseDef(def)) mask.set(def.id);
 		const archetypeId = this._archGetOrCreateFromMask(mask);
 		const arch = this._archGet(archetypeId);
 
-		const flatValues = new Array<number>(arch.flatColumns.length).fill(0);
+		const flatCount = arch.flatColumns.length;
+		const flatValues = new Array<number>(flatCount).fill(0);
+		const sparse: TemplateSparseRow[] = [];
+		let sparseBase = flatCount;
 		const overrideIndex = new Map<string, number>();
 		const defs: ComponentDef[] = new Array(entries.length);
 
 		for (let i = 0; i < entries.length; i++) {
-			defs[i] = entries[i].def;
-			const cid = entries[i].def.id;
+			const def = entries[i].def;
+			defs[i] = def;
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				const given: Record<string, number | undefined> = entries[i].values ?? EMPTY_VALUES;
+				const names = store.fieldNames;
+				for (let j = 0; j < names.length; j++)
+					overrideIndex.set(
+						names[j],
+						overrideIndex.has(names[j]) ? TEMPLATE_OVERRIDE_AMBIGUOUS : sparseBase + j
+					);
+				sparse.push({ store, base: sparseBase, row: names.map((name) => given[name] ?? 0) });
+				sparseBase += names.length;
+				continue;
+			}
+			const cid = def.id;
 			const meta = this._componentMetas[cid as number];
 			if (meta === undefined) {
 				throw new ECSError(
@@ -1553,7 +1936,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		return { archetypeId, flatValues, flatBits: arch.widthBits(flatValues), overrideIndex, defs };
+		return {
+			archetypeId,
+			flatValues,
+			flatBits: arch.widthBits(flatValues),
+			overrideIndex,
+			defs,
+			sparse: sparse.length > 0 ? sparse : null
+		};
 	}
 
 	/** Resolve an override key to its flat column index, with the DEV guards
@@ -1582,53 +1972,98 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return idx;
 	}
 
-	/** Apply per-instance overrides to the freshly-spawned row. Each key is a
-	 * field name resolved through the template's override index. */
+	/** Write per-instance overrides into the staged rows `[start, start + count)`.
+	 * Each key is a field name resolved through the template's override index. */
 	private _applyOverrides(
-		arch: Archetype,
-		row: number,
-		p: Template,
-		overrides: Record<string, number | undefined>
-	): void {
-		for (const key in overrides) {
-			// An explicitly-undefined optional override means "keep the template
-			// default", skip it rather than writing NaN into the column.
-			const v = overrides[key];
-			if (v === undefined) continue;
-			const idx = this._resolveOverrideColumn(p, key);
-			if (idx >= 0) arch.writeFlatElem(idx, row, v);
-		}
-	}
-
-	/** Bulk variant of `_applyOverrides`: one `fill` per overridden column
-	 * across the contiguous rows `[start, start + count)`. */
-	private _applyOverridesRange(
 		arch: Archetype,
 		start: number,
 		count: number,
 		p: Template,
 		overrides: Record<string, number | undefined>
 	): void {
-		const cols = arch.flatColumns;
+		if (DEV) duringValues(() => this._writeOverrides(arch, start, count, p, overrides));
+		else this._writeOverrides(arch, start, count, p, overrides);
+	}
+
+	private _writeOverrides(
+		arch: Archetype,
+		start: number,
+		count: number,
+		p: Template,
+		overrides: Record<string, number | undefined>
+	): void {
 		for (const key in overrides) {
-			if (overrides[key] === undefined) continue;
+			// A ref or a cursor lists its own state first, and then every field name there is.
+			if (key === "__cols") {
+				this._writeOverrides(arch, start, count, p, plainValues(overrides));
+				return;
+			}
+			// An explicitly-undefined optional override means "keep the template
+			// default", skip it rather than writing NaN into the column.
+			const v = overrides[key];
+			if (v === undefined) continue;
 			const idx = this._resolveOverrideColumn(p, key);
-			if (idx >= 0) cols[idx].buf.fill(overrides[key], start, start + count);
+			if (idx < 0 || idx >= p.flatValues.length) continue;
+			if (count === 1) arch.writeFlatElem(idx, start, v);
+			else arch.flatColumns[idx].buf.fill(v, start, start + count);
 		}
+	}
+
+	private _stageSparseRows(
+		p: Template,
+		overrides: Record<string, number | undefined> | undefined
+	): void {
+		if (DEV) duringValues(() => this._readSparseRows(p, overrides));
+		else this._readSparseRows(p, overrides);
+	}
+
+	private _readSparseRows(
+		p: Template,
+		overrides: Record<string, number | undefined> | undefined
+	): void {
+		const parts = p.sparse!;
+		for (let s = 0; s < parts.length; s++) {
+			const { store, base, row } = parts[s];
+			store.stageRow(row);
+			if (overrides === undefined) continue;
+			for (const key in overrides) {
+				if (key === "__cols") {
+					this._readSparseRows(p, plainValues(overrides));
+					return;
+				}
+				const v = overrides[key];
+				if (v === undefined) continue;
+				const f = this._resolveOverrideColumn(p, key) - base;
+				if (f >= 0 && f < row.length) store.stageField(f, v);
+			}
+		}
+	}
+
+	public spawnSparse(p: Template, overrides?: Record<string, number | undefined>): EntityID {
+		if (DEV) assertNoValueRead("spawn");
+		const sparse = p.sparse!;
+		this._stageSparseRows(p, overrides);
+		const id = this.spawn(p, overrides);
+		const index = getEntityIndex(id);
+		for (let s = 0; s < sparse.length; s++) sparse[s].store.commitStaged(index);
+		return id;
 	}
 
 	/** Spawn one entity directly into the template's archetype (zero archetype
 	 * transitions). Writes the template defaults in a single append pass, then
 	 * applies any per-instance overrides. */
 	public spawn(p: Template, overrides?: Record<string, number | undefined>): EntityID {
+		if (DEV) assertNoValueRead("spawn");
 		const arch = this._archGraph.archetypes[p.archetypeId as number];
+		if (overrides !== undefined && arch.materializesRows)
+			return this._spawnWith(p, arch, overrides);
 		// Fail-closed: reserve the target's column capacity for the new row
 		// before committing the entity slot. A SAB-cap grow throws here, while the
 		// world is still untouched, so there is no phantom-alive slot left behind
 		// (slot committed, but `_entityArchetypes` and `_entityRows` never written, and
 		// `entityCount` over-counted). Mirrors the `addComponent` path, which
 		// grows before the row write. No-op for the empty or tag archetype.
-		if (arch.materializesRows) arch.reserveRows(1);
+		if (arch.materializesRows && arch.isFull) this._reserveNew(arch, 1);
 		const id = this._allocEntity();
 		const idx = this._entityAllocator.lastIndex;
 		// Empty template (no components): the spawned entity is component-less, so
@@ -1642,22 +2077,159 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const pre = arch.length;
 		const preE = arch.enabledCount;
 		const row = arch.addEntityWithBits(id, p.flatBits, this.changeTick, this._entityRows);
-		if (overrides !== undefined) this._applyOverrides(arch, row, p, overrides);
 		this._entityArchetypes[idx] = p.archetypeId as number;
 		this._entityRows[idx] = row;
 		this._onArchGrow(arch, pre, preE);
 		return id;
 	}
 
+	/** Rows and entity slots for `count` new entities of `arch`, in one step. */
+	private _reserveNew(arch: Archetype, count: number): void {
+		const slots = this._entityAllocator.slotsFor(count);
+		if (slots > 0) this._resize([], [{ arch, rows: count }], slots);
+		arch.reserveRows(count);
+	}
+
+	private _spawnWith(
+		p: Template,
+		arch: Archetype,
+		overrides: Record<string, number | undefined>
+	): EntityID {
+		if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
+		const staged = arch.stageBits(p.flatBits);
+		this._applyOverrides(arch, staged, 1, p, overrides);
+		const id = this._allocEntity();
+		this._placeStaged(arch, staged, id, this._entityAllocator.lastIndex, false);
+		return id;
+	}
+
+	/** Give a staged row to an entity that has no row. */
+	private _placeStaged(
+		arch: Archetype,
+		staged: number,
+		id: EntityID,
+		index: number,
+		disabled: boolean
+	): void {
+		const pre = arch.length;
+		const preE = arch.enabledCount;
+		const row = arch.commitRow(staged, id, disabled, this.changeTick, this._entityRows);
+		this._entityArchetypes[index] = arch.id;
+		this._entityRows[index] = row;
+		this._onArchGrow(arch, pre, preE);
+	}
+
+	// `ECS.spawnBundle` drives the methods below from its own loop. V8 allocates
+	// the array of a rest parameter as soon as a call takes it.
+
+	/** The archetype of `from` plus `def`, or `null` when no add has made it yet. */
+	public nextArchetype(from: Archetype | null, def: ComponentDef): Archetype | null {
+		const arch = from ?? this._emptyArchetype();
+		if (isSparseDef(def) || arch.hasComponent(def.id)) return arch;
+		const next = arch.getEdge(def.id)?.add ?? null;
+		return next === null ? null : this._archGet(next);
+	}
+
+	/** Make every archetype that `nextArchetype` walks for `items`, with room for the entity. */
+	public plantBundle(items: readonly BundleOrDef[]): void {
+		let id = this._emptyArchetypeId;
+		const defs = items.map((item) => bundleDef(item));
+		const masks = this._masksOnTheWay(this._archGet(id), defs);
+		const last = masks.length - 1;
+		const slots = this._entityAllocator.slotsFor(1);
+		this._archGraph.getOrCreateFromMasks(masks, (i) => (i === last ? 1 : 0), slots);
+		for (let i = 0; i < items.length; i++) {
+			const def = bundleDef(items[i]);
+			if (!isSparseDef(def)) id = this._archResolveAdd(id, def.id);
+		}
+	}
+
+	/** The mask after each dense component of `defs` that is new to `from`. */
+	private _masksOnTheWay(from: Archetype, defs: readonly ComponentDef[]): BitSet[] {
+		const masks: BitSet[] = [];
+		let { mask } = from;
+		for (const def of defs) {
+			if (isSparseDef(def) || mask.has(def.id as number)) continue;
+			mask = mask.copyWithSet(def.id as number);
+			masks.push(mask);
+		}
+		return masks;
+	}
+
+	public stageBundle(arch: Archetype | null): number {
+		if (DEV) assertNoValueRead("spawnBundle");
+		if (arch === null || !arch.materializesRows) return NO_ROW;
+		if (arch.isFull || this._entityAllocator.isSpent) this._reserveNew(arch, 1);
+		return arch.stageRow();
+	}
+
+	public stageBundleValues(
+		arch: Archetype | null,
+		staged: number,
+		def: ComponentDef,
+		values: Readonly<Record<string, number>>
+	): void {
+		if (isSparseDef(def)) this._sparseStoreOf(def).stageValues(values);
+		else arch!.stageFields(staged, def.id, values);
+	}
+
+	public commitBundle(arch: Archetype | null, staged: number): EntityID {
+		const id = this.createEntity();
+		if (staged !== NO_ROW)
+			this._placeStaged(arch!, staged, id, this._entityAllocator.lastIndex, false);
+		return id;
+	}
+
+	public commitSparse(id: EntityID, def: SparseComponentDef): void {
+		this._sparseStoreOf(def).commitStaged(getEntityIndex(id));
+	}
+
+	/** `entries` with plain copies of their values, for a path that makes an archetype. */
+	private _readEntries(
+		entries: readonly TemplateEntryData[]
+	): { def: ComponentDef; values: Record<string, number> }[] {
+		return entries.map(({ def, values }) => ({ def, values: this.readValues(def, values) }));
+	}
+
+	/** A plain copy of the fields of `def` in `values`. */
+	public readValues(
+		def: ComponentDef,
+		values: Readonly<Record<string, number>> = EMPTY_VALUES
+	): Record<string, number> {
+		const names = this._fieldNamesOf(def);
+		const copy: Record<string, number> = {};
+		try {
+			if (DEV) enterValues();
+			for (let i = 0; i < names.length; i++) {
+				const v = values[names[i]];
+				if (v !== undefined) copy[names[i]] = v;
+			}
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			return this.readValues(def, valuesAfterThrow(values, error));
+		}
+		return copy;
+	}
+
+	/** The fields of `def`, or none for a definition of another world. */
+	private _fieldNamesOf(def: ComponentDef): readonly string[] {
+		const holder = isSparseDef(def)
+			? this._sparseStores[sparseIdOf(def)]
+			: this._componentMetas[def.id as number];
+		return holder === undefined ? NO_NAMES : holder.fieldNames;
+	}
+
 	/** Bulk-spawn `count` identical entities into the template's archetype. The
 	 * field writes are O(columns), one `TypedArray.fill` per column via
-	 * `addEntitiesWithValues`, not O(count×columns). Returns the new ids in
+	 * `stageValues`, not O(count×columns). Returns the new ids in
 	 * spawn order. */
 	public spawnMany(
 		p: Template,
 		count: number,
 		overrides?: Record<string, number | undefined>
 	): EntityID[] {
+		if (DEV) assertNoValueRead("spawnMany");
 		// Guard before `new Array(count)`: a negative count makes the allocation
 		// throw `RangeError('Invalid array length')`, so the `count <= 0` guard was
 		// dead for negatives.
@@ -1668,20 +2240,27 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// slot. Either pre-check throws with the world untouched (no partial
 		// spawn), or neither the commit loop nor the append below can hit a cap,
 		// so `spawnMany` is all-or-nothing, never a partial or phantom-alive batch.
-		this._assertEntityIndexCapacity(count);
-		arch.reserveRows(count);
+		const placed = arch.materializesRows;
+		if (placed) this._reserveNew(arch, count);
+		else this._assertEntityIndexCapacity(count);
+		const start = placed ? arch.stageValues(count, p.flatValues) : 0;
+		if (placed && overrides !== undefined) this._applyOverrides(arch, start, count, p, overrides);
+		if (p.sparse !== null) this._stageSparseRows(p, overrides);
 		const out: EntityID[] = new Array(count);
-		const ids = new Uint32Array(count);
 		for (let i = 0; i < count; i++) {
-			const id = this._allocEntity();
-			ids[i] = id as number;
-			out[i] = id;
+			out[i] = this._allocEntity();
+		}
+		if (p.sparse !== null) {
+			for (let s = 0; s < p.sparse.length; s++) {
+				const store = p.sparse[s].store;
+				for (let i = 0; i < count; i++) store.commitStaged(getEntityIndex(out[i]));
+			}
 		}
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
 		// Empty template: all spawned entities are component-less and stay unplaced
 		// in the rowless empty archetype (see `spawn`).
-		if (!arch.materializesRows) {
+		if (!placed) {
 			for (let i = 0; i < count; i++) {
 				const eIdx = getEntityIndex(out[i]);
 				entArch[eIdx] = p.archetypeId as number;
@@ -1689,39 +2268,32 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 			return out;
 		}
-		const pre = arch.length;
-		const preE = arch.enabledCount;
 		// Common case, no disabled rows in the target: one bulk append, rows land
 		// contiguously at [start, start+count). Rare case, the target already holds
-		// disabled rows: spawn one at a time so each enabled row is placed in front
-		// of the disabled tail (`addEntityWithBits` → `_placeTail`).
+		// disabled rows: commit one at a time so each enabled row is placed in front
+		// of the disabled tail (`commitRow` → `_placeTail`).
 		if (arch.disabledCount > 0) {
-			for (let i = 0; i < count; i++) {
-				const row = arch.addEntityWithBits(out[i], p.flatBits, this.changeTick, entRow);
-				const eIdx = getEntityIndex(out[i]);
-				entArch[eIdx] = p.archetypeId as number;
-				entRow[eIdx] = row;
-				if (overrides !== undefined) this._applyOverrides(arch, row, p, overrides);
-			}
-			this._onArchGrow(arch, pre, preE);
+			for (let i = 0; i < count; i++)
+				this._placeStaged(arch, start + i, out[i], getEntityIndex(out[i]), false);
 			return out;
 		}
-		const start = arch.addEntitiesWithValues(ids, count, p.flatValues, this.changeTick);
+		const pre = arch.length;
+		const preE = arch.enabledCount;
+		arch.commitRows(start, out, this.changeTick);
 		for (let i = 0; i < count; i++) {
 			const eIdx = getEntityIndex(out[i]);
 			entArch[eIdx] = p.archetypeId as number;
 			entRow[eIdx] = start + i;
 		}
-		if (overrides !== undefined) this._applyOverridesRange(arch, start, count, p, overrides);
 		this._onArchGrow(arch, pre, preE);
 		return out;
 	}
 
 	/** Immediately destroy an entity, removing it from its archetype.
 	 *
-	 * With no `delete` or `clear` target-cleanup policy registered (the common
-	 * case) this tears the one entity down and returns, no allocation. When a
-	 * policy is in play, a `delete`-target's sources are appended to a local
+	 * When no `delete` or `clear` relation links to the entity (the common
+	 * case) this tears the one entity down and returns, no allocation.
+	 * Otherwise a `delete`-target's sources are appended to a local
 	 * work-list this method then drains in the same iterative pass:
 	 * the `work.length` re-read drives chains and trees out without recursion, so
 	 * depth is bounded by entity count, not tree depth. This mirrors the deferred
@@ -1731,14 +2303,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * twice (diamonds) and terminates cycles, exactly as the generation guard does
 	 * in the deferred loop. */
 	public destroyEntity(id: EntityID): void {
+		if (DEV) assertNoValueRead("despawn");
 		if (!this.isAlive(id)) {
 			if (DEV) throw entityNotAliveError("destroyEntity", id);
 			return;
 		}
 
-		// No target-cleanup policy → no cascade can ever form, so skip the
+		// Nothing links to the entity → no cascade can form, so skip the
 		// work-list allocation and tear the single entity down directly.
-		if (this._relations === null || !this._relations.hasTargetCleanup) {
+		if (this._relations === null || !this._relations.isTarget(id)) {
 			this._destroyOne(id, null);
 			return;
 		}
@@ -1765,16 +2338,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const index = getEntityIndex(id);
 		const row = this._entityRows[index];
 
-		if (row !== UNASSIGNED) {
+		if (row >= 0) {
 			const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
-			const preLen = arch.length;
 			// Partition-aware swap-remove: keeps the enabled prefix contiguous
 			// and owns its own _entityRows updates for any relocated rows.
 			arch.removeRow(row, this._entityRows);
 			// Dirty bookkeeping: previously this path
 			// only flagged row counts, leaving query caches stale if the entity
 			// was the last in its archetype. Pure shrink, no enabled-crossing test.
-			this._onArchShrink(arch, preLen);
+			this._onArchShrink(arch);
 		}
 
 		this._entityArchetypes[index] = UNASSIGNED;
@@ -1788,12 +2360,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const rel = this._relations;
 		if (rel !== null && rel.count > 0) {
 			rel.purgeSource(id);
-			if (cascade !== null) rel.cleanupTarget(id, cascade);
+			if (cascade !== null && rel.isTarget(id)) rel.cleanupTarget(id, cascade);
 		}
 		// Out-of-identity sparse data is keyed by entity index, so it's untouched
 		// by the archetype swap-remove above, purge it explicitly so a recycled
 		// slot can't inherit stale sparse components.
 		if (this._sparseStores.length > 0) this._purgeSparse(index);
+		// Before the release, so the id still names this entity.
+		if (this._purgers.length > 0) this._purgeStorages(id);
 
 		// Generation bump, `RETIRED_GENERATION` tombstone, free-list push,
 		// see `EntityAllocator.release`.
@@ -1805,10 +2379,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * handles. For a general-purpose engine that may receive a handle from
 	 * serialization, ipc, or any untrusted caller, three malformed inputs must read
 	 * dead rather than alias a slot:
-	 *   - **Out of range**, an `id` outside the 31-bit packed space (`< 0` or
-	 *     `> MAX_ENTITY_ID`). Without this, the 20-bit index mask below silently
-	 *     folds garbage high bits onto a valid slot. (The snapshot decode and the
-	 *     `postMessage` decode apply the same bound.)
+	 *   - **Not a packed id**, a value outside the 31-bit space, a fraction or a
+	 *     value of another type. Without this, the bit operations below silently
+	 *     fold it onto a valid slot, and `undefined`, `null` and `NaN` onto slot 0.
 	 *   - **Tombstone generation**, a handle carrying `RETIRED_GENERATION`, which
 	 *     the allocator stamps into a retired slot and never issues to a live
 	 *     entity, would otherwise match a retired slot's parked generation and read
@@ -1816,7 +2389,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * Both guards are comparisons predicted not-taken on the live path, so a
 	 * well-formed handle pays two branches and nothing else.
 	 */
-	public isAlive(id: EntityID): boolean {
+	public isAlive(id: StoredEntity): boolean {
 		return this._liveIndex(id) >= 0;
 	}
 
@@ -1846,9 +2419,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * not an argument about performance for a jit compiler. This note stops the
 	 * next reader from making the same estimate again.
 	 */
-	private _liveIndex(id: EntityID): number {
-		const raw = id as number;
-		if (raw < 0 || raw > MAX_ENTITY_ID) return -1;
+	private _liveIndex(id: StoredEntity): number {
+		const raw = (id as number) | 0;
+		if (raw !== id) return -1;
 		const generation = raw >> INDEX_BITS;
 		if (generation === RETIRED_GENERATION) return -1;
 		const index = raw & INDEX_MASK;
@@ -1861,23 +2434,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._entityAllocator.aliveCount;
 	}
 
-	/** An archetype's row count moved from `preLen` to its current
-	 * `arch.length` on a **shrink** (rows removed: the source of a transition, a
-	 * destroy, a batch-source drain). Always marks SAB row counts dirty
-	 * (the descriptor walk only needs "something moved"). It bumps the
-	 * query-dirty epoch only when `length` crosses zero, the only case where
-	 * `Query._nonEmptyArchetypes` can change on a shrink. Mutations that
-	 * move row counts within the same side (6→5) leave the non-empty set unchanged
-	 * and skip the bump.
-	 *
-	 * A shrink does **not** need the `enabledCount` crossing test. The only
-	 * enabled-count move it can make is 1→0, when the last enabled row leaves an
-	 * archetype that keeps disabled rows. That leaves the archetype in a default
-	 * query's non-empty list as a harmless stale *inclusion*. `count` and
-	 * `forEach` bound on `enabledCount` (now 0), so they iterate it zero times.
-	 * Only a **grow** into
-	 * an all-disabled archetype can stale-*exclude* a live row, so the enabled
-	 * crossing lives in `_onArchGrow`, off this path.
+	/** Rows left an archetype: the source of a transition, a destroy, a
+	 * batch-source drain. Always marks SAB row counts dirty (the descriptor walk
+	 * only needs "something moved"). It bumps the query-dirty epoch when no
+	 * enabled row is left, because the archetype can then leave
+	 * `Query._nonEmptyArchetypes`. An empty archetype has no enabled row, so the
+	 * one test covers `includeDisabled` queries too. Mutations that move row
+	 * counts within the same side (6→5) leave the non-empty set unchanged and
+	 * skip the bump.
 	 *
 	 * Inlining-sensitive, keep the body tiny. Each immediate-mode `addComponent`
 	 * or `removeComponent` calls it once or twice. The mutation hot path depends
@@ -1888,9 +2452,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * per-call inlining budget. The gate is no longer in the code. Measure the
 	 * mutation hot path before you merge a change here. Code review alone is
 	 * not sufficient. */
-	private _onArchShrink(arch: Archetype, preLen: number): void {
+	private _onArchShrink(arch: Archetype): void {
 		this._rowCountsDirty = true;
-		if ((preLen === 0) !== (arch.length === 0)) this.queryDirtyEpoch++;
+		if (arch.enabledCount === 0) this.queryDirtyEpoch++;
 	}
 
 	/** An archetype **grew**, rows were appended (the target of a transition, a
@@ -1942,25 +2506,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// default-iteration bound (`Archetype.entityCount` = `enabled_count`) skips
 	// it. No archetype transition, no data loss. Host-side calls are immediate.
 	// The system-side mirrors (`disableEntityDeferred`, `enableEntityDeferred`)
-	// buffer instead, because the row swap would corrupt an in-flight `forEach`
+	// buffer instead, because the row swap would corrupt an in-flight `forEachArchetype`
 	// over that archetype.
 
-	/** Immediately disable an entity (idempotent). The entity must hold at least
-	 * one component, a component-less entity occupies no archetype row, so it
-	 * cannot be partitioned (a `DEV` error, prod no-op). */
+	/** Immediately disable an entity (idempotent). It works with no component
+	 * too, and an added component then lands in a disabled row. */
 	public disableEntity(id: EntityID): void {
+		if (DEV) assertNoValueRead("disable");
 		if (!this.isAlive(id)) {
 			if (DEV) throw entityNotAliveError("disableEntity", id);
 			return;
 		}
 		const index = getEntityIndex(id);
 		const row = this._entityRows[index];
-		if (row === UNASSIGNED) {
-			if (DEV)
-				throw new ECSError(
-					ECS_ERROR.ENTITY_NOT_ALIVE,
-					"cannot disable a component-less entity: it occupies no archetype row; add a component first"
-				);
+		if (row < 0) {
+			this._entityRows[index] = UNPLACED_DISABLED;
+			this._emptyArchetype().holdsUnplacedDisabled = true;
 			return;
 		}
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
@@ -1972,22 +2533,35 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	/** Immediately enable an entity (idempotent). */
 	public enableEntity(id: EntityID): void {
+		if (DEV) assertNoValueRead("enable");
 		if (!this.isAlive(id)) {
 			if (DEV) throw entityNotAliveError("enableEntity", id);
 			return;
 		}
 		const index = getEntityIndex(id);
 		const row = this._entityRows[index];
-		if (row === UNASSIGNED) return; // component-less entities are always enabled
+		if (row < 0) {
+			if (row !== UNPLACED_DISABLED) return;
+			this._entityRows[index] = UNASSIGNED;
+			this._noteSparseEnabled(index);
+			return;
+		}
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
 		if (row < arch.enabledCount) return; // already enabled
 		const preEnabled = arch.enabledCount;
 		arch.enableRow(row, this._entityRows);
 		this._onArchEnabledChange(arch, preEnabled);
+		// A reader skipped the row while it was disabled, so the enable is a change
+		// of each component.
+		const cids = arch.columnIds;
+		for (let i = 0; i < cids.length; i++) {
+			arch.changedTick[cids[i]] = this.changeTick;
+			this._noteWrite(cids[i], arch, this._entityRows[index], id);
+		}
+		this._noteSparseEnabled(index);
 	}
 
-	/** Whether `id` is currently disabled. A component-less entity is never
-	 * disabled (it has no row to partition). */
+	/** Whether `id` is currently disabled. */
 	public isDisabled(id: EntityID): boolean {
 		if (!this.isAlive(id)) {
 			if (DEV) throw entityNotAliveError("isDisabled", id);
@@ -1995,7 +2569,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 		const index = getEntityIndex(id);
 		const row = this._entityRows[index];
-		if (row === UNASSIGNED) return false;
+		if (row < 0) return row === UNPLACED_DISABLED;
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
 		return row >= arch.enabledCount;
 	}
@@ -2034,7 +2608,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				crossed = true;
 		}
 		if (crossed) this.queryDirtyEpoch++;
-		touched.length = 0;
+		emptyArray(touched);
 		this._flushEpoch++;
 	}
 
@@ -2043,19 +2617,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 
 	public destroyEntityDeferred(id: EntityID): void {
+		if (DEV) assertNoValueRead("commands.despawn");
 		if (DEV && !this.isAlive(id)) throw entityNotAliveError("destroyEntityDeferred", id);
 		this._deferred.queueDestroy(id);
 	}
 
 	/** Buffer an enable and disable toggle for the phase flush. The row swap a
-	 * toggle performs would corrupt a `forEach` over that archetype if applied
+	 * toggle performs would corrupt a `forEachArchetype` over that archetype if applied
 	 * mid-system, so it is deferred like an add and a remove. */
 	public disableEntityDeferred(id: EntityID): void {
+		if (DEV) assertNoValueRead("commands.disable");
 		if (DEV && !this.isAlive(id)) throw entityNotAliveError("disableEntityDeferred", id);
 		this._deferred.queueToggle(id, true);
 	}
 
 	public enableEntityDeferred(id: EntityID): void {
+		if (DEV) assertNoValueRead("commands.enable");
 		if (DEV && !this.isAlive(id)) throw entityNotAliveError("enableEntityDeferred", id);
 		this._deferred.queueToggle(id, false);
 	}
@@ -2073,7 +2650,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _flushToggles(): void {
 		const ids = this._deferred.toggleIds;
 		const dis = this._deferred.toggleDisable;
-		const n = ids.length;
+		const n = this._deferred.toggleLen;
 		const collecting = this._toggleObserverCount > 0;
 
 		if (!collecting) {
@@ -2085,8 +2662,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (dis[i]) this.disableEntity(id);
 				else this.enableEntity(id);
 			}
-			ids.length = 0;
-			dis.length = 0;
+			this._deferred.clearToggles();
 			return;
 		}
 
@@ -2095,6 +2671,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// net transition. A toggle never adds, removes or destroys, so every snapshotted
 		// entity is still alive at the diff (the guards are defensive).
 		const init = this._toggleInitial;
+		init.clear();
 		for (let i = 0; i < n; i++) {
 			const id = ids[i];
 			if (!this.isAlive(id)) continue;
@@ -2106,8 +2683,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (dis[i]) this.disableEntity(id);
 			else this.enableEntity(id);
 		}
-		ids.length = 0;
-		dis.length = 0;
+		this._deferred.clearToggles();
 		for (const [id, wasDisabled] of init) {
 			if (!this.isAlive(id)) continue;
 			const nowDisabled = this.isDisabled(id);
@@ -2123,7 +2699,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * nothing and is skipped. */
 	private _collectToggle(id: EntityID, nowDisabled: boolean): void {
 		const index = getEntityIndex(id);
-		if (this._entityRows[index] === UNASSIGNED) return;
+		if (this._entityRows[index] < 0) return;
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
 		this._collectToggleEid = id as number;
 		arch.mask.forEach(nowDisabled ? this._collectDisableBit : this._collectEnableBit);
@@ -2155,8 +2731,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _flushDestroys(): void {
-		const buf = this._deferred.destroyIds;
-		if (buf.length === 0) return;
+		const deferred = this._deferred;
+		if (deferred.destroyLen === 0) return;
+		const buf = deferred.destroyIds;
 
 		// Hot loop, hoist fields to locals for faster access
 		const alloc = this._entityAllocator;
@@ -2172,11 +2749,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// `(pre === 0) !== (cur === 0)` afterwards, one `Map.has` per entity,
 		// which profiling showed was the dominant cost of this loop.
 		//
-		// Destruction only *removes* rows, so a touched archetype's length can
-		// only fall and the sole reachable crossing is `pre > 0 → 0`. `pre > 0`
-		// is implied for any archetype we remove a row from, so "an archetype
-		// emptied" ⟺ its `length` reaches 0 right after a removal, a local
-		// numeric compare, no pre-length capture and no touched-set bookkeeping.
+		// Destruction only *removes* rows, so an archetype can only leave a
+		// non-empty set, and only with no enabled row left right after a removal:
+		// a local numeric compare, no pre-length capture and no touched-set
+		// bookkeeping. See `_onArchShrink`.
 		let removedRow = false;
 		let crossed = false;
 
@@ -2190,17 +2766,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const relations = this._relations;
 		const hasRelations = relations !== null && relations.count > 0;
 		// Target-role cleanup policies: `clear` drops surviving sources'
-		// links in place. `delete` pushes sources back onto `buf` so this same
-		// loop destroys them (the `buf.length` re-read drives the cascade, chains
+		// links in place. `delete` queues the sources again so this same
+		// loop destroys them (the `destroyLen` re-read drives the cascade, chains
 		// and trees fall out, the generation guard dedups and terminates cycles).
 		// Gated so no-policy worlds skip the whole reverse-index walk.
 		const hasTargetCleanup = hasRelations && relations!.hasTargetCleanup;
+		const cascade: EntityID[] | null = hasTargetCleanup ? [] : null;
 		// onRemove fan-out: collect an effective-remove event per observed
 		// component on each dying entity. Gated so the no-observer path is
 		// byte-for-byte unchanged. Dispatched by `flushStructural`.
 		const collecting = this._structuralObserverCount > 0;
+		// Hoisted, and the loop stays out of this body to keep its size.
+		const hasPurgers = this._purgers.length > 0;
 
-		for (let i = 0; i < buf.length; i++) {
+		for (let i = 0; i < deferred.destroyLen; i++) {
 			const eid = buf[i];
 			// Inline entity ID unpacking (avoids function call overhead in hot path)
 			const idx = (eid as number) & INDEX_MASK;
@@ -2209,11 +2788,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
 			const row = entRow[idx];
-			if (row !== UNASSIGNED) {
+			if (row >= 0) {
 				const arch = archs[entArch[idx] as ArchetypeID];
 				// Fan a destroy out to an onRemove per carried component.
 				// Read the mask before the row goes. The event fires post-free.
-				// A component-less entity (row === `UNASSIGNED`) carries nothing, so
+				// A component-less entity (negative row) carries nothing, so
 				// it is correctly skipped along with this whole block.
 				if (collecting) {
 					this._collectDestroyEid = eid as number;
@@ -2223,12 +2802,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				// handles tag-only archetypes via its hasColumns guard.
 				arch.removeRow(row, entRow);
 				removedRow = true;
-				if (arch.length === 0) crossed = true;
+				if (arch.enabledCount === 0) crossed = true;
 			}
 
 			if (hasRelations) relations!.purgeSource(eid);
-			if (hasTargetCleanup) relations!.cleanupTarget(eid, buf);
+			if (cascade !== null && relations!.isTarget(eid)) {
+				relations!.cleanupTarget(eid, cascade);
+				for (let c = 0; c < cascade.length; c++) deferred.queueDestroy(cascade[c]);
+				cascade.length = 0;
+			}
 			if (hasSparse) this._purgeSparse(idx);
+			if (hasPurgers) this._purgeStorages(eid);
 
 			entArch[idx] = UNASSIGNED;
 			entRow[idx] = UNASSIGNED;
@@ -2238,13 +2822,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			alloc.release(idx, gen);
 		}
 
-		buf.length = 0;
+		deferred.clearDestroys();
 		// Settle dirty flags inline (mirrors `_settleFlushDirty`, but for the
 		// remove-only case computed above without the pre-length Map).
 		if (removedRow) {
 			this._rowCountsDirty = true;
 			if (crossed) this.queryDirtyEpoch++;
 		}
+	}
+
+	/** Both destroy paths call this, only when a purger exists. */
+	private _purgeStorages(id: EntityID): void {
+		const purgers = this._purgers;
+		for (let p = 0; p < purgers.length; p++) purgers[p].purge!(id);
 	}
 
 	public get pendingDestroyCount(): number {
@@ -2254,6 +2844,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 	// Deferred structural changes
 	// =======================================================
+
+	public get hasPendingCommands(): boolean {
+		return this._deferred.pendingCount > 0;
+	}
+
+	public hasPendingAdd(entityId: EntityID, def: ComponentDef): boolean {
+		return this._deferred.hasAdd(entityId, def);
+	}
 
 	public addComponentDeferred(entityId: EntityID, def: ComponentDef<Record<string, never>>): void;
 	public addComponentDeferred<S extends ComponentSchema>(
@@ -2268,13 +2866,73 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		if (DEV && !this.isAlive(entityId))
 			throw entityNotAliveError("addComponentDeferred", entityId, this.componentLabel(def.id));
-		this._deferred.queueAdd(entityId, def, values ?? EMPTY_VALUES);
+		this._deferred.queueAdd(entityId, def, this._fieldNamesOf(def), values ?? EMPTY_VALUES);
+	}
+
+	/** Queue an add for an entity that `spawnDeferred` makes later. */
+	public queueSpawnAdd(def: ComponentDef, values: Readonly<Record<string, number>>): void {
+		this._deferred.queueAdd(NO_ENTITY, def, this._fieldNamesOf(def), values);
+	}
+
+	/** The adds from here on go together: `dropAdds` takes them back if one throws. */
+	public openAdds(): number {
+		if (DEV) assertNoValueRead("commands.add");
+		return this._deferred.addLen;
+	}
+
+	public dropAdds(from: number): void {
+		this._deferred.dropAdds(from);
 	}
 
 	public removeComponentDeferred(entityId: EntityID, def: ComponentDef): void {
+		if (DEV) assertNoValueRead("commands.remove");
 		if (DEV && !this.isAlive(entityId))
 			throw entityNotAliveError("removeComponentDeferred", entityId, this.componentLabel(def.id));
 		this._deferred.queueRemove(entityId, def);
+	}
+
+	/** `createEntity` for a system, with the adds queued since `openAdds`. The entity
+	 * goes again if the frame throws before its components land. */
+	public spawnDeferred(adds: number): EntityID {
+		const id = this.createEntity();
+		this._deferred.nameAdds(adds, id);
+		this._deferred.queueSpawn(id);
+		return id;
+	}
+
+	private _unfinishedSpawns(from: number): EntityID[] {
+		const { spawnIds, spawnLen, addIds, addDefs, addLen } = this._deferred;
+		if (from >= spawnLen) return [];
+		const finished = new Map<EntityID, boolean>();
+		for (let i = from; i < spawnLen; i++) finished.set(spawnIds[i], false);
+		for (let i = addLen - 1; i >= 0; i--)
+			if (finished.has(addIds[i])) finished.set(addIds[i], true);
+		for (let i = 0; i < addLen; i++) {
+			const id = addIds[i];
+			if (finished.get(id) === true && !this._holds(id, addDefs[i])) finished.set(id, false);
+		}
+		const out: EntityID[] = [];
+		for (const [id, done] of finished) if (!done && this.isAlive(id)) out.push(id);
+		return out;
+	}
+
+	private _holds(id: EntityID, def: ComponentDef): boolean {
+		if (!this.isAlive(id)) return false;
+		// A definition of another world has no store here.
+		if (isSparseDef(def)) return this._sparseStoreOf(def)?.has(getEntityIndex(id)) === true;
+		return this.hasComponent(id, def);
+	}
+
+	/** Open a frame. A throw before `abandonFrame` leaves nothing of it queued. */
+	public beginFrame(): void {
+		if (DEV) assertNoValueRead("update");
+		this._deferred.begin();
+	}
+
+	public abandonFrame(): void {
+		this._deferred.abandon();
+		// A host write from here on is above the last run of each system.
+		this.advanceChangeTick();
 	}
 
 	/** Phase-boundary structural flush. The drain policy, no-observer fast
@@ -2283,19 +2941,155 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * The batch appliers it drives are the `_flush*` and
 	 * `_flushDestroys` methods below. */
 	public flushStructural(): void {
+		if (DEV) assertNoValueRead("flush");
 		this._deferred.flushStructural();
+	}
+
+	private _settleRemoved = new Uint8Array(0);
+	private _settleSlots = new Int32Array(0);
+	private _settleWins = new Int32Array(0);
+	private _settleDrop = new Uint8Array(0);
+	/** For the adds of the next `_flushAdds`, 2 marks one that makes a new component. */
+	private _settledAdds: Uint8Array | null = null;
+
+	private _settleCommandOrder(): void {
+		const { addIds, addDefs, addValues, removeIds, removeDefs, removeAt } = this._deferred;
+		const addLen = this._deferred.addLen;
+		const removeLen = this._deferred.removeLen;
+		const metas = this._componentMetas;
+		const compCount = SPARSE_ID_BASE + this._sparseStores.length;
+		if (this._settleRemoved.length < compCount) this._settleRemoved = new Uint8Array(compCount);
+		const removed = this._settleRemoved.fill(0);
+		for (let i = 0; i < removeLen; i++) removed[removeDefs[i].id as number] = 1;
+		let shared = 0;
+		for (let i = 0; i < addLen; i++) shared += removed[addDefs[i].id as number];
+
+		if (shared > 0) {
+			// Open addressing. A slot holds the last add of its pair plus one, and the
+			// verdict: -1 when the remove wins, or else 1 plus the adds before the last remove.
+			let size = 16;
+			while (size < shared * 2) size *= 2;
+			if (this._settleSlots.length < size) {
+				this._settleSlots = new Int32Array(size);
+				this._settleWins = new Int32Array(size);
+			} else {
+				this._settleSlots.fill(0, 0, size);
+				this._settleWins.fill(0, 0, size);
+			}
+			const slots = this._settleSlots;
+			const wins = this._settleWins;
+			const mask = size - 1;
+			const find = (id: EntityID, cid: number): number => {
+				let s = Math.imul((id as number) ^ (cid << 24), 0x9e3779b1);
+				s = (s ^ (s >>> 15)) & mask;
+				for (;;) {
+					const a = slots[s];
+					if (a === 0 || (addIds[a - 1] === id && (addDefs[a - 1].id as number) === cid)) return s;
+					s = (s + 1) & mask;
+				}
+			};
+			for (let i = 0; i < addLen; i++) {
+				const cid = addDefs[i].id as number;
+				if (removed[cid] === 1) slots[find(addIds[i], cid)] = i + 1;
+			}
+			const collecting = this._structuralObserverCount > 0;
+			const ev = this._obsEvents;
+			let keptRemoves = removeLen;
+			for (let i = removeLen - 1; i >= 0; i--) {
+				const id = removeIds[i];
+				const def = removeDefs[i];
+				const cid = def.id as number;
+				const slot = find(id, cid);
+				const add = slots[slot];
+				if (add === 0) {
+					removeIds[--keptRemoves] = id;
+					removeDefs[keptRemoves] = def;
+					continue;
+				}
+				if (wins[slot] === 0) {
+					wins[slot] = add - 1 >= removeAt[i] ? removeAt[i] + 1 : -1;
+					if (
+						wins[slot] > 0 &&
+						collecting &&
+						!isSparseDef(def) &&
+						this.isAlive(id) &&
+						this.hasComponent(id, def)
+					) {
+						if (metas[cid].obsRem) {
+							ev.remComp[ev.remLen] = cid;
+							ev.remEid[ev.remLen] = id as number;
+							ev.remLen++;
+						}
+						if (metas[cid].obsAdd) {
+							ev.addComp[ev.addLen] = cid;
+							ev.addEid[ev.addLen] = id as number;
+							ev.addLen++;
+						}
+					}
+				}
+				if (wins[slot] === -1) {
+					removeIds[--keptRemoves] = id;
+					removeDefs[keptRemoves] = def;
+				}
+			}
+			if (keptRemoves > 0) {
+				for (let i = keptRemoves; i < removeLen; i++) {
+					removeIds[i - keptRemoves] = removeIds[i];
+					removeDefs[i - keptRemoves] = removeDefs[i];
+				}
+				this._deferred.removeLen = removeLen - keptRemoves;
+			}
+			// A dropped add leaves its verdict in the slot, so resolve every verdict before the compaction.
+			const drop =
+				this._settleDrop.length >= addLen
+					? this._settleDrop
+					: (this._settleDrop = new Uint8Array(addLen * 2));
+			for (let i = 0; i < addLen; i++) {
+				const cid = addDefs[i].id as number;
+				drop[i] = 0;
+				if (removed[cid] !== 1) continue;
+				const slot = find(addIds[i], cid);
+				const verdict = wins[slot];
+				if (verdict === 0) continue;
+				drop[i] = verdict === -1 ? 1 : 2;
+				// The first add after the last remove makes the component. A later one replaces it.
+				if (verdict > 0 && i >= verdict - 1) wins[slot] = 0;
+			}
+			let kept = 0;
+			for (let i = 0; i < addLen; i++) {
+				if (drop[i] === 1) continue;
+				drop[kept] = drop[i];
+				addIds[kept] = addIds[i];
+				addDefs[kept] = addDefs[i];
+				addValues[kept++] = addValues[i];
+			}
+			if (kept === 0) this._deferred.clearAdds();
+			else {
+				this._deferred.addLen = kept;
+				this._settledAdds = drop;
+			}
+			// Twice the limit is the table of the largest queue that is kept.
+			if (size > 2 * MAX_KEPT_ENTRIES) {
+				this._settleSlots = new Int32Array(0);
+				this._settleWins = new Int32Array(0);
+			}
+			if (addLen > MAX_KEPT_ENTRIES) this._settleDrop = new Uint8Array(0);
+		}
+		// No pair is in both queues now, so any add queued from here on is the later one.
+		removeAt.fill(0, 0, this._deferred.removeLen);
 	}
 
 	/** Batch-apply all deferred component additions. */
 	private _flushAdds(): void {
 		const ids = this._deferred.addIds;
 		const defs = this._deferred.addDefs;
-		const vals = this._deferred.addValues;
-		const n = ids.length;
+		const valueAt = this._deferred.addValues;
+		const vals = this._deferred.values;
+		const n = this._deferred.addLen;
 
-		const entArch = this._entityArchetypes;
-		const entRow = this._entityRows;
-		const entGens = this._entityAllocator.generations;
+		let entArch = this._entityArchetypes;
+		let entRow = this._entityRows;
+		let entGens = this._entityAllocator.generations;
 		const archs = this._archGraph.archetypes;
 		const metas = this._componentMetas;
 		const hw = this._entityAllocator.highWater;
@@ -2307,30 +3101,57 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// earlier flush plus one predicted-not-taken branch (measured free).
 		const collecting = this._structuralObserverCount > 0;
 		const ev = this._obsEvents;
+		const settled = this._settledAdds;
+		this._settledAdds = null;
+		let reserved = 0;
+		let nextId = ids[0];
 
 		for (let i = 0; i < n; i++) {
-			const eid = ids[i];
+			const eid = nextId;
+			if (i + 1 < n) nextId = ids[i + 1];
 			// Inline entity ID unpacking
 			const idx = (eid as number) & INDEX_MASK;
 			const gen = (eid as number) >> INDEX_BITS;
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			if (nextId === eid && i >= reserved && i + 1 < n) {
+				reserved = this._reserveAdds(i, archs[entArch[idx]]);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				if (settled === null || settled[i] !== 2) store.stampOverwrite(idx, tick);
+				store.setRowFrom(idx, vals, valueAt[i]);
+				continue;
+			}
 			const srcArchId = entArch[idx] as ArchetypeID;
-			const compId = defs[i].id;
+			const compId = def.id;
 			const src = archs[srcArchId];
 			const meta = metas[compId as number];
 
 			// Already has this component → overwrite field values in-place (no transition)
 			if (src.mask.has(compId as number)) {
 				if (meta.fieldNames.length > 0) {
-					src.writeFields(entRow[idx], compId, vals[i], tick);
+					src.writeFieldsFrom(entRow[idx], compId, vals, valueAt[i], tick);
+					if (settled === null || settled[i] !== 2) this._noteWrite(compId, src, entRow[idx], eid);
 				}
 				continue;
 			}
 
-			const tgtId = this._archResolveAdd(srcArchId, compId);
-			const tgt = archs[tgtId];
 			const srcRow = entRow[idx];
+			let tgtId = src.getEdge(compId)?.add;
+			if (tgtId == null) {
+				tgtId = this._archResolveAdd(srcArchId, compId);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
+			const tgt = archs[tgtId];
 			const tagOnly = !tgt.hasColumns && !src.hasColumns;
 
 			// Record pre-counts for the 0-crossing detector before
@@ -2339,7 +3160,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// `enabledCount` 0→1 without touching `length`. Only first sight
 			// per archetype counts, epoch-stamped on the archetype itself, not a
 			// Map probe (see `_flushEpoch`).
-			if (srcRow !== UNASSIGNED && src.flushSeenEpoch !== epoch) {
+			if (srcRow >= 0 && src.flushSeenEpoch !== epoch) {
 				src.flushSeenEpoch = epoch;
 				src.flushPreLen = src.length;
 				src.flushPreEnabled = src.enabledCount;
@@ -2354,7 +3175,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 			let dstRow: number;
 
-			if (srcRow !== UNASSIGNED) {
+			if (srcRow >= 0) {
 				if (tagOnly) {
 					tgt.moveEntityFromTag(src, srcRow, eid, entRow);
 				} else {
@@ -2363,12 +3184,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				}
 				dstRow = _moveResult[0];
 			} else {
-				dstRow = tagOnly ? tgt.addEntityTag(eid, entRow) : tgt.addEntity(eid, entRow);
+				const disabled = srcRow === UNPLACED_DISABLED;
+				dstRow = tagOnly
+					? tgt.addEntityTag(eid, entRow, disabled)
+					: tgt.addEntity(eid, entRow, disabled);
 			}
 
 			// Write the new component's field values
 			if (meta.fieldNames.length > 0) {
-				tgt.writeFields(dstRow, compId, vals[i], tick);
+				tgt.writeFieldsFrom(dstRow, compId, vals, valueAt[i], tick);
 			}
 
 			entArch[idx] = tgtId;
@@ -2383,21 +3207,41 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		ids.length = 0;
-		defs.length = 0;
-		vals.length = 0;
+		this._deferred.clearAdds();
 		this._settleFlushDirty();
+	}
+
+	/** The queued adds of one entity that follow each other land together. So each archetype on
+	 * their way from `src` gets its row before the first write. Returns where the adds end. */
+	private _reserveAdds(from: number, src: Archetype): number {
+		const { addIds, addDefs, addLen } = this._deferred;
+		const archs = this._archGraph.archetypes;
+		const eid = addIds[from];
+		let at: Archetype | null = src;
+		let end = from;
+		for (; end < addLen && addIds[end] === eid; end++) {
+			if (at === null) continue;
+			const def = addDefs[end];
+			const next: ArchetypeID | null | undefined = at.getEdge(def.id)?.add;
+			if (next != null) at = archs[next].isFull ? null : archs[next];
+			else if (!isSparseDef(def) && !at.mask.has(def.id as number)) at = null;
+		}
+		if (at === null) {
+			const masks = this._masksOnTheWay(src, addDefs.slice(from, end));
+			this._archGraph.getOrCreateFromMasks(masks, () => 1);
+		}
+		return end;
 	}
 
 	/** Batch-apply all deferred component removals. */
 	private _flushRemoves(): void {
 		const ids = this._deferred.removeIds;
 		const defs = this._deferred.removeDefs;
-		const n = ids.length;
+		const n = this._deferred.removeLen;
 
-		const entArch = this._entityArchetypes;
-		const entRow = this._entityRows;
-		const entGens = this._entityAllocator.generations;
+		let entArch = this._entityArchetypes;
+		let entRow = this._entityRows;
+		let entGens = this._entityAllocator.generations;
 		const archs = this._archGraph.archetypes;
 		const hw = this._entityAllocator.highWater;
 		const tick = this.changeTick;
@@ -2413,13 +3257,25 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const gen = (eid as number) >> INDEX_BITS;
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				this._sparseStoreOf(def).removeFrom(idx, eid);
+				continue;
+			}
 			const srcArchId = entArch[idx] as ArchetypeID;
-			const compId = defs[i].id;
+			const compId = def.id;
 			const src = archs[srcArchId];
 
 			if (!src.mask.has(compId as number)) continue;
 
-			const tgtId = this._archResolveRemove(srcArchId, compId);
+			let tgtId = src.getEdge(compId)?.remove;
+			if (tgtId == null) {
+				tgtId = this._archResolveRemove(srcArchId, compId);
+				// A new archetype can move the whole store.
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+			}
 			const tgt = archs[tgtId];
 			const srcRow = entRow[idx];
 			const tagOnly = !tgt.hasColumns && !src.hasColumns;
@@ -2443,6 +3299,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (tagOnly) {
 				tgt.moveEntityFromTag(src, srcRow, eid, entRow);
 			} else {
+				this._keepRecord(compId, src, srcRow, eid, tgt);
 				const edge = src.getEdge(compId)!;
 				tgt.moveEntityFrom(src, srcRow, eid, edge.removeMap!, tick, entRow);
 			}
@@ -2460,8 +3317,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		ids.length = 0;
-		defs.length = 0;
+		this._deferred.clearRemoves();
 		this._settleFlushDirty();
 	}
 
@@ -2557,7 +3413,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// written before this observer existed carries a stamp above a stale
 			// baseline. `noteSet` would then read that row as already listed and
 			// push nothing, and the first write after registration would be lost.
-			meta.drainTick = this.changeTick;
+			meta.drainTick = this.advanceChangeTick() - 1;
 			meta.scanTick = 0;
 		} else if (!trackDirty && meta.trackDirty) {
 			meta.trackDirty = false;
@@ -2573,11 +3429,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * archetype that holds it, stamped by every write path. The row grain of
 	 * change detection. An entity-level onSet observer calls this. Idempotent,
 	 * and never undone. Cold. */
-	public trackRows(def: ComponentHandle | SparseComponentDef): void {
-		// A sparse component is a number at runtime: its store keeps one tick for
-		// each entity index. A relation is a number in its own id space, which the
-		// types keep apart and the runtime cannot, so no check names one here.
-		if (typeof def === "number") {
+	public trackRows(def: ComponentHandle): void {
+		if (isSparseDef(def)) {
 			this._sparseStoreOf(def).trackTicks();
 			return;
 		}
@@ -2616,12 +3469,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				`observe(): sparse component ${sid} is not registered`
 			);
 		}
+		if (st.trackDirty === hasSet) return;
+		st.trackDirty = hasSet;
+		// The baseline moves above every stamp of the plane, which outlives an
+		// observer and which `trackRows` alone fills. See `_applyObservation`.
+		st.drainTick = this.advanceChangeTick() - 1;
 		if (hasSet) {
 			st.trackTicks();
 			if (this._sparseDrains[sid] === undefined) this._sparseDrains[sid] = [];
 		} else {
-			// The plane stays. The baseline moves above every stamp it holds.
-			st.drainTick = this.changeTick;
+			st.left.length = 0;
 		}
 	}
 
@@ -2630,7 +3487,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * the dispatch. A member is alive by construction, because a destroy purges
 	 * it, and the walk skips a disabled one, which default queries hide. The
 	 * component-level change tick gates the walk, so an idle component costs
-	 * one compare. Member order. The result array is reused. */
+	 * one compare. Member order, then the members that left and came back with a
+	 * record from before. The result array is reused. */
 	public drainSparseSet(sid: number, run: number): EntityID[] {
 		const st = this._sparseStores[sid];
 		const out = this._sparseDrains[sid]!;
@@ -2640,7 +3498,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		st.lastDrainRun = run;
 		out.length = 0;
 		const since = st.drainTick;
-		st.drainTick = run - 1;
+		st.drainTick = this.advanceChangeTick() - 1;
 		if (st.changedTick <= since) return out;
 		const t = st.ticks!;
 		const gens = this._entityAllocator.generations;
@@ -2649,21 +3507,45 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const index = st.indexAt(p);
 			if (t[index] <= since) continue;
 			const eid = createEntityId(index, gens[index]);
-			if (!this.isDisabled(eid)) out.push(eid);
+			if (this.reportsSparseSet(sid, eid)) out.push(eid);
+		}
+		if (st.left.length !== 0) {
+			for (const eid of new Set(st.left)) {
+				const index = (eid as number) & INDEX_MASK;
+				if (this.reportsSparseSet(sid, eid) && t[index] <= since) out.push(eid);
+			}
+			st.left.length = 0;
 		}
 		return out;
+	}
+
+	/** Whether an onSet of sparse component `sid` still fires for `eid`: a
+	 * callback of the same dispatch can change the world. */
+	public reportsSparseSet(sid: number, eid: EntityID): boolean {
+		const index = this._liveIndex(eid);
+		return index >= 0 && this._sparseStores[sid].has(index) && !this.isDisabled(eid);
+	}
+
+	/** The dense form of `reportsSparseSet`. */
+	public reportsSet(cid: number, eid: EntityID): boolean {
+		const index = this._liveIndex(eid);
+		if (index < 0) return false;
+		const arch = this._archGraph.archetypes[this._entityArchetypes[index]];
+		const row = this._entityRows[index];
+		return row >= 0 && row < arch.enabledCount && arch.mask.has(cid);
 	}
 
 	/** The row tick of `entityId`'s sparse component, 0 for a non-member, for
 	 * `ctx.sparseChanged`. Throws when the component keeps no row ticks. */
 	public sparseTickOf(def: SparseComponentDef, entityId: EntityID): number {
+		if (DEV) assertEntityId("ctx.sparseChanged", entityId);
 		const st = this._sparseStoreOf(def);
 		const t = st.ticks;
 		if (t === null) {
 			throw new ECSError(
 				ECS_ERROR.ROW_TICKS_NOT_TRACKED,
-				`sparseChanged: ${this.sparseLabel(def as unknown as number)} has no row ticks. Call ecs.trackRows(def), or register an onSet observer with granularity "entity", first`,
-				{ sparse: def as unknown as number }
+				`sparseChanged: ${this.sparseLabel(sparseIdOf(def))} has no row ticks. Call ecs.trackRows(def), or register an onSet observer with granularity "entity", first`,
+				{ sparse: sparseIdOf(def) }
 			);
 		}
 		const index = (entityId as number) & INDEX_MASK;
@@ -2740,24 +3622,82 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		t[row] = this.changeTick;
 	}
 
+	/** `noteSet` with its gate, for a path that is not hot enough to test the
+	 * gate itself. The caller stamps the archetype. */
+	private _noteWrite(cid: number, arch: Archetype, row: number, eid: EntityID): void {
+		if (this.anyDirtyTracked) this.noteSet(cid, arch, row, eid);
+	}
+
+	/** List the entity before a remove drops row `row` of `cid`. In a frame that
+	 * scans, the tick of the row is the only record, and it goes with the row.
+	 * `target` takes the row, and it can refuse it. */
+	private _keepRecord(
+		cid: number,
+		arch: Archetype,
+		row: number,
+		eid: EntityID,
+		target: Archetype
+	): void {
+		if (!this.anyDirtyTracked) return;
+		const meta = this._componentMetas[cid];
+		if (!meta.trackDirty || meta.scanTick <= meta.drainTick) return;
+		const t = arch.rowTicks[cid];
+		if (t === undefined || t[row] <= meta.drainTick) return;
+		if (target.materializesRows) target.reserveRows(1);
+		this._dirtyLists[cid]!.push(eid);
+	}
+
+	/** `_keepRecord` for every row of `arch`. */
+	private _keepRecords(cid: number, arch: Archetype, target: Archetype): void {
+		if (!this.anyDirtyTracked) return;
+		const eids = arch.entityIds;
+		for (let r = 0; r < arch.length; r++)
+			this._keepRecord(cid, arch, r, eids[r] as EntityID, target);
+	}
+
+	/** Record that a body outside the engine may have written every row of each
+	 * component of `writes`. */
+	public notePass(writes: readonly ComponentDef[], tick: number): void {
+		const archs = this._archGraph.archetypes;
+		for (let w = 0; w < writes.length; w++) {
+			const def = writes[w];
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				if (store.fieldNames.length > 0) store.stampMembers(tick);
+				continue;
+			}
+			const cid = def.id as number;
+			const bucket = this._archGraph.componentIndex[cid];
+			if (bucket === undefined || this._componentMetas[cid].fieldNames.length === 0) continue;
+			for (let b = 0; b < bucket.length; b++) {
+				const arch = archs[bucket[b] as number];
+				if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
+			}
+			this.noteScan(cid);
+		}
+	}
+
 	/** `noteSet` for a caller that holds the entity alone (`ctx.markChanged`).
 	 * A dead entity, and one that does not hold the component, record nothing. */
 	public noteSetEntity(def: ComponentHandle, eid: EntityID): void {
+		if (DEV) assertEntityId("ctx.markChanged", eid);
+		if (isSparseDef(def)) {
+			const store = this._sparseStoreOf(def);
+			const live = this._liveIndex(eid);
+			if (live >= 0 && store.fieldNames.length > 0) store.stampMember(live, this.changeTick);
+			return;
+		}
 		const cid = def.id as number;
 		const meta = this._componentMetas[cid];
-		if (meta === undefined || !meta.rowTicks || !this.isAlive(eid)) return;
+		if (meta === undefined || meta.fieldNames.length === 0 || !this.isAlive(eid)) return;
 		const index = (eid as number) & INDEX_MASK;
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
-		const t = arch.rowTicks[cid];
-		if (t === undefined) return;
-		const row = this._entityRows[index];
-		// Always listed: `markChanged` stamps no archetype, so a scan would not
-		// reach this row. The drain drops the entry when a scan does cover it.
-		if (meta.trackDirty && t[row] <= meta.drainTick) this._dirtyLists[cid]!.push(eid);
-		t[row] = this.changeTick;
+		if (!arch.mask.has(cid)) return;
+		arch.changedTick[cid] = this.changeTick;
+		this._noteWrite(cid, arch, this._entityRows[index], eid);
 	}
 
-	/** A chunk loop took the row tick column of `cid` (`cols.ticks`). Its
+	/** A chunk loop took the row tick column of `cid` (`cols.ticksMut`). Its
 	 * stores make no list entry, so the next drain scans the plane. */
 	public noteScan(cid: number): void {
 		const meta = this._componentMetas[cid];
@@ -2769,13 +3709,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 *
 	 * Two sources. `scanned` comes from a walk of the tick plane of every
 	 * archetype stamped since the last drain, taken only in a frame where a
-	 * chunk loop took `cols.ticks(def)`. A row inside the enabled partition is
-	 * alive, a member and enabled by construction, so the dispatch fires these
-	 * with no check, and the walk costs one compare per row of each stamped
-	 * archetype. `listed` comes from the dirty list the by-id paths keep, minus
-	 * the entries a scan covers. A listed entity may have died, lost the
-	 * component or been disabled since its record, so the dispatch checks
-	 * each. Both come back in row order, and the result object is reused. */
+	 * chunk loop took `cols.ticksMut(def)` or the list outgrew its cap. A row
+	 * inside the enabled partition is alive, a member and enabled by
+	 * construction, and the walk costs one compare per row of each stamped
+	 * archetype. `listed` comes from the dirty list the by-id paths and a remove
+	 * keep, minus the rows of the walk and the entities that died, lost the
+	 * component or are disabled. The result object is reused. */
 	public drainSet(cid: number, run: number): DrainResult {
 		const meta = this._componentMetas[cid];
 		const res = this._drainResults[cid]!;
@@ -2786,12 +3725,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		res.scanned.length = 0;
 		res.listed.length = 0;
 		const since = meta.drainTick;
-		// Every stamp of the frame lies below `run`. A record a callback makes
-		// during the dispatch equals `run`, and the next drain takes it.
-		meta.drainTick = run - 1;
+		// The drain closes its tick, so a later write stamps above it.
+		meta.drainTick = this.advanceChangeTick() - 1;
 		meta.listCap = this._listCap();
 		const scan = meta.scanTick > since;
 		const archs = this._archGraph.archetypes;
+		const entArch = this._entityArchetypes;
+		const entRow = this._entityRows;
 		if (scan) {
 			const bucket = this._archGraph.componentIndex[cid];
 			if (bucket !== undefined) {
@@ -2809,12 +3749,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const list = this._dirtyLists[cid]!;
 		for (let i = 0; i < list.length; i++) {
 			const eid = list[i];
+			if (!this.reportsSet(cid, eid)) continue;
 			if (scan) {
-				// The scan covers every archetype stamped since the last drain. An
-				// entry whose archetype was stamped is in `scanned`, or it is disabled
-				// now, or it left the component, and none of those fires.
-				const arch = archs[this._entityArchetypes[(eid as number) & INDEX_MASK]];
-				if (arch !== undefined && arch.changedTick[cid] > since) continue;
+				// A row that came back after a remove has a tick of 0, so the walk
+				// passed it by.
+				const index = (eid as number) & INDEX_MASK;
+				const arch = archs[entArch[index]];
+				if (arch.changedTick[cid] > since && arch.rowTicks[cid]![entRow[index]] > since) continue;
 			}
 			res.listed.push(eid);
 		}
@@ -2823,7 +3764,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	/** Visit every non-empty archetype containing `cid` whose component-column
-	 * changed after `baseline`, in canonical (ascending archetype-id) order,
+	 * changed after `baseline`, in canonical (component mask) order,
 	 * the archetype-granular onSet detection point. Reuses the existing
 	 * per-archetype change tick (free, no write-path cost). `baseline` is the
 	 * change tick of the consumer's previous visit, so a stamp equal to it was
@@ -2835,11 +3776,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		const bucket = this._archGraph.componentIndex[cid];
 		if (bucket === undefined) return;
-		// `bucket` is already ascending by archetype id (ArchetypeGraph.install pushes ids in
-		// monotonic creation order, guarded in DEV), which is the canonical
-		// order this visit promises. The previous Map<Set> form had to copy the set
-		// into a fresh array and `sort()` it here every call. The ordered list drops
-		// both the allocation and the sort.
+		// `bucket` is in canonical order by construction, see `ArchetypeGraph`.
 		const archs = this._archGraph.archetypes;
 		for (let i = 0; i < bucket.length; i++) {
 			const arch = archs[bucket[i] as number];
@@ -2880,6 +3817,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	/** `'Pos' (component 5)` when the component was registered with a debug
 	 * name, else `component 5`, the label diagnostics interpolate. */
 	public componentLabel(cid: number): string {
+		if (cid >= SPARSE_ID_BASE) return this.sparseLabel(cid - SPARSE_ID_BASE);
 		return componentMetaLabel(this._componentMetas, cid);
 	}
 
@@ -2895,7 +3833,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// =======================================================
 
 	/** Register a sparse component or tag. Unlike `registerComponent`, this
-	 * allocates from a separate id space and never touches the archetype mask,
+	 * allocates ids past the mask width and never touches the archetype mask,
 	 * so it does **not** count against `STORE_DESCRIPTOR_COMPONENT_LIMIT`. See
 	 * `sparse_store.ts`. */
 	public registerSparseComponent<S extends Record<string, TypedArrayTag>>(
@@ -2929,14 +3867,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		fieldTypes: TypedArrayTag[],
 		name?: string
 	): SparseComponentDef<S> {
-		const id = this._sparseStores.length as SparseComponentID;
+		const id = asComponentId(SPARSE_ID_BASE + this._sparseStores.length);
 		this._sparseStores.push(new SparseComponentStore(fieldNames, fieldTypes));
 		this._sparseNames.push(name);
-		return unsafeCast<SparseComponentDef<S>>(id);
+		return createComponentDef<S, "sparse">(id);
 	}
 
 	private _sparseStoreOf(def: SparseComponentDef): SparseComponentStore {
-		const id = def as number;
+		const id = sparseIdOf(def);
 		const store = this._sparseStores[id];
 		if (store === undefined) {
 			throw new ECSError(
@@ -2954,46 +3892,48 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		def: SparseComponentDef,
 		values?: Record<string, number>
 	): void {
-		if (!this.isAlive(entityId)) {
+		if (DEV) assertNoValueRead("addComponent");
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV)
-				throw entityNotAliveError(
-					"addSparse",
-					entityId,
-					this.sparseLabel(def as unknown as number)
-				);
+				throw entityNotAliveError("addComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).setRow(getEntityIndex(entityId), values ?? EMPTY_VALUES);
+		const store = this._sparseStoreOf(def);
+		const held = store.has(entityIndex);
+		store.setRow(entityIndex, values ?? EMPTY_VALUES);
+		if (held) store.stampOverwrite(entityIndex, this.changeTick);
 	}
 
 	/** Remove a sparse component from an entity. No-op if absent. */
 	public removeSparse(entityId: EntityID, def: SparseComponentDef): void {
-		if (!this.isAlive(entityId)) {
+		if (DEV) assertNoValueRead("removeComponent");
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV)
-				throw entityNotAliveError(
-					"removeSparse",
-					entityId,
-					this.sparseLabel(def as unknown as number)
-				);
+				throw entityNotAliveError("removeComponent", entityId, this.sparseLabel(sparseIdOf(def)));
 			return;
 		}
-		this._sparseStoreOf(def).remove(getEntityIndex(entityId));
+		this._sparseStoreOf(def).removeFrom(entityIndex, entityId);
 	}
 
 	/** Total, like `hasComponent`, `false` for a dead entity, never a throw. */
 	public hasSparse(entityId: EntityID, def: SparseComponentDef): boolean {
-		if (!this.isAlive(entityId)) {
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
+			if (DEV) assertEntityId("hasSparse", entityId);
 			return false;
 		}
-		return this._sparseStoreOf(def).has(getEntityIndex(entityId));
+		return this._sparseStoreOf(def).has(entityIndex);
 	}
 
 	public getSparseField(entityId: EntityID, def: SparseComponentDef, field: string): number {
-		if (DEV && !this.isAlive(entityId))
+		const index = this._liveIndex(entityId);
+		if (index < 0)
 			throw entityNotAliveError(
-				"getSparseField",
+				"getField",
 				entityId,
-				`${this.sparseLabel(def as unknown as number)}.${field}`
+				`${this.sparseLabel(sparseIdOf(def))}.${field}`
 			);
 		const store = this._sparseStoreOf(def);
 		const fieldIdx = store.fieldIndex[field];
@@ -3006,16 +3946,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 			return 0;
 		}
-		const value = store.getField(getEntityIndex(entityId), fieldIdx);
-		if (value === undefined) {
-			if (DEV) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`entity does not hold this sparse component`
-				);
-			}
-			return 0;
-		}
+		const value = store.getField(index, fieldIdx);
+		if (value === undefined) throw missingSparseError();
 		return value;
 	}
 
@@ -3025,11 +3957,12 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		field: string,
 		value: number
 	): void {
-		if (DEV && !this.isAlive(entityId))
+		const index = this._liveIndex(entityId);
+		if (index < 0)
 			throw entityNotAliveError(
-				"setSparseField",
+				"setField",
 				entityId,
-				`${this.sparseLabel(def as unknown as number)}.${field}`
+				`${this.sparseLabel(sparseIdOf(def))}.${field}`
 			);
 		const store = this._sparseStoreOf(def);
 		const fieldIdx = store.fieldIndex[field];
@@ -3042,13 +3975,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 			return;
 		}
-		const ok = store.setField(getEntityIndex(entityId), fieldIdx, value, this.changeTick);
-		if (DEV && !ok) {
-			throw new ECSError(
-				ECS_ERROR.COMPONENT_NOT_REGISTERED,
-				`entity does not hold this sparse component`
-			);
-		}
+		const ok = store.setField(index, fieldIdx, value, this.changeTick);
+		if (!ok) throw missingSparseError();
+	}
+
+	/** An enable is a change of each sparse value of the entity. */
+	private _noteSparseEnabled(index: number): void {
+		const stores = this._sparseStores;
+		for (let i = 0; i < stores.length; i++) stores[i].stampOverwrite(index, this.changeTick);
 	}
 
 	/** Drop all sparse data for a destroyed entity index so a recycled slot
@@ -3077,21 +4011,21 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * `cursorBinder` checks on `at()`), the liveness of the entity, and its
 	 * membership. Production code never calls it, so a read of a non-member
 	 * there gives whatever the column holds at that index, test with
-	 * `hasSparse` first when the component can be absent, as `getSparseField`
-	 * asks too.
+	 * `hasComponent` first when the component can be absent. `getField` throws
+	 * instead.
 	 */
 	public sparseCursorCheck(def: SparseComponentDef, write: boolean): SparseCursorCheck {
 		const store = this._sparseStoreOf(def);
-		const sid = def as unknown as number;
+		const sid = sparseIdOf(def);
 		return (entity) => {
-			if (write) accessCheck.assertSparseWrite(def);
-			else accessCheck.assertSparseRead(def);
+			if (write) accessCheck.assertWrite(def);
+			else accessCheck.assertRead(def);
 			if (!this.isAlive(entity as EntityID))
-				throw entityNotAliveError("sparseCursor.at", entity as EntityID, this.sparseLabel(sid));
+				throw entityNotAliveError("cursor.at", entity as EntityID, this.sparseLabel(sid));
 			if (!store.has((entity as number) & INDEX_MASK))
 				throw new ECSError(
 					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`sparseCursor.at: entity ${String(entity)} does not hold ${this.sparseLabel(sid)}`,
+					`cursor.at: entity ${String(entity)} does not hold ${this.sparseLabel(sid)}`,
 					{ sparse: sid, entity: entity as number }
 				);
 		};
@@ -3131,16 +4065,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * Store was constructed with `{ deterministic: true }`. Paired with
 	 * `snapshotSparse`, which produces the canonical bytes restore consumes. */
 	public restoreSparse(bytes: Uint8Array): void {
+		if (DEV) assertNoValueRead("restoreSparse");
 		this._assertDeterministic("restore_sparse()");
 		this.snapshots.restoreSparse(bytes);
-		this._resetSparseTicks();
+		this._stampSparseRestored(this.advanceChangeTick());
+		this.advanceChangeTick();
 	}
 
-	/** The members and their values are the snapshot's now, so no record made
-	 * before the restore names a write of theirs. */
-	private _resetSparseTicks(): void {
+	private _stampSparseRestored(tick: number): void {
 		const stores = this._sparseStores;
-		for (let i = 0; i < stores.length; i++) stores[i].resetTicks();
+		for (let i = 0; i < stores.length; i++) stores[i].stampRestored(tick);
 	}
 
 	// =======================================================
@@ -3170,6 +4104,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * snapshot at a tick boundary, between two `update()` calls. */
 	public snapshot(): Uint8Array {
 		this._assertDeterministic("snapshot()");
+		const pending = this._deferred.pendingCount;
+		if (pending > 0) {
+			throw new ECSError(
+				ECS_ERROR.SNAPSHOT_PENDING_COMMANDS,
+				`capture: ${pending} commands are pending, and a snapshot does not hold them. Call ecs.flush() first`
+			);
+		}
 		return this.snapshots.snapshot();
 	}
 
@@ -3181,41 +4122,50 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * success the world's dense + sparse state, entity allocator, and tick are
 	 * exactly the captured world's.
 	 *
-	 * Requires a world whose SAB-backed archetype set + column layout match the
-	 * snapshot's exactly (prewarm so the archetype set is stable) and the same
-	 * entity-index capacity. **Opt-in:** throws `DETERMINISM_DISABLED`
+	 * Requires a world that registered the same components, in the same order,
+	 * with the same entity-index capacity. The archetypes of the two worlds may
+	 * differ. **Opt-in:** throws `DETERMINISM_DISABLED`
 	 * unless `{ deterministic: true }`. See `snapshot()` for the v1 scope. */
 	public restore(bytes: Uint8Array): void {
+		if (DEV) assertNoValueRead("restore");
 		this._assertDeterministic("restore()");
 		this.snapshots.restore(bytes);
-		this._resetSparseTicks();
+		this._deferred.clear();
+		if (this._events !== null) this._events.clear();
+		// Every loaded value is a change to a `changed()` query. The drain marks
+		// take the same tick, so no onSet observer reports a write from before.
+		const tick = this.advanceChangeTick();
+		for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+		this._stampSparseRestored(tick);
+		for (const cid of this._dirtyTrackedCids) {
+			this._componentMetas[cid].drainTick = tick;
+			this._componentMetas[cid].scanTick = 0;
+			const list = this._dirtyLists[cid];
+			if (list !== undefined) list.length = 0;
+		}
+		this.advanceChangeTick();
+		for (const hook of this._restoreHooks.slice()) hook();
 	}
 
-	/** Adopt a restored dense store (the snapshot service's restore mount
-	 * step): swap the live backing, refresh every buffer-backed archetype's
-	 * views, recover the allocator high-water from the restored region, and
-	 * republish (the grow tail). Store-owned because it assigns
-	 * `_columnStore`, the service never writes Store fields. */
-	private _mountRestoredDense(restored: ColumnStore): void {
-		this._columnStore = restored;
-		adoptRestoredBacking(restored, this._archGraph.archetypes, this._entityAllocator);
-		this._handleBufferResized();
-	}
-
-	/** Rebuild each SAB-backed archetype's host-side `length`, `enabledCount`
-	 * and `_entityIds` after `restore` swapped the dense backing. `length` and
-	 * the per-row entity-id back-reference come from a scan of the restored
-	 * entity-index region, which says what entity occupies what row.
-	 * `enabledCount` comes from the captured host state, because the partition
-	 * boundary is positional and has no per-entity byte source. */
-	private _reconstructHostRows(host: HostState): void {
-		reconstructHostRows(
-			host,
-			(id) => this._archGet(id),
-			this._entityArchetypes,
-			this._entityRows,
-			this._entityAllocator
-		);
+	private _saveScheduling(): () => void {
+		const queues = this._deferred.save();
+		const records = this._dirtyTrackedCids.map((cid) => {
+			const { drainTick, listCap, scanTick, lastDrainRun } = this._componentMetas[cid];
+			const marks = { drainTick, listCap, scanTick, lastDrainRun };
+			return { cid, marks, list: this._dirtyLists[cid]?.slice() };
+		});
+		return () => {
+			queues();
+			for (const { cid, marks, list } of records) {
+				Object.assign(this._componentMetas[cid], marks);
+				const live = this._dirtyLists[cid];
+				if (live === undefined) continue;
+				live.length = 0;
+				if (list !== undefined) for (const id of list) live.push(id);
+			}
+			// The saved stamps stay below the change tick, so it never goes back.
+			this.advanceChangeTick();
+		};
 	}
 
 	// =======================================================
@@ -3225,6 +4175,32 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// (the relations plugin), semantics and rationale are documented there.
 	// These delegations keep the Store surface stable for ecs.ts and the query
 	// internals.
+
+	/** Every component of a live entity, without the ones that back a relation. */
+	public componentsOf(entityId: EntityID): { def: ComponentDef; values: Record<string, number> }[] {
+		if (DEV) assertEntityId("componentsOf", entityId);
+		const ids: number[] = [];
+		this.resolveEntity(entityId).mask.forEach((id) => ids.push(id));
+		const index = getEntityIndex(entityId);
+		const backing = new Set<number>();
+		const relations = this._relations;
+		for (let r = 0; relations !== null && r < relations.count; r++)
+			backing.add(relations.relationBackingSparseId(unsafeCast<RelationDef>(r)));
+		for (let s = 0; s < this._sparseStores.length; s++)
+			if (!backing.has(s) && this._sparseStores[s].has(index)) ids.push(SPARSE_ID_BASE + s);
+		return ids.map((id) => {
+			const def: ComponentDef = createComponentDef(asComponentId(id));
+			return { def, values: this.componentValues(entityId, def)! };
+		});
+	}
+
+	public linksOf(entityId: EntityID): RelationLink[] {
+		return this._relations === null ? [] : this._relations.linksOf(entityId);
+	}
+
+	public doomedWith(entityId: EntityID): EntityID[] {
+		return this._relations === null ? [entityId] : this._relations.doomedWith(entityId);
+	}
 
 	/** Second query-match path: iterate entities matching a
 	 * dense mask **and** sparse-membership terms, invoking `cb` per entity.
@@ -3241,20 +4217,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 *    store.
 	 *  - **neither** → walk `denseArchetypes`' entity ids (dense-only fallback).
 	 *
-	 * Only reached via `Query.forEachEntity`. Dense `forEach` never consults
+	 * Only reached via `Query.forEachEntity`. Dense `forEachArchetype` never consults
 	 * the sparse stores, so dense-only queries are unaffected. */
 	public forEachSparseMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void {
 		// Unpacked once per call into the locals the driver below reads, which is
 		// what the old positional parameters already were. The loops keep reading
 		// locals, never a property off `terms`.
-		const { sparseIncludes, sparseExcludes, includesDisabled } = terms;
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
 			for (let i = 0; i < sparseIncludes.length; i++) {
@@ -3273,6 +4246,24 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
+		// Fast path: one or two sparse requires, no sparse exclude. The term-list
+		// loops below cost more than their tests. Driver and order are the same.
+		const nIncludes = sparseIncludes.length;
+		if (nIncludes > 0 && nIncludes <= 2 && sparseExcludes.length === 0) {
+			let driver = stores[sparseIncludes[0] as number];
+			let other: SparseComponentStore | null = null;
+			if (sparseIncludes.length === 2) {
+				other = stores[sparseIncludes[1] as number];
+				if (other.size < driver.size) {
+					const first = driver;
+					driver = other;
+					other = first;
+				}
+			}
+			this._forEachSparsePair(driver, other, filter, includesDisabled, cb);
+			return;
+		}
+
 		if (sparseIncludes.length > 0) {
 			// Drive from the smallest required store, its membership is an
 			// upper bound on the match, so the scan is sized to the rarest term.
@@ -3281,10 +4272,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				const s = stores[sparseIncludes[i] as number];
 				if (s.size < driver.size) driver = s;
 			}
-			const gens = this._entityAllocator.generations;
-			const entArch = this._entityArchetypes;
-			const entRow = this._entityRows;
 			const archetypes = this._archGraph.archetypes;
+			// The slot tables are read from the fields each time: `cb` can spawn, and a
+			// spawn can move the entity index.
 			// A live walk over the driver's member list: `size` and `indexAt` read
 			// the list as it is now, so a remove during the walk (a swap-remove)
 			// and an add (an append) are seen, as a walk over a shrinking array
@@ -3315,31 +4305,26 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					}
 				}
 				if (!ok) continue;
-				const archId = entArch[idx];
+				const archId = this._entityArchetypes[idx];
 				if (archId === UNASSIGNED) continue;
 				if (archId !== memoArch) {
 					const arch = archetypes[archId];
-					const mask = arch.mask;
 					memoArch = archId;
-					memoOk =
-						mask.contains(include) &&
-						(exclude === null || !mask.overlaps(exclude)) &&
-						(anyOf === null || mask.overlaps(anyOf));
+					memoOk = filter.admits(arch);
 					memoEnabled = arch.enabledCount;
 				}
 				if (!memoOk) continue;
 				// Skip disabled entities by default: a disabled entity's sparse
 				// data is still present (disable doesn't touch sparse stores), so this
-				// membership-driven path would otherwise yield it. A component-less
-				// entity (row `UNASSIGNED`) is never disabled. The enabled count is read
+				// membership-driven path would otherwise yield it. The enabled count is read
 				// with the memo: a callback that disables an entity of the same
 				// archetype during the walk edits the partition under it, which the
 				// docs already ask callers not to do.
 				if (!includesDisabled) {
-					const row = entRow[idx];
-					if (row !== UNASSIGNED && row >= memoEnabled) continue;
+					const row = this._entityRows[idx];
+					if (row >= memoEnabled || row === UNPLACED_DISABLED) continue;
 				}
-				cb(createEntityId(idx, gens[idx]));
+				cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
 			}
 			return;
 		}
@@ -3373,23 +4358,257 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 	}
 
+	/** The fast path of `forEachSparseMatch`. `other` is the second required
+	 * store, or `null`. The checks are those of the general loop. */
+	private _forEachSparsePair(
+		driver: SparseComponentStore,
+		other: SparseComponentStore | null,
+		filter: ArchetypeFilter,
+		includesDisabled: boolean,
+		cb: (entityId: EntityID) => void
+	): void {
+		const archetypes = this._archGraph.archetypes;
+		let memoArch = -2;
+		let memoOk = false;
+		let memoEnabled = 0;
+		for (let i = 0; i < driver.size; i++) {
+			const idx = driver.indexAt(i);
+			if (other !== null && !other.has(idx)) continue;
+			const archId = this._entityArchetypes[idx];
+			if (archId === UNASSIGNED) continue;
+			if (archId !== memoArch) {
+				const arch = archetypes[archId];
+				memoArch = archId;
+				memoOk = filter.admits(arch);
+				memoEnabled = arch.enabledCount;
+			}
+			if (!memoOk) continue;
+			if (!includesDisabled) {
+				const row = this._entityRows[idx];
+				if (row >= memoEnabled || row === UNPLACED_DISABLED) continue;
+			}
+			cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+		}
+	}
+
+	/** The id buffers of `forEachSparseIds`, one for each nesting depth. A
+	 * nested walk must not refill the buffer its caller still reads. */
+	private readonly _batchBufs: Uint32Array[] = [];
+	private _batchDepth = 0;
+	/** The second result of `_fillSparseRun`. */
+	private _runNext = 0;
+
+	/** `forEachSparseMatch` in runs. The same entities in the same order, given
+	 * to `cb` as a buffer of ids and a count. One call for each run, not for
+	 * each entity. A call for each entity through a shared site does not inline.
+	 *
+	 * A run is a copy. An entity that `cb` removes still shows in the rest of
+	 * its run. A dense-only query with no sparse exclude gives each
+	 * archetype's own id column, with no copy. */
+	public forEachSparseIds(
+		filter: ArchetypeFilter,
+		denseArchetypes: readonly Archetype[],
+		cb: (ids: ReadonlyEntityIDArray, count: number) => void
+	): void {
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
+		const stores = this._sparseStores;
+		if (DEV) {
+			for (let i = 0; i < sparseIncludes.length; i++) {
+				if (stores[sparseIncludes[i] as number] === undefined)
+					throw new ECSError(
+						ECS_ERROR.COMPONENT_NOT_REGISTERED,
+						`sparse component ${sparseIncludes[i]} is not registered`
+					);
+			}
+			for (let i = 0; i < sparseExcludes.length; i++) {
+				if (stores[sparseExcludes[i] as number] === undefined)
+					throw new ECSError(
+						ECS_ERROR.COMPONENT_NOT_REGISTERED,
+						`sparse component ${sparseExcludes[i]} is not registered`
+					);
+			}
+		}
+
+		if (sparseIncludes.length === 0 && sparseExcludes.length === 0) {
+			for (let a = 0; a < denseArchetypes.length; a++) {
+				const arch = denseArchetypes[a];
+				const n = includesDisabled ? arch.totalCount : arch.enabledCount;
+				if (n > 0) cb(arch.entityIds, n);
+			}
+			return;
+		}
+
+		const depth = this._batchDepth;
+		let buf = this._batchBufs[depth];
+		if (buf === undefined) {
+			buf = new Uint32Array(SPARSE_BATCH);
+			this._batchBufs[depth] = buf;
+		}
+		this._batchDepth = depth + 1;
+		try {
+			if (sparseIncludes.length > 0) {
+				// The driver rule of `forEachSparseMatch`: the first smallest store.
+				let d = 0;
+				for (let i = 1; i < sparseIncludes.length; i++) {
+					if (stores[sparseIncludes[i] as number].size < stores[sparseIncludes[d] as number].size)
+						d = i;
+				}
+				const driver = stores[sparseIncludes[d] as number];
+				const pair = sparseIncludes.length <= 2 && sparseExcludes.length === 0;
+				const other =
+					pair && sparseIncludes.length === 2 ? stores[sparseIncludes[1 - d] as number] : null;
+				this._fillSparseBatch(
+					driver,
+					other,
+					pair ? null : filter.terms,
+					filter,
+					includesDisabled,
+					buf,
+					cb
+				);
+			} else {
+				this._fillExcludeBatch(sparseExcludes, denseArchetypes, includesDisabled, buf, cb);
+			}
+		} finally {
+			this._batchDepth = depth;
+		}
+	}
+
+	/** The require path of `forEachSparseIds`. `other` is the second require
+	 * of a pair. `rest` is set for the other shapes, and the slow term check
+	 * then runs for each entity. */
+	private _fillSparseBatch(
+		driver: SparseComponentStore,
+		other: SparseComponentStore | null,
+		rest: QueryTerms | null,
+		filter: ArchetypeFilter,
+		includesDisabled: boolean,
+		buf: Uint32Array,
+		cb: (ids: ReadonlyEntityIDArray, count: number) => void
+	): void {
+		let i = 0;
+		for (;;) {
+			const m = this._fillSparseRun(driver, other, rest, filter, includesDisabled, buf, i);
+			i = this._runNext;
+			if (m === 0) return;
+			cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
+		}
+	}
+
+	/** Fill `buf` from member position `start`. Gives the count, and puts the
+	 * next position in `_runNext`. The loop makes no call, so V8 keeps the
+	 * store fields in registers. */
+	private _fillSparseRun(
+		driver: SparseComponentStore,
+		other: SparseComponentStore | null,
+		rest: QueryTerms | null,
+		filter: ArchetypeFilter,
+		includesDisabled: boolean,
+		buf: Uint32Array,
+		start: number
+	): number {
+		const gens = this._entityAllocator.generations;
+		const entArch = this._entityArchetypes;
+		const entRow = this._entityRows;
+		const archetypes = this._archGraph.archetypes;
+		const cap = buf.length;
+		const n = driver.size;
+		const members = driver.members;
+		const otherPos = other !== null ? other.positions : null;
+		let m = 0;
+		let memoArch = -2;
+		let memoOk = false;
+		let memoEnabled = 0;
+		let memoPartial = false;
+		let i = start;
+		for (; i < n && m < cap; i++) {
+			const idx = members[i];
+			// An index past the capacity reads `undefined`, and the compare is false.
+			if (otherPos !== null && !(otherPos[idx] >= 0)) continue;
+			if (rest !== null && !this._sparseTermsHold(rest, driver, idx)) continue;
+			const archId = entArch[idx];
+			if (archId === UNASSIGNED) continue;
+			if (archId !== memoArch) {
+				const arch = archetypes[archId];
+				memoArch = archId;
+				memoOk = filter.admits(arch);
+				memoEnabled = arch.enabledCount;
+				memoPartial = !includesDisabled && memoEnabled < arch.totalCount;
+				if (!includesDisabled && arch.holdsUnplacedDisabled) memoPartial = true;
+			}
+			if (!memoOk) continue;
+			if (memoPartial) {
+				const row = entRow[idx];
+				if (row >= memoEnabled || row === UNPLACED_DISABLED) continue;
+			}
+			buf[m++] = (gens[idx] << INDEX_BITS) | idx;
+		}
+		this._runNext = i;
+		return m;
+	}
+
+	/** Every sparse term but the driver holds for `idx`. */
+	private _sparseTermsHold(terms: QueryTerms, driver: SparseComponentStore, idx: number): boolean {
+		const stores = this._sparseStores;
+		const inc = terms.sparseIncludes;
+		for (let j = 0; j < inc.length; j++) {
+			const s = stores[inc[j] as number];
+			if (s !== driver && !s.has(idx)) return false;
+		}
+		const exc = terms.sparseExcludes;
+		for (let j = 0; j < exc.length; j++) {
+			if (stores[exc[j] as number].has(idx)) return false;
+		}
+		return true;
+	}
+
+	/** The sparse-exclude-only path of `forEachSparseIds`. */
+	private _fillExcludeBatch(
+		sparseExcludes: readonly SparseComponentID[],
+		denseArchetypes: readonly Archetype[],
+		includesDisabled: boolean,
+		buf: Uint32Array,
+		cb: (ids: ReadonlyEntityIDArray, count: number) => void
+	): void {
+		const stores = this._sparseStores;
+		const cap = buf.length;
+		let m = 0;
+		for (let a = 0; a < denseArchetypes.length; a++) {
+			const arch = denseArchetypes[a];
+			const eids = arch.entityIds;
+			const n = includesDisabled ? arch.totalCount : arch.enabledCount;
+			for (let r = 0; r < n; r++) {
+				const id = eids[r];
+				const idx = getEntityIndex(id);
+				let excluded = false;
+				for (let j = 0; j < sparseExcludes.length; j++) {
+					if (stores[sparseExcludes[j] as number].has(idx)) {
+						excluded = true;
+						break;
+					}
+				}
+				if (excluded) continue;
+				buf[m++] = id;
+				if (m === cap) {
+					cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
+					m = 0;
+				}
+			}
+		}
+		if (m > 0) cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
+	}
+
 	/** Fourth query-match path: the matched set in hierarchy depth order
 	 * (parents before children), see `forEachHierarchyMatch` on the relation service. */
 	public forEachHierarchyMatch(
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		relation: RelationDef,
 		maxDepth: number,
 		cb: (entityId: EntityID) => void
 	): void {
 		this.requireRelations("query.hierarchy").forEachHierarchyMatch(
-			include,
-			exclude,
-			anyOf,
-			terms,
+			filter,
 			denseArchetypes,
 			relation,
 			maxDepth,
@@ -3401,20 +4620,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * one target. `Query.forEachRelatedTo` is the seam the user reaches. */
 	public forEachTargetMatch(
 		target: EntityID,
-		include: BitSet,
-		exclude: BitSet | null,
-		anyOf: BitSet | null,
-		terms: QueryTerms,
+		filter: ArchetypeFilter,
 		cb: (entityId: EntityID) => void
 	): void {
-		this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(
-			target,
-			include,
-			exclude,
-			anyOf,
-			terms,
-			cb
-		);
+		this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(target, filter, cb);
 	}
 
 	/** The sparse membership store a relation rides, which is how a query turns
@@ -3455,12 +4664,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		def: ComponentDef,
 		values?: Record<string, number>
 	): void {
-		if (!this.isAlive(entityId)) {
+		if (DEV) assertNoValueRead("addComponent");
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV) throw entityNotAliveError("addComponent", entityId, this.componentLabel(def.id));
 			return;
 		}
 
-		const entityIndex = getEntityIndex(entityId);
+		const cid = def.id;
 		const currentArchetypeId = this._entityArchetypes[entityIndex] as ArchetypeID;
 		const currentArch = this._archGet(currentArchetypeId);
 
@@ -3478,7 +4689,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// that holds cid can never be the `from` of an add edge for cid. The
 		// cold path (first time this pair is seen, or the entity already holds
 		// the component) falls through to the original resolve below.
-		const edge = currentArch.getEdge(def.id);
+		const edge = currentArch.getEdge(cid);
 		if (edge === undefined || edge.add === null) {
 			this._addComponentCold(entityId, entityIndex, currentArch, currentArchetypeId, def, values);
 			return;
@@ -3489,8 +4700,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		let dstRow: number;
 
-		if (srcRow !== UNASSIGNED) {
-			const srcPre = currentArch.length;
+		if (srcRow >= 0) {
 			const tgtPre = targetArch.length;
 			const tgtPreE = targetArch.enabledCount;
 			const tagOnly = !targetArch.hasColumns && !currentArch.hasColumns;
@@ -3504,22 +4714,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 					entityId,
 					edge.addMap!,
 					this.changeTick,
-					this._entityRows
+					this._entityRows,
+					cid,
+					values as Record<string, number>
 				);
 			}
 			dstRow = _moveResult[0];
-			this._onArchShrink(currentArch, srcPre);
+			this._onArchShrink(currentArch);
 			this._onArchGrow(targetArch, tgtPre, tgtPreE);
 		} else {
-			const tgtPre = targetArch.length;
-			const tgtPreE = targetArch.enabledCount;
-			dstRow = targetArch.hasColumns
-				? targetArch.addEntity(entityId, this._entityRows)
-				: targetArch.addEntityTag(entityId, this._entityRows);
-			this._onArchGrow(targetArch, tgtPre, tgtPreE);
+			const staged = targetArch.stageRow();
+			targetArch.stageFields(staged, cid, values as Record<string, number>);
+			this._placeStaged(targetArch, staged, entityId, entityIndex, srcRow === UNPLACED_DISABLED);
+			return;
 		}
-
-		targetArch.writeFields(dstRow, def.id, values as Record<string, number>, this.changeTick);
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = dstRow;
@@ -3547,17 +4755,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				values as Record<string, number>,
 				this.changeTick
 			);
+			this._noteWrite(def.id, currentArch, this._entityRows[entityIndex], entityId);
 			return;
 		}
 		// Plant the add edge (and its transition map), then take the hot path.
 		// `resolveAdd` caches both directions and we have ruled out
 		// `mask.has(cid)`, so `edge.add` is non-null on re-entry, the recursion
-		// is depth-1 by construction.
+		// is depth-1 by construction. The values come first, because one that throws
+		// must leave no new archetype.
+		const plain = this.readValues(def, values);
 		this._archResolveAdd(currentArchetypeId, def.id);
 		(this.addComponent as (e: EntityID, d: ComponentDef, v?: Record<string, number>) => void)(
 			entityId,
 			def,
-			values
+			plain
 		);
 	}
 
@@ -3583,6 +4794,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * skip the union-mask build entirely. First call per key still resolves via
 	 * the final-mask path below (no intermediate planting) and plants the edge. */
 	public addComponents(entityId: EntityID, entries: readonly TemplateEntryData[]): void {
+		if (DEV) assertNoValueRead("addComponents");
 		if (!this.isAlive(entityId)) {
 			if (DEV) throw entityNotAliveError("addComponents", entityId);
 			return;
@@ -3622,6 +4834,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
+		if (key === COMPOSITE_ADD_UNKEYABLE && entries.some((entry) => isSparseDef(entry.def))) {
+			const dense = entries.filter((entry) => !isSparseDef(entry.def));
+			for (const { def, values } of entries)
+				if (isSparseDef(def)) this._sparseStoreOf(def).stageValues(values ?? EMPTY_VALUES);
+			if (dense.length > 0) this.addComponents(entityId, dense);
+			// Before the commits, because a component given twice is held after the first.
+			for (const { def } of entries)
+				if (isSparseDef(def)) this._sparseStoreOf(def).stampOverwrite(entityIndex, this.changeTick);
+			for (const { def } of entries)
+				if (isSparseDef(def)) this._sparseStoreOf(def).commitStaged(entityIndex);
+			return;
+		}
+
 		// Cold path. Compute the final target mask = current ∪ {entries[*].def}.
 		// Lazy-init the scratch: only seed it from `currentArch.mask` if at
 		// least one entry would actually introduce a new bit. Entries that fully
@@ -3644,17 +4869,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// All components already present, overwrite in-place. No transition,
 			// so nothing to cache (the composite edge only spans real moves).
 			const row = this._entityRows[entityIndex];
-			for (let i = 0; i < n; i++) {
-				currentArch.writeFields(
-					row,
-					entries[i].def.id,
-					entries[i].values ?? EMPTY_VALUES,
-					this.changeTick
-				);
-			}
+			let end = 0;
+			for (let i = 0; i < n; i++)
+				end = currentArch.readFields(entries[i].def.id, entries[i].values ?? EMPTY_VALUES, end);
+			end = 0;
+			for (let i = 0; i < n; i++)
+				end = currentArch.writeStaged(row, entries[i].def.id, end, this.changeTick);
+			for (let i = 0; i < n; i++) this._noteWrite(entries[i].def.id, currentArch, row, entityId);
 			return;
 		}
 
+		const items = this._archGraph.has(targetMask) ? entries : this._readEntries(entries);
 		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
 		const targetArch = this._archGet(targetArchetypeId);
 		// Build the src→target map once and plant the composite edge so the next
@@ -3672,14 +4897,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			targetArch,
 			targetArchetypeId,
 			map,
-			entries
+			items
 		);
 	}
 
-	/** Shared move+write tail of `addComponents`: place the entity into
-	 * the already-resolved `targetArch`, a `moveEntityFrom` along the cached
-	 * `map` when it has a row, else a fresh append (the rowless empty-archetype
-	 * source ignores `map`), then write every entry's fields. Both the
+	/** Shared move+write tail of `addComponents`: stage a row in the
+	 * already-resolved `targetArch`, a copy along the cached `map` when the entity
+	 * has a row, else zeroes (the rowless empty-archetype source ignores `map`),
+	 * write every entry's fields into it, then commit it. Both the
 	 * composite-edge-cache hit and the final-mask cold path funnel through here so
 	 * the placement logic lives once. */
 	private _addComponentsInto(
@@ -3692,50 +4917,51 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		entries: readonly { def: ComponentDef; values?: Readonly<Record<string, number>> }[]
 	): void {
 		const srcRow = this._entityRows[entityIndex];
+		const placed = srcRow >= 0;
+		const staged = placed ? targetArch.stageMove(currentArch, srcRow, map) : targetArch.stageRow();
+		for (let i = 0; i < entries.length; i++)
+			targetArch.stageFields(staged, entries[i].def.id, entries[i].values ?? EMPTY_VALUES);
 
-		let dstRow: number;
-		if (srcRow !== UNASSIGNED) {
-			const srcPre = currentArch.length;
-			const tgtPre = targetArch.length;
-			const tgtPreE = targetArch.enabledCount;
-			targetArch.moveEntityFrom(
-				currentArch,
-				srcRow,
-				entityId,
-				map,
-				this.changeTick,
-				this._entityRows
-			);
-			dstRow = _moveResult[0];
-			this._onArchShrink(currentArch, srcPre);
-			this._onArchGrow(targetArch, tgtPre, tgtPreE);
-		} else {
-			const tgtPre = targetArch.length;
-			const tgtPreE = targetArch.enabledCount;
-			dstRow = targetArch.addEntity(entityId, this._entityRows);
-			this._onArchGrow(targetArch, tgtPre, tgtPreE);
+		if (DEV && placed) {
+			const given = entries.map((entry) => entry.def.id);
+			targetArch.assertCopied(currentArch, srcRow, staged, given, "addComponents");
 		}
 
-		for (let i = 0; i < entries.length; i++) {
-			targetArch.writeFields(
-				dstRow,
-				entries[i].def.id,
-				entries[i].values ?? EMPTY_VALUES,
-				this.changeTick
-			);
+		if (!placed) {
+			const disabled = srcRow === UNPLACED_DISABLED;
+			this._placeStaged(targetArch, staged, entityId, entityIndex, disabled);
+			return;
 		}
+		const tgtPre = targetArch.length;
+		const tgtPreE = targetArch.enabledCount;
+		const dstRow = targetArch.commitMove(
+			currentArch,
+			srcRow,
+			staged,
+			entityId,
+			this.changeTick,
+			this._entityRows
+		);
+		this._onArchShrink(currentArch);
+		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = dstRow;
+		// The move carried the row ticks. A component that the source held is replaced.
+		for (let i = 0; i < entries.length; i++) {
+			const cid = entries[i].def.id;
+			if (currentArch.mask.has(cid)) this._noteWrite(cid, targetArch, dstRow, entityId);
+		}
 	}
 
 	public removeComponent(entityId: EntityID, def: ComponentDef): void {
-		if (!this.isAlive(entityId)) {
+		if (DEV) assertNoValueRead("removeComponent");
+		const entityIndex = this._liveIndex(entityId);
+		if (entityIndex < 0) {
 			if (DEV) throw entityNotAliveError("removeComponent", entityId, this.componentLabel(def.id));
 			return;
 		}
 
-		const entityIndex = getEntityIndex(entityId);
 		const currentArchetypeId = this._entityArchetypes[entityIndex] as ArchetypeID;
 		const currentArch = this._archGet(currentArchetypeId);
 
@@ -3754,13 +4980,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const targetArch = this._archGet(targetArchetypeId);
 		const srcRow = this._entityRows[entityIndex];
 		const tagOnly = !targetArch.hasColumns && !currentArch.hasColumns;
-		const srcPre = currentArch.length;
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 
 		if (tagOnly) {
 			targetArch.moveEntityFromTag(currentArch, srcRow, entityId, this._entityRows);
 		} else {
+			this._keepRecord(def.id, currentArch, srcRow, entityId, targetArch);
 			targetArch.moveEntityFrom(
 				currentArch,
 				srcRow,
@@ -3773,7 +4999,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = _moveResult[0];
-		this._onArchShrink(currentArch, srcPre);
+		this._onArchShrink(currentArch);
 		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 	}
 
@@ -3799,6 +5025,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * removal path. Computing the difference mask up front and resolving
 	 * once avoids planting N-1 intermediates the entity never lives in. */
 	public removeComponents(entityId: EntityID, defs: ComponentDef[]): void {
+		if (DEV) assertNoValueRead("removeComponents");
 		if (!this.isAlive(entityId)) {
 			if (DEV) throw entityNotAliveError("removeComponents", entityId);
 			return;
@@ -3814,8 +5041,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// to a no-op below. Scratch is owned by Store and reused across
 		// calls, see the matching comment in `addComponents`.
 		let targetMask: BitSet | null = null;
+		let sparse = false;
 		for (let i = 0; i < defs.length; i++) {
-			const cid = defs[i].id;
+			const def = defs[i];
+			if (isSparseDef(def)) {
+				// The remove itself comes last, and this lookup throws for a foreign definition.
+				this._sparseStoreOf(def);
+				sparse = true;
+				continue;
+			}
+			const cid = def.id;
 			if (targetMask !== null) {
 				targetMask.clear(cid);
 			} else if (currentArch.mask.has(cid)) {
@@ -3824,16 +5059,29 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		}
 
-		// No effective removal, no transition.
-		if (targetMask === null) return;
+		if (targetMask !== null)
+			this._removeDense(entityId, entityIndex, currentArch, targetMask, defs);
+		if (!sparse) return;
+		for (const def of defs)
+			if (isSparseDef(def)) this._sparseStoreOf(def).removeFrom(entityIndex, entityId);
+	}
 
+	private _removeDense(
+		entityId: EntityID,
+		entityIndex: number,
+		currentArch: Archetype,
+		targetMask: BitSet,
+		defs: readonly ComponentDef[]
+	): void {
 		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
 		const targetArch = this._archGet(targetArchetypeId);
 		const srcRow = this._entityRows[entityIndex];
-		const srcPre = currentArch.length;
 		const tgtPre = targetArch.length;
 		const tgtPreE = targetArch.enabledCount;
 
+		for (let i = 0; i < defs.length; i++)
+			if (!isSparseDef(defs[i]))
+				this._keepRecord(defs[i].id, currentArch, srcRow, entityId, targetArch);
 		const map = currentArch.transitionMapTo(targetArch);
 		targetArch.moveEntityFrom(
 			currentArch,
@@ -3846,7 +5094,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._entityArchetypes[entityIndex] = targetArchetypeId;
 		this._entityRows[entityIndex] = _moveResult[0];
-		this._onArchShrink(currentArch, srcPre);
+		this._onArchShrink(currentArch);
 		this._onArchGrow(targetArch, tgtPre, tgtPreE);
 	}
 
@@ -3854,8 +5102,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * than throwing, a "has" probe is exactly what callers reach for to avoid
 	 * touching dead entities, so it must be safe to ask. */
 	public hasComponent(entityId: EntityID, def: ComponentHandle): boolean {
+		if (DEV && isSparseDef(def))
+			throw new ECSError(
+				ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+				`hasComponent: ${this.componentLabel(def.id)} is not in an archetype. Use hasSparse`,
+				{ component: def.id }
+			);
 		const entityIndex = this._liveIndex(entityId);
-		if (entityIndex < 0) return false;
+		if (entityIndex < 0) {
+			if (DEV) assertEntityId("hasComponent", entityId);
+			return false;
+		}
 		return this._archGet(this._entityArchetypes[entityIndex] as ArchetypeID).hasComponent(def.id);
 	}
 
@@ -3869,23 +5126,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		def: ComponentDef,
 		values?: Record<string, number>
 	): void {
+		if (DEV) assertNoValueRead("batchAddComponent");
 		const srcArch = this._archGet(src);
 		if (srcArch.length === 0) return;
 		const compId = def.id;
 		if (srcArch.mask.has(compId as number)) return;
 
-		const tgtId = this._archResolveAdd(srcArch.id, compId);
-		const tgt = this._archGet(tgtId);
+		const plain = this.readValues(def, values);
+		const tgt = this._batchTarget(srcArch, compId, true);
+		const tgtId = tgt.id;
 		// The bulk move maintains the enabled and disabled partition only when the
 		// destination has no disabled rows. Disabled entities + whole-
 		// archetype batch ops is an exotic combination. Reject it loudly rather
 		// than corrupt the partition. Enable first, or use per-entity addComponent.
-		if (srcArch.disabledCount > 0 || tgt.disabledCount > 0) {
-			throw new ECSError(
-				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
-				"batchAddComponent is unsupported on archetypes with disabled entities, enable them first or use per-entity addComponent"
-			);
-		}
 		const edge = srcArch.getEdge(compId)!;
 		const count = srcArch.length;
 		// src always crosses to 0, because the guard at the top requires
@@ -3893,7 +5146,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// archetypes are disabled-free here, because the guard above throws
 		// otherwise, so `enabledCount === length`. The tgt grow's enabled-pre
 		// value equals its length-pre value.
-		const srcPre = count;
 		const tgtPre = tgt.length;
 		const tgtPreE = tgt.enabledCount;
 
@@ -3916,10 +5168,30 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// with the caller-supplied values.
 		const meta = this._componentMetas[compId as number];
 		if (meta.fieldNames.length > 0 && values) {
-			tgt.bulkWriteFields(dstStart, count, compId, values, this.changeTick);
+			tgt.readFields(compId, plain, 0);
+			tgt.fillStaged(dstStart, count, compId, this.changeTick);
 		}
-		this._onArchShrink(srcArch, srcPre);
+		this._onArchShrink(srcArch);
 		this._onArchGrow(tgt, tgtPre, tgtPreE);
+	}
+
+	/** The archetype that a batch call moves every row of `src` to. A new one has room for them. */
+	private _batchTarget(src: Archetype, compId: ComponentID, add: boolean): Archetype {
+		const mask = add
+			? src.mask.copyWithSet(compId as number)
+			: src.mask.copyWithClear(compId as number);
+		const found = this._archGraph.find(mask);
+		if (src.disabledCount > 0 || (found !== null && found.disabledCount > 0)) {
+			const op = add ? "addComponent" : "removeComponent";
+			throw new ECSError(
+				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
+				`batch${op[0].toUpperCase()}${op.slice(1)} is unsupported on archetypes with disabled entities, enable them first or use per-entity ${op}`
+			);
+		}
+		this._archGraph.getOrCreateFromMasks([mask], () => src.length);
+		return this._archGet(
+			add ? this._archResolveAdd(src.id, compId) : this._archResolveRemove(src.id, compId)
+		);
 	}
 
 	/**
@@ -3928,29 +5200,23 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * The archetype must contain this component.
 	 */
 	public batchRemoveComponent(src: ArchetypeID, def: ComponentDef): void {
+		if (DEV) assertNoValueRead("batchRemoveComponent");
 		const srcArch = this._archGet(src);
 		if (srcArch.length === 0) return;
 		const compId = def.id;
 		if (!srcArch.mask.has(compId as number)) return;
 
-		const tgtId = this._archResolveRemove(srcArch.id, compId);
-		const tgt = this._archGet(tgtId);
-		// See `batchAddComponent`: batch ops don't support disabled rows.
-		if (srcArch.disabledCount > 0 || tgt.disabledCount > 0) {
-			throw new ECSError(
-				ECS_ERROR.PARTITION_BULK_INTO_DISABLED,
-				"batchRemoveComponent is unsupported on archetypes with disabled entities, enable them first or use per-entity removeComponent"
-			);
-		}
+		const tgt = this._batchTarget(srcArch, compId, false);
+		const tgtId = tgt.id;
 		const edge = srcArch.getEdge(compId)!;
 		const count = srcArch.length;
 		// src always crosses to 0, because the guard at the top requires
 		// count > 0. tgt crosses only if it was empty before the bulk move. Both
 		// archetypes are disabled-free here, because the guard above throws
 		// otherwise, so `enabledCount === length`.
-		const srcPre = count;
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
+		this._keepRecords(compId, srcArch, tgt);
 
 		// Removing the last component: every entity becomes component-less. The
 		// empty archetype is rowless, so unplace them all (`UNASSIGNED`) and clear
@@ -3965,7 +5231,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				entRow[idx] = UNASSIGNED;
 			}
 			srcArch.clearRows();
-			this._onArchShrink(srcArch, srcPre);
+			this._onArchShrink(srcArch);
 			return;
 		}
 
@@ -3979,13 +5245,33 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			entArch[idx] = tgtId;
 			entRow[idx] = dstStart + i;
 		}
-		this._onArchShrink(srcArch, srcPre);
+		this._onArchShrink(srcArch);
 		this._onArchGrow(tgt, tgtPre, tgtPreE);
 	}
 
 	// =======================================================
 	// Direct data access (used by SystemContext)
 	// =======================================================
+
+	public componentValues(
+		entityId: EntityID,
+		def: ComponentDef
+	): Record<string, number> | undefined {
+		const values: Record<string, number> = {};
+		if (isSparseDef(def)) {
+			if (!this.hasSparse(entityId, def)) return undefined;
+			const store = this._sparseStoreOf(def);
+			const row = store.getRow(getEntityIndex(entityId))!;
+			for (let f = 0; f < row.length; f++) values[store.fieldNames[f]] = row[f];
+			return values;
+		}
+		if (!this.hasComponent(entityId, def)) return undefined;
+		const arch = this.resolveEntity(entityId);
+		const row = this.resolvedRow;
+		for (const name of this._componentMetas[def.id as number].fieldNames)
+			values[name] = arch.readField(row, def.id, name);
+		return values;
+	}
 
 	public getEntityArchetype(entityId: EntityID): Archetype {
 		return this._archGet(this._entityArchetypes[getEntityIndex(entityId)] as ArchetypeID);
@@ -4021,6 +5307,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._archGet(this._entityArchetypes[index] as ArchetypeID);
 	}
 
+	/** `resolveEntity` that throws in both builds when the id names no live entity. */
+	public resolveLiveEntity(op: string, entityId: EntityID): Archetype {
+		const index = this._liveIndex(entityId);
+		if (index < 0) throw entityNotAliveError(op, entityId);
+		this.resolvedRow = this._entityRows[index];
+		return this._archGet(this._entityArchetypes[index] as ArchetypeID);
+	}
+
 	/**
 	 * Build the `at(entity)` binder a `ComponentCursor` repoints itself through
 	 * (ref.ts). Handing the cursor a closure rather than the Store keeps the
@@ -4046,8 +5340,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// (ref.ts gives the measurement).
 		const mask = INDEX_MASK;
 		return (cursor, entity) => {
-			const index = (entity as number) & mask;
-			const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
 			if (DEV) {
 				// A mutable cursor writes through its setters, so it needs `writes`
 				// a read-only one needs `reads`. Same split as the creation site.
@@ -4055,6 +5347,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				else accessCheck.assertRead(def);
 				if (!this.isAlive(entity as EntityID))
 					throw entityNotAliveError("cursor.at", entity as EntityID, this.componentLabel(cid));
+			}
+			const index = (entity as number) & mask;
+			const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
+			if (DEV) {
 				if (arch.accessorColumns[cid] === undefined)
 					throw new ECSError(
 						ECS_ERROR.COMPONENT_NOT_REGISTERED,
@@ -4075,7 +5371,18 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// ! safe in prod (dev guard above): every column-bearing component of the archetype has an array
 			cursor.__cols = arch.accessorColumns[cid]!;
 			cursor.__row = this._entityRows[index];
+			if (DEV) rememberRow(cursor, this, entity as EntityID, arch.id);
 		};
+	}
+
+	/** DEV-only, see `RowHome`. */
+	public isAt(entity: EntityID, archetype: number, row: number): boolean {
+		const index = (entity as number) & INDEX_MASK;
+		return (
+			this.isAlive(entity) &&
+			this._entityRows[index] === row &&
+			this._entityArchetypes[index] === archetype
+		);
 	}
 
 	/** A component's field names in schema order, the cursor prototype key and

@@ -34,12 +34,8 @@ const BINDINGS_BYTES = 128;
 // Internal layout primitives not surfaced through the barrel, exercised
 // directly so the 2³¹ overflow guard can be pinned without allocating
 // a 2 GiB SharedArrayBuffer.
-import {
-	alignUp,
-	STORE_MAX_BYTE_OFFSET,
-	StoreLayoutOverflowError,
-	planLayout
-} from "../column_store";
+import { alignUp, StoreLayoutOverflowError, planLayout } from "../column_store";
+import { STORE_MAX_BYTE_OFFSET } from "../allocator";
 
 // Single-archetype spec with three columns of mixed widths so alignment
 // padding actually matters (u32 lands after a u8, exercises `alignUp`).

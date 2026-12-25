@@ -39,13 +39,14 @@ export const ROOT_EXPORTS: readonly string[] = [
 	"StoreRestoreError",
 	"SystemContext",
 	"VERSION",
+	"accessDomain",
 	"and",
 	"applyHostCommand",
 	"bundle",
 	"deserializeCommandLog",
 	"eventKey",
 	"getEntityIndex",
-	"installHostCommandSeam",
+	"installHostCommands",
 	"isEcsError",
 	"not",
 	"or",
@@ -62,14 +63,13 @@ export const ROOT_EXPORTS: readonly string[] = [
 	"spawnEntry",
 	"storeBaseAbove",
 	"systemSet",
-	"uninstallHostCommandSeam"
+	"uninstallHostCommands"
 ];
 
 export const INTERNAL_EXPORTS: readonly string[] = [
 	"BUDGET_DEFAULT_ARCHETYPES",
 	"BUDGET_DEFAULT_BYTES_PER_ENTITY",
 	"BUDGET_GROWTH_HEADROOM",
-	"DEFAULT_ECS_CAP_BYTES",
 	"HOST_COMMAND_PAYLOAD_BYTES",
 	"HostCommandDispatcher",
 	"MAX_ENTITY_ID",
@@ -119,8 +119,7 @@ export const SHARED_EXPORTS: readonly string[] = [
 	"DEFAULT_SAB_ALLOCATOR",
 	"SabUnavailableError",
 	"fixedSabAllocator",
-	"growableSabAllocator",
-	"wasmMemoryAllocator"
+	"growableSabAllocator"
 ];
 
 /** `@oasys/oecs/worker` starts the worker loop on import and exports nothing.

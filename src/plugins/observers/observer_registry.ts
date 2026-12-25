@@ -51,8 +51,12 @@
  ***/
 
 import { unsafeCast } from "../../type_primitives";
-import type { ComponentDef, ComponentHandle } from "../../core/ecs/component";
-import type { SparseComponentDef } from "../../core/ecs/sparse_store";
+import {
+	isSparseDef,
+	sparseIdOf,
+	type ComponentDef,
+	type ComponentHandle
+} from "../../core/ecs/component";
 import type { EntityID } from "../../core/ecs/entity";
 import type { ObserverOp } from "../../core/ecs/frame_trace";
 import type { SystemContext } from "../../core/ecs/system_context";
@@ -67,6 +71,7 @@ import type {
 	ArchetypeObserverFn,
 	ObserverConfig,
 	ObserverFn,
+	RemoveObserverFn,
 	ObserverHandle,
 	ObserverHooks,
 	ObserverHost
@@ -94,7 +99,7 @@ interface ObserverEntry {
 	 *  call `hasComponent(eid, def)` without re-minting a def from `cid`. */
 	readonly def: ComponentHandle;
 	readonly onAdd: ObserverFn | undefined;
-	readonly onRemove: ObserverFn | undefined;
+	readonly onRemove: RemoveObserverFn | undefined;
 	readonly onDisable: ObserverFn | undefined;
 	readonly onEnable: ObserverFn | undefined;
 	readonly onSetEntity: ObserverFn | undefined;
@@ -108,6 +113,8 @@ interface ObserverEntry {
 	/** Per-observer baseline tick for archetype-granular onSet (mirrors
 	 * `ChangedQuery`'s `lastRunTick`). */
 	lastSetTick: number;
+	/** The change tick of the previous run, for `changed()` in a callback. */
+	lastRunTick: number;
 	disposed: boolean;
 }
 
@@ -124,6 +131,8 @@ interface SparseSetEntry {
 	readonly sid: number;
 	readonly onSet: ObserverFn;
 	readonly descriptor: SystemDescriptor;
+	/** See `ObserverEntry.lastRunTick`. */
+	lastRunTick: number;
 	disposed: boolean;
 }
 
@@ -248,11 +257,33 @@ export class ObserverRegistry implements ObserverHooks {
 	// (Bug: a second per-entity onSet observer on the same component used to
 	// see an empty list.)
 	private readonly _setDrainCache = new Map<number, DrainResult>();
+	/** The first error of the running dispatch. An observer that throws takes no
+	 * callback away from the others, so the dispatch ends before it throws. */
+	private _fault: { error: unknown } | null = null;
+	private _faultCount = 0;
+	/** The observer of the running structural dispatch had an event. */
+	private _fired = false;
 
 	constructor(
 		private readonly _store: ObserverHost,
 		private readonly _ctx: SystemContext
 	) {}
+
+	save(): () => void {
+		const baselines = this._entries.map((entry) => [entry, entry.lastSetTick] as const);
+		const runs = [...this._entries, ...this._sparseEntries].map(
+			(entry) => [entry, entry.lastRunTick] as const
+		);
+		return () => {
+			for (const [entry, tick] of baselines) entry.lastSetTick = tick;
+			for (const [entry, tick] of runs) entry.lastRunTick = tick;
+		};
+	}
+
+	/** Take every write up to `tick` as reported. */
+	skipTo(tick: number): void {
+		for (const entry of this._entries) entry.lastSetTick = tick;
+	}
 
 	get count(): number {
 		return this._entries.length + this._sparseEntries.length;
@@ -273,11 +304,8 @@ export class ObserverRegistry implements ObserverHooks {
 		return out;
 	}
 
-	register(def: ComponentHandle | SparseComponentDef, config: ObserverConfig): ObserverHandle {
-		// A sparse component is a number at runtime, and takes one observer
-		// shape, the entity-level onSet, below. A relation is a number in its own
-		// id space, which the types keep apart and the runtime cannot.
-		if (typeof def === "number") return this._registerSparse(def as unknown as number, config);
+	register(def: ComponentHandle, config: ObserverConfig): ObserverHandle {
+		if (isSparseDef(def)) return this._registerSparse(sparseIdOf(def), config);
 		const cid = def.id;
 		if (typeof cid !== "number") {
 			throw new ECSError(
@@ -330,6 +358,7 @@ export class ObserverRegistry implements ObserverHooks {
 			reads: idSet(access.reads),
 			yieldExisting: config.yieldExisting ?? false,
 			lastSetTick: 0,
+			lastRunTick: 0,
 			disposed: false
 		};
 
@@ -376,6 +405,7 @@ export class ObserverRegistry implements ObserverHooks {
 			sid,
 			onSet: config.onSet as ObserverFn,
 			descriptor,
+			lastRunTick: 0,
 			disposed: false
 		};
 		this._sparseEntries.push(entry);
@@ -465,12 +495,13 @@ export class ObserverRegistry implements ObserverHooks {
 	 * before the "entering" edges).
 	 */
 	dispatchStructural(ev: StructuralObserverEvents): void {
+		// First, because it throws on a cycle and the batch must not outlive that.
+		const order = this._getTopo();
 		this._bucket(ev.addComp, ev.addEid, ev.addLen, this._addBuckets);
 		this._bucket(ev.remComp, ev.remEid, ev.remLen, this._remBuckets);
 		this._bucket(ev.disComp, ev.disEid, ev.disLen, this._disBuckets);
 		this._bucket(ev.enaComp, ev.enaEid, ev.enaLen, this._enaBuckets);
 
-		const order = this._getTopo();
 		const prev = DEV ? accessCheck.current() : null;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
@@ -480,6 +511,10 @@ export class ObserverRegistry implements ObserverHooks {
 			// snapshot, without this check the "disposed" observer still fires for
 			// components later in the topo order this same round.
 			if (obs.disposed) continue;
+			const callerTick = this._ctx.lastRunTick;
+			const faults = this._faultCount;
+			this._ctx.lastRunTick = obs.lastRunTick;
+			this._fired = false;
 			if (obs.onRemove !== undefined) {
 				const eids = this._remBuckets.get(obs.cid);
 				if (eids !== undefined && eids.length > 0)
@@ -499,6 +534,8 @@ export class ObserverRegistry implements ObserverHooks {
 				if (eids !== undefined && eids.length > 0)
 					this._fireEach(obs, obs.onEnable, eids, "enable");
 			}
+			if (this._fired) this._closeRun(obs, this._faultCount === faults);
+			this._ctx.lastRunTick = callerTick;
 		}
 		if (DEV && prev !== null) accessCheck.enter(prev);
 
@@ -506,18 +543,48 @@ export class ObserverRegistry implements ObserverHooks {
 		this._clearBuckets(this._remBuckets);
 		this._clearBuckets(this._disBuckets);
 		this._clearBuckets(this._enaBuckets);
+		this._throwFault();
+	}
+
+	/** End a run of `obs`, so a later write stamps above it. A run that threw
+	 * gives its changes again. Returns the tick of the run. */
+	private _closeRun(obs: { lastRunTick: number }, ok: boolean): number {
+		const tick = this._ctx.advanceChangeTick() - 1;
+		if (ok) obs.lastRunTick = tick;
+		return tick;
+	}
+
+	private _addFault(error: unknown): void {
+		this._faultCount++;
+		this._fault ??= { error };
+	}
+
+	private _throwFault(): void {
+		const fault = this._fault;
+		if (fault === null) return;
+		this._fault = null;
+		throw fault.error;
 	}
 
 	/** Radix-sort `eids` by entity index (canonical within-observer order), then
 	 * fire `fn` per entity under the observer's access scope. */
 	private _fireEach(obs: ObserverEntry, fn: ObserverFn, eids: number[], op: ObserverOp): void {
+		this._fired = true;
 		this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			const trace = DEV ? this._store.trace : null;
-			for (let i = 0; i < eids.length; i++) {
-				fn(unsafeCast<EntityID>(eids[i]), this._ctx);
-				if (DEV) trace?.observerFired(op, obs.cid, eids[i], obs.descriptor);
+			let i = 0;
+			while (i < eids.length) {
+				try {
+					while (i < eids.length) {
+						const eid = eids[i++];
+						fn(unsafeCast<EntityID>(eid), this._ctx);
+						if (DEV) trace?.observerFired(op, obs.cid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._addFault(error);
+				}
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
@@ -551,8 +618,8 @@ export class ObserverRegistry implements ObserverHooks {
 	 * archetype column.
 	 * Called through the plugin's settle hook, after every phase of the frame.
 	 * `run` is the change tick advanced
-	 * for this dispatch: above every system run of the frame, and the baseline
-	 * each archetype-granular observer keeps for its next dispatch.
+	 * for this dispatch: above every system run of the frame, and the key that
+	 * lets every consumer share one drain.
 	 */
 	dispatchSet(run: number): void {
 		if (this._entries.length === 0 && this._sparseEntries.length === 0) return;
@@ -563,7 +630,7 @@ export class ObserverRegistry implements ObserverHooks {
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
 			if (obs.onSetEntity !== undefined) this._dispatchSetEntity(obs, drained, run);
-			else if (obs.onSetArch !== undefined) this._dispatchSetArch(obs, run);
+			else if (obs.onSetArch !== undefined) this._dispatchSetArch(obs);
 		}
 		// The store owns and reuses the result objects. Only the cache resets.
 		drained.clear();
@@ -579,11 +646,11 @@ export class ObserverRegistry implements ObserverHooks {
 			cache.clear();
 		}
 		if (DEV && prev !== null) accessCheck.enter(prev);
+		this._throwFault();
 	}
 
 	/** Fire one sparse observer over the members recorded since the last
-	 * drain. The store's walk gives alive, member and enabled entities, so no
-	 * check remains here. Canonical order by entity index, through the radix. */
+	 * drain. Canonical order by entity index, through the radix. */
 	private _dispatchSparseSet(
 		obs: SparseSetEntry,
 		cache: Map<number, EntityID[]>,
@@ -597,15 +664,31 @@ export class ObserverRegistry implements ObserverHooks {
 		}
 		if (eids.length === 0) return;
 		const fn = obs.onSet;
+		const callerTick = this._ctx.lastRunTick;
+		const faults = this._faultCount;
+		this._ctx.lastRunTick = obs.lastRunTick;
+		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
-			for (let i = 0; i < eids.length; i++) {
-				fn(eids[i], this._ctx);
-				if (DEV) this._store.trace?.observerFired("set", obs.sid, eids[i], obs.descriptor);
+			let i = 0;
+			while (i < eids.length) {
+				try {
+					while (i < eids.length) {
+						const eid = eids[i++];
+						if (!this._store.reportsSparseSet(obs.sid, eid)) continue;
+						ran = true;
+						fn(eid, this._ctx);
+						if (DEV) this._store.trace?.observerFired("set", obs.sid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._addFault(error);
+				}
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
 		}
+		if (ran) this._closeRun(obs, this._faultCount === faults);
+		this._ctx.lastRunTick = callerTick;
 	}
 
 	private _dispatchSetEntity(
@@ -629,50 +712,64 @@ export class ObserverRegistry implements ObserverHooks {
 		const n = scanned.length;
 		const m = listed.length;
 		if (n === 0 && m === 0) return;
-		const def = obs.def;
 		const fn = obs.onSetEntity!;
+		const callerTick = this._ctx.lastRunTick;
+		const faults = this._faultCount;
+		this._ctx.lastRunTick = obs.lastRunTick;
+		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			// Two runs, each in entity-index order, merged so the firing order is the
-			// canonical one. A scanned row came from the enabled partition of a live
-			// archetype, so it fires with no check. A listed entity was recorded by
-			// id, and it may have died, lost the component or been disabled since:
-			// a disabled entity is excluded from default queries, so per-entity
-			// onSet must match the archetype grain, whose `entityCount` sweep skips
-			// the disabled tail. (The value is republished by `onEnable`.)
+			// canonical one. The drain gave entities that are alive, enabled and
+			// members, but an earlier callback can flush commands, so each one is
+			// checked at its turn.
 			let i = 0;
 			let j = 0;
 			while (i < n || j < m) {
-				let eid: EntityID;
-				if (
-					j >= m ||
-					(i < n && ((scanned[i] as number) & INDEX_MASK) < ((listed[j] as number) & INDEX_MASK))
-				) {
-					eid = scanned[i++];
-				} else {
-					eid = listed[j++];
-					if (
-						!this._store.isAlive(eid) ||
-						!this._store.hasComponent(eid, def) ||
-						this._store.isDisabled(eid)
-					)
-						continue;
+				try {
+					while (i < n || j < m) {
+						let eid: EntityID;
+						if (
+							j >= m ||
+							(i < n &&
+								((scanned[i] as number) & INDEX_MASK) < ((listed[j] as number) & INDEX_MASK))
+						) {
+							eid = scanned[i++];
+						} else {
+							eid = listed[j++];
+						}
+						if (!this._store.reportsSet(obs.cid, eid)) continue;
+						ran = true;
+						fn(eid, this._ctx);
+						if (DEV) this._store.trace?.observerFired("set", obs.cid, eid, obs.descriptor);
+					}
+				} catch (error) {
+					this._addFault(error);
 				}
-				fn(eid, this._ctx);
-				if (DEV) this._store.trace?.observerFired("set", obs.cid, eid, obs.descriptor);
 			}
 		} finally {
 			if (DEV) accessCheck.leave();
 		}
+		if (ran) this._closeRun(obs, this._faultCount === faults);
+		this._ctx.lastRunTick = callerTick;
 	}
 
-	private _dispatchSetArch(obs: ObserverEntry, run: number): void {
+	private _dispatchSetArch(obs: ObserverEntry): void {
 		const fn = obs.onSetArch!;
 		const baseline = obs.lastSetTick;
+		const callerTick = this._ctx.lastRunTick;
+		const faults = this._faultCount;
+		this._ctx.lastRunTick = obs.lastRunTick;
+		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			this._store.forEachChangedArchetype(obs.cid, baseline, (arch) => {
-				fn(arch, this._ctx);
+				ran = true;
+				try {
+					fn(arch, this._ctx);
+				} catch (error) {
+					this._addFault(error);
+				}
 				// Archetype-granular onSet has no per-entity id. Report a single
 				// component-level firing (entity -1) per changed archetype.
 				if (DEV) this._store.trace?.observerFired("set", obs.cid, -1, obs.descriptor);
@@ -681,10 +778,11 @@ export class ObserverRegistry implements ObserverHooks {
 			if (DEV) accessCheck.leave();
 		}
 		// The next dispatch reports only stamps above this run. A stamp the
-		// callback made equals `run`, so it comes back to this observer never,
+		// callback made is not above it, so it comes back to this observer never,
 		// and to a later observer in topo order now, which is the glitch-free
-		// order. A host write between frames stamps above `run` and is reported.
-		obs.lastSetTick = run;
+		// order. A write after this run is above it and is reported.
+		if (ran) obs.lastSetTick = this._closeRun(obs, this._faultCount === faults);
+		this._ctx.lastRunTick = callerTick;
 	}
 
 	// =======================================================
@@ -707,10 +805,16 @@ export class ObserverRegistry implements ObserverHooks {
 		// nulls `active` rather than popping, and a bare leave here would silently
 		// disable dev-mode access enforcement for the rest of the caller's body.
 		const prev = DEV ? accessCheck.current() : null;
+		const callerTick = this._ctx.lastRunTick;
+		this._ctx.lastRunTick = obs.lastRunTick;
+		let ok = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			for (let i = 0; i < eids.length; i++) fn(unsafeCast<EntityID>(eids[i]), this._ctx);
+			ok = true;
 		} finally {
+			this._closeRun(obs, ok);
+			this._ctx.lastRunTick = callerTick;
 			if (DEV) {
 				accessCheck.leave();
 				if (prev !== null) accessCheck.enter(prev);

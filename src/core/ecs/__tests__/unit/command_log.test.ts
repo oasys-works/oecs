@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import {
-	installHostCommandSeam,
+	installHostCommands,
 	spawnEntry,
 	HostCommandDispatcher,
 	ringSetFieldCodec,
@@ -50,7 +50,7 @@ interface Built {
  * `undefined` if none. */
 function firstEntity(world: ECS, def: ComponentDef): EntityID | undefined {
 	let found: EntityID | undefined;
-	world.query(def).forEach((arch) => {
+	world.query(def).forEachArchetype((arch) => {
 		if (found === undefined && arch.entityCount > 0) found = arch.entityIds[0];
 	});
 	return found;
@@ -66,7 +66,7 @@ function buildWorld(recorder?: HostCommandSink): Built {
 	const world = new ECS({ deterministic: true });
 	const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 	const Clock = world.registerComponent({ ms: "i32" }) as ClockDef;
-	const commands = installHostCommandSeam(world, recorder ? { recorder } : undefined);
+	const commands = installHostCommands(world, recorder ? { recorder } : undefined);
 	// A system whose output depends on dt: if dt weren't recorded + replayed, the
 	// clock would diverge even with an identical command stream.
 	const clocks = world.query(Clock);
@@ -77,7 +77,7 @@ function buildWorld(recorder?: HostCommandSink): Built {
 		fn: (ctx, dt) => {
 			const step = Math.round(dt * 1000);
 			if (step === 0) return;
-			clocks.forEach((arch) => {
+			clocks.forEachArchetype((arch) => {
 				const ids = arch.entityIds;
 				for (let i = 0; i < arch.entityCount; i++) {
 					ctx.updateField(ids[i], Clock, "ms", (v) => v + step);
@@ -337,7 +337,7 @@ describe("command log, both transports land in one log", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 		const ring = new HostCommandDispatcher().onCommand(OP_SET, ringSetFieldCodec(Cell, "x"));
-		const commands = installHostCommandSeam(world, { ring, recorder });
+		const commands = installHostCommands(world, { ring, recorder });
 		world.startup();
 
 		let cell: EntityID | undefined;
@@ -376,7 +376,7 @@ describe("command log, both transports land in one log", () => {
 		const replayLog = deserializeCommandLog(serializeCommandLog(log));
 		const fresh = new ECS({ deterministic: true });
 		const FreshCell = fresh.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-		const freshQueue = installHostCommandSeam(fresh);
+		const freshQueue = installHostCommands(fresh);
 		const result = replayCommandLog(fresh, freshQueue, replayLog);
 
 		const replayedCell = firstEntity(fresh, FreshCell);
@@ -405,7 +405,7 @@ describe("command log, replay without determinism", () => {
 		// the driver skips it (hash defaults to the world's `deterministic` flag).
 		const fresh = new ECS(); // deterministic: false (default)
 		const FreshCell = fresh.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-		const freshQueue = installHostCommandSeam(fresh);
+		const freshQueue = installHostCommands(fresh);
 		const result = replayCommandLog(fresh, freshQueue, log);
 
 		expect(result.stateHashes).toHaveLength(0);

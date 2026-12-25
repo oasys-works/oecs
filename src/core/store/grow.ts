@@ -49,10 +49,8 @@ import {
 } from "./column_store";
 import type { BufferAllocator } from "./allocator";
 import {
-	growBufferInPlace,
-	layoutColumnsAtTail,
+	placeColumnsAtTail,
 	reallocAndRepublish,
-	tailCursorBytes,
 	type ArchetypeGrowSpec,
 	type TailArchetypeLayout
 } from "./layout_ops";
@@ -138,18 +136,13 @@ function growColumnStoreInPlace(
 			columns: oldArch.columnsInOrder
 		};
 	}
-	// Tail cursor = the backing's live extent (see `tailCursorBytes`): the header
-	// `capacity` for the fixed heap ArrayBuffer (whose byteLength is the full
-	// cap), or `buffer.byteLength` for the growable-SAB and wasm backings (unchanged).
-	const { descriptors, newTotal } = layoutColumnsAtTail(tailCursorBytes(old), tailLayouts);
+	// 2. Grow the backing store in place. Old views stay valid either way,
+	//    see `claimTail`.
+	const { descriptors, newTotal, grownBuffer, newView } = placeColumnsAtTail(old, tailLayouts);
 	const newDescriptors = new Map<number, ArchetypeDescriptor>();
 	for (let i = 0; i < descriptors.length; i++) {
 		newDescriptors.set(descriptors[i].archetypeId, descriptors[i]);
 	}
-
-	// 2. Grow the backing store in place. Old views stay valid either way,
-	//    see `growBufferInPlace`.
-	const { grownBuffer, newView } = growBufferInPlace(old, newTotal);
 
 	// 3. Copy each grown archetype's live rows from its old column ranges to
 	//    the new tail ranges. Byte-level copy handles any column type. Src
@@ -225,7 +218,8 @@ function growColumnStoreInPlace(
 		// re-reserves the same descriptor-region margin.
 		_reservedDescriptorBytes: old._reservedDescriptorBytes,
 		// A grow adds no archetype, so the descriptor bytes in use do not change.
-		_usedDescriptorBytes: old._usedDescriptorBytes
+		_usedDescriptorBytes: old._usedDescriptorBytes,
+		_layoutFloor: old._layoutFloor
 	};
 
 	const grownArchetypeIds: number[] = new Array(growTargets.length);
@@ -245,6 +239,25 @@ export class StoreGrowError extends Error {
 		super(message);
 		this.name = "StoreGrowError";
 	}
+}
+
+/** Give the columns of `archetypes` a new place at the tail, and use nothing below it for a later
+ * layout. A worker that nobody can stop may still write to the old bytes. */
+export function moveColumns(
+	old: ColumnStore,
+	archetypes: readonly { readonly archetypeId: number; readonly rowCount: number }[]
+): ColumnStore {
+	if (!isColumnStoreInternal(old) || old._allocator.isInPlace !== true)
+		throw new Error("moveColumns needs a store with an in-place allocator");
+	const targets = archetypes.map(({ archetypeId, rowCount }) => ({
+		archetypeId,
+		rowCount,
+		newRowCapacity: old.archetypes.get(archetypeId)!.rowCapacity
+	}));
+	const regionOff = old.view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
+	const floor = old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
+	const { store } = growColumnStoreInPlace(old, targets, regionOff);
+	return { ...(store as ColumnStoreInternal), _layoutFloor: floor } as ColumnStore;
 }
 
 /** Allocate a new SAB sized for `plan`, copy live rows from `old`, bump

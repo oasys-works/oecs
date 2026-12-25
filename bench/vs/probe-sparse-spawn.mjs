@@ -36,6 +36,7 @@
  * The checksum is the number of live entities and the sum of `x` over the sparse
  * members. `slot` holds no sparse rows, so its sum is zero.
  */
+import "../record-probe.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -86,15 +87,15 @@ function setup() {
 		return { ecs, t, check };
 	}
 	const Slot = ecs.registerTag();
-	const Pos = ecs.registerSparseComponent({ x: "f64", y: "f64" });
-	const Vel = ecs.registerSparseComponent({ vx: "f64", vy: "f64" });
+	const Pos = ecs.registerComponent({ x: "f64", y: "f64" }, { storage: "sparse" });
+	const Vel = ecs.registerComponent({ vx: "f64", vy: "f64" }, { storage: "sparse" });
 	const t = ecs.template(Slot);
 	// The sparse columns grow with the highest member index. The setup spawns the
 	// full population one time, gives the last entity both components, and
 	// despawns them all, so the columns cover every index the timed loop reuses.
 	const warm = ecs.spawnMany(t, COUNT);
-	ecs.addSparse(warm[warm.length - 1], Pos, { x: 0, y: 0 });
-	ecs.addSparse(warm[warm.length - 1], Vel, { vx: 0, vy: 0 });
+	ecs.addComponent(warm[warm.length - 1], Pos, { x: 0, y: 0 });
+	ecs.addComponent(warm[warm.length - 1], Vel, { vx: 0, vy: 0 });
 	for (let i = 0; i < warm.length; i++) ecs.despawn(warm[i]);
 	const posS = ecs.store.sparseStores[Pos];
 	const velS = ecs.store.sparseStores[Vel];
@@ -122,15 +123,15 @@ const FN = {
 		const { ecs, t, Pos, pv } = s;
 		for (let i = 0; i < COUNT; i++) {
 			const e = ecs.spawn(t);
-			ecs.addSparse(e, Pos, pv);
+			ecs.addComponent(e, Pos, pv);
 		}
 	},
 	"slot+2": (s) => {
 		const { ecs, t, Pos, Vel, pv, vv } = s;
 		for (let i = 0; i < COUNT; i++) {
 			const e = ecs.spawn(t);
-			ecs.addSparse(e, Pos, pv);
-			ecs.addSparse(e, Vel, vv);
+			ecs.addComponent(e, Pos, pv);
+			ecs.addComponent(e, Vel, vv);
 		}
 	},
 	"slot+2-onecall": (s) => {

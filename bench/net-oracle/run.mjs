@@ -49,7 +49,7 @@
  *   5. The provenance layer, a second population of entities (refer to `prov.mjs`)
  *      uses the part of the relation API that the exclusive ports of the net do not
  *      use: sets of targets on a multi relation, the exact set of entities that the
- *      `"delete"` cascade destroys, `"orphan"` with an exactly predicted reclaim
+ *      `"delete"` cascade destroys, `"keep"` with an exactly predicted reclaim
  *      count from `relations.compact()`, and the helpers that do a traversal. A chain
  *      of records that is hundreds of levels deep covers `ancestorsOf` past depth 1,
  *      truncation by `maxDepth`, and the order of a parent before its children.
@@ -66,14 +66,16 @@
  *      fault that `spec.mjs` and `ref.mjs` hold together. `driver.mjs::confluence`
  *      gives the complete reason.
  *   8. Change detection, the reference counts `Touch.seq` in its own `setLink`, so
- *      the set of agents that a tick wrote comes from the model. An `onSet` observer
- *      with the granularity of an entity must report exactly that set. A second
+ *      the set of agents that a tick wrote comes from the model. An enable is a change
+ *      too, and the driver picks it. An `onSet` observer with the granularity of an
+ *      entity must report exactly these agents and the marked ones. A second
  *      observer with the granularity of an archetype, and a `changed()` query, must
  *      report each archetype that holds one of those agents. `changed(Age)` is exact
  *      in both directions. Refer to `driver.mjs::changeCheck`.
  *   9. The idle tail, after a net reaches its normal form, the driver runs a few
  *      ticks with no rewrite. Those ticks write no column, so the `onSet` observers
- *      and `changed(Touch)` must go quiet, and `changed(Age)` must stay busy. This is
+ *      and `changed(Touch)` must report the marks alone, and nothing on the last tick,
+ *      which has no mark. `changed(Age)` must stay busy. This is
  *      the only layer that bounds the change detection from above.
  *  10. The partition of the rows, the quarantine disables and enables agents through
  *      the host write seam, so `onDisable` and `onEnable` fire. A default query must
@@ -86,11 +88,11 @@
  *  12. The verbs of a query, `andRelation` and `notRelation` against the arity
  *      of the ports, `optional` against the agents that have no `Age` yet,
  *      `singleEntity` against the one ROOT, `firstEntity` against the idle tail, and
- *      `some` against the count of the archetypes that `forEach` gives. Each
+ *      `some` against the count of the archetypes that `forEachArchetype` gives. Each
  *      one reads a fact that the reference already holds.
- *  13. `ctx.markChanged`, a mark records a row for the per-entity `onSet` observer,
- *      and it makes no archetype changed. The idle tail is where that difference is
- *      sharp: a mark is the only reason for a report there.
+ *  13. `ctx.markChanged`, a mark reports a row to the per-entity `onSet` observer, and
+ *      its archetype to `changed()` and to the archetype `onSet`. The idle tail is where
+ *      the check is sharp: a mark is the only reason for a report there.
  *  14. `ctx.removeRelation` and `ctx.hasRelation`, one system removes one `Produced`
  *      pair on each verification tick, and the model applies the same removal. A port
  *      of the net is exclusive, so a rewrite replaces its target instead.
@@ -104,10 +106,12 @@
  *      of POST_UPDATE. So the position of each phase has an exact expected value.
  *  17. The row grain. `ecs.trackRows(Mix)` gives `Mix` a row tick column.
  *      `cols.ticksRead(Mix)` against `cols.since` must report exactly the agents
- *      that the reference wrote in its own `setLink`. `changed(Mix).forEachChunk`
+ *      that the reference wrote in its own `setLink`, and the ones that the tick
+ *      enabled. `changed(Mix).forEachColumns`
  *      reaches the same rows behind the filter on the archetype.
  *  18. The sparse row grain. `ctx.sparseChanged(Watch)` must report exactly the
- *      members that `redexMaintain` wrote through the mutable sparse cursor.
+ *      members that `redexMaintain` wrote through the mutable sparse cursor, and the
+ *      ones that the tick enabled.
  *  19. The pool. The age bump of the net runs as a `js` kernel across two workers.
  *      The pooled world gets the complete oracle. Three of its numbers must equal
  *      those of the same run with no pool. They are `stateHash`, the normal form
@@ -135,6 +139,14 @@
  *   node bench/net-oracle/run.mjs --surface            # the probes for the API surface
  *   node bench/net-oracle/run.mjs --memory             # the store base, the cap and the fixed buffer
  *   node bench/net-oracle/run.mjs --workers            # one system across a pool
+ *   node bench/net-oracle/run.mjs --transact           # each tick fails, goes back, and is retried
+ *   node bench/net-oracle/run.mjs --queries            # random queries against a plain model
+ *   node bench/net-oracle/run.mjs --queries --family=where --seed=3   # one case of one family
+ *   node bench/net-oracle/run.mjs --entities           # random entity histories against plain data
+ *   node bench/net-oracle/run.mjs --changes            # each writer against each reader of changes
+ *   node bench/net-oracle/run.mjs --limits             # entity histories with too little memory
+ *   node bench/net-oracle/run.mjs --pools              # random lives of a pool, and late kernels
+ *   node bench/net-oracle/run.mjs --systems            # systems that come, go and change worlds
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -145,7 +157,7 @@
  *   --snap=N       snapshot round-trip every N ticks (default 64, and 0 to disable)
  *   --orders=N     reduction orders to cross-check for confluence (default 3)
  *   --soak         long-duration preset instead of the suite
- *   --prov=0       omit the provenance layer (cascade, multi and orphan coverage)
+ *   --prov=0       omit the provenance layer (cascade, multi and keep coverage)
  *   --epoch=N      ticks per epoch (default 8)
  *   --retain=N     epochs retained before pruning cascades (default 4)
  *   --compact=N    relations.compact() check every N ticks (default 16, and 0 to disable)
@@ -179,7 +191,37 @@
  *                  the case does not fit inside
  *   --workers      run the arm for the pool alone: the age bump of the net as a
  *                  `js` kernel across two workers, against the same run with no pool
- *   --quiet        less per-case detail
+ *   --transact     run the arms for `ecs.transact` alone: each tick fails two times
+ *                  and is retried, against the same run with no fault
+ *   --histories    run the random histories alone: a load into a later world, a frame
+ *                  that throws outside `transact`, and an undo of a chain of edits
+ *   --changes      run the random changes alone. `--family` and `--seed` work as they do
+ *                  for the random queries, and `--changes=0` leaves the layer out
+ *   --solid=path   use an already-built bundle of the Solid plugin (for `mutants.mjs`)
+ *   --queries      run the random queries alone. `--family=name[,name]` picks from
+ *                  terms, where, nested, mixed, changed, ids and workers. An explicit
+ *                  `--seed` runs that one seed. With `--soak` it runs more seeds.
+ *   --queries=0    omit the random queries from the suite and from the soak
+ *   --entities     run the random entity histories alone. `--family=name[,name]` picks from
+ *                  plain, moves, deferred, states, unset, forged, unborn, saves, mixed
+ *                  and life.
+ *                  `--seed` and `--soak` work as they do for the random queries.
+ *   --entities=0   omit the random entity histories from the suite and from the soak
+ *   --limits       run the random limits alone. `--family=name[,name]` picks from refused,
+ *                  exact, loads, mixed, given, grown, fits, crowd, worn, huge, derived,
+ *                  defaults, brink, zero, aimed, alike and moved. `--seed` and `--soak` work as
+ *                  they do for the random queries.
+ *   --limits=0     omit the random limits from the suite and from the soak
+ *   --pools        run the random pools alone. `--family=name[,name]` picks from calm, wasm,
+ *                  stacks, heap, overlaps, stops, leaves, buried, detaches, joins, broken,
+ *                  gone, races, late, late-wasm, late-tight and late-crowd. `--seed` and
+ *                  `--soak` work as they do above.
+ *   --pools=0      omit the random pools from the suite and from the soak
+ *   --systems      run the random systems alone. Their one family is lives. `--seed` and
+ *                  `--soak` work as they do above.
+ *   --systems=0    omit the random systems from the suite and from the soak
+ *   --quiet        less per-case detail. The random layers then stop at the first
+ *                  difference, and make no smaller case of it
  *
  * The default build is a development build, and the released package is not. A
  * development build keeps the internal guards, and thus it gives more mechanisms a
@@ -188,9 +230,11 @@
  * a result about the released package. `bench/README.md` records which tool uses
  * which build.
  */
+import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { buildLib } from "../build.mjs";
+import { historyArms } from "./histories.mjs";
 import { netFromArg, assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import {
 	Divergence,
@@ -201,8 +245,16 @@ import {
 	memoryArms,
 	report,
 	runCase,
+	transactArms,
 	workersArm
 } from "./driver.mjs";
+import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
+import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
+import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
+import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
+import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
+import { buildSolid, withSolid } from "./solid.mjs";
 import { runSurface } from "./surface.mjs";
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
@@ -253,7 +305,12 @@ let outfile;
 if (preBuilt !== null) {
 	outfile = path.resolve(preBuilt);
 } else {
-	outfile = path.join(here, "../.out/oecs.net-oracle.mjs");
+	// A build for each process, so runs side by side cannot read each other's file.
+	outfile = path.join(here, `../.out/oecs.net-oracle.${process.pid}.mjs`);
+	process.on("exit", () => {
+		for (const file of [outfile, outfile.replace(/\.mjs$/, ".solid.mjs")])
+			fs.rmSync(file, { force: true });
+	});
 	await buildLib(outfile, { dev: !OPT.prod, from: path.join(here, "../..") });
 }
 const libUrl = url.pathToFileURL(outfile).href;
@@ -343,6 +400,232 @@ async function runWorkersArm(lib, pressure) {
 	return { cases: 2 };
 }
 
+/** Each tick fails two times and is retried, on six worlds. `pressure` may be
+ * `null`, which is the `--transact` arm. */
+async function runTransactArms(lib, pressure) {
+	const spec = assertNetSpecValid(dupTree(5));
+	const r = await transactArms(lib, {
+		spec,
+		cap: 2 * 1024 * 1024,
+		workerUrl: WORKER_ENTRY,
+		seed: OPT.seed,
+		maxBatch: Math.min(OPT.batch, 4),
+		verifyEvery: 1,
+		snapEvery: 8,
+		steps: OPT.steps,
+		compactEvery: OPT.compactEvery,
+		fpEvery: OPT.fp,
+		phaseEvery: OPT.phase
+	});
+	for (const arm of r.arms) {
+		report(arm.label, arm.faulty);
+		if (pressure !== null) pressure.absorb(spec, arm.faulty);
+	}
+	const total = [...r.faults.values()].reduce((a, b) => a + b, 0);
+	console.log(
+		`  ${"the transact arms".padEnd(26)} ${total} failed ticks at ${r.faults.size} sites went back, ` +
+			`${r.withNewArchetype} of them after a new archetype`
+	);
+	return { cases: r.arms.length * 2 };
+}
+
+/** The random histories of `histories.mjs`. */
+function runHistoryArms(lib) {
+	const r = historyArms(lib);
+	const threw = [...r.faults].map(([site, n]) => `${site} ${n}`).join(", ");
+	console.log(
+		`  ${"rewind".padEnd(26)} ${r.rewind.ticks} ticks replayed after a load, past ` +
+			`${r.rewind.grownRows} new rows and ${r.rewind.archetypes} new archetypes`
+	);
+	console.log(`  ${"a frame that throws".padEnd(26)} ${threw}`);
+	console.log(`  ${"undo".padEnd(26)} ${r.undone} edits undone and redone`);
+	const met = Object.entries(r.met).map(([k, n]) => `${k} ${n}`);
+	console.log(`  ${"".padEnd(26)} ${met.join(", ")}`);
+	return { cases: r.seeds * 3 };
+}
+
+/** What `--family` picks from the families of one random layer. */
+function pickedFamilies(all) {
+	const picked = flag("family", null);
+	const families = picked === null ? Object.keys(all) : picked.split(",");
+	const unknown = families.filter((family) => all[family] === undefined);
+	if (unknown.length > 0) {
+		throw new Error(
+			`--family names no family: ${unknown.join(", ")}. Pick from ${Object.keys(all).join(", ")}`
+		);
+	}
+	return families;
+}
+
+/** The random queries of `queries.mjs`. Each family runs to its first difference, and
+ * then the run fails with all of them. */
+async function runQueryArms(lib) {
+	const families = pickedFamilies(FAMILIES);
+	const one = argv.includes("--queries") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await queryArms(lib, {
+		families,
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		workerUrl: WORKER_ENTRY,
+		onFamily: (family, stats, failure, ms) => {
+			const narrowed = `${stats.partial} of ${stats.checks} answers held a part of the entities`;
+			console.log(
+				`  ${`${family} queries`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${narrowed}, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_QUERIES = flag("queries", "1") !== "0";
+
+/** The random entity histories of `entities.mjs`, with the same rule. */
+function runEntityArms(lib) {
+	const one = argv.includes("--entities") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = entityArms(lib, {
+		families: pickedFamilies(ENTITY_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			const did =
+				stats.spawns > 0
+					? `${stats.spawns} spawns`
+					: `${stats.ops} operations and ${stats.checks} comparisons`;
+			console.log(
+				`  ${`${family} histories`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${did}, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeEntityFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_ENTITIES = flag("entities", "1") !== "0";
+
+/** The Solid plugin, from `--solid=` or from a build of its own. */
+async function loadSolid() {
+	const given = flag("solid", null);
+	const file =
+		given !== null
+			? path.resolve(given)
+			: await buildSolid(outfile.replace(/\.mjs$/, ".solid.mjs"), { dev: !OPT.prod });
+	return import(url.pathToFileURL(file).href);
+}
+
+/** The writers and the readers of `changes.mjs`. A family runs all its seeds and reports
+ * each kind of difference one time. */
+async function runChangeArms(lib) {
+	const one = argv.includes("--changes") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await changeArms(withSolid(lib, await loadSolid()), {
+		families: pickedFamilies(CHANGE_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		workerUrl: WORKER_ENTRY,
+		onFamily: (family, stats, found, ms) => {
+			console.log(
+				`  ${`${family} changes`.padEnd(26)} ${found.length === 0 ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.ops} writes and ${stats.looks} looks, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeChangeFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_CHANGES = flag("changes", "1") !== "0";
+
+/** The histories of `limits.mjs`, in worlds that have too little memory. */
+function runLimitArms(lib) {
+	const one = argv.includes("--limits") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = limitArms(lib, {
+		families: pickedFamilies(LIMIT_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} limits`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.refusals} refusals and ${stats.checks} comparisons, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeLimitFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_LIMITS = flag("limits", "1") !== "0";
+
+/** The histories of `systems.mjs`, with two worlds and the systems of both. */
+function runSystemArms(lib) {
+	const one = argv.includes("--systems") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = systemArms(lib, {
+		families: pickedFamilies(SYSTEM_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} of systems`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.ops} steps, ${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describeSystemFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_SYSTEMS = flag("systems", "1") !== "0";
+
+/** The lives and the late kernels of `pools.mjs`. */
+async function runPoolArms(lib) {
+	const one = argv.includes("--pools") && argv.some((a) => a.startsWith("--seed="));
+	const { cases, failures } = await poolArms(lib, {
+		families: pickedFamilies(POOL_FAMILIES),
+		seed: one ? OPT.seed : null,
+		soak: OPT.soak,
+		quick: OPT.quiet,
+		dev: !OPT.prod,
+		prod: OPT.prod,
+		workerUrl: WORKER_ENTRY,
+		guard: true,
+		onFamily: (family, stats, failure, ms) => {
+			console.log(
+				`  ${`${family} pools`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+					`${stats.cases} seeds, ${stats.threads} threads and ${stats.checks} comparisons, ` +
+					`${(ms / 1000).toFixed(1)}s`
+			);
+		}
+	});
+	if (failures.length > 0) {
+		const texts = failures.map((failure) => describePoolFailure(failure, { prod: OPT.prod }));
+		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
+	}
+	return { cases };
+}
+const WITH_POOLS = flag("pools", "1") !== "0";
+
 // ── main ────────────────────────────────────────────────────────────────────
 const t0 = process.hrtime.bigint();
 let cases = 0;
@@ -368,6 +651,30 @@ try {
 		// inert there.
 		console.log(`net-oracle workers arm (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runWorkersArm(lib, null)).cases;
+	} else if (argv.includes("--transact")) {
+		console.log(`net-oracle transact arms (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runTransactArms(lib, null)).cases;
+	} else if (argv.includes("--histories")) {
+		console.log(`net-oracle histories (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runHistoryArms(lib).cases;
+	} else if (argv.includes("--queries")) {
+		console.log(`net-oracle queries (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runQueryArms(lib)).cases;
+	} else if (argv.includes("--entities")) {
+		console.log(`net-oracle entities (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runEntityArms(lib).cases;
+	} else if (argv.includes("--changes")) {
+		console.log(`net-oracle changes (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runChangeArms(lib)).cases;
+	} else if (argv.includes("--limits")) {
+		console.log(`net-oracle limits (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runLimitArms(lib).cases;
+	} else if (argv.includes("--pools")) {
+		console.log(`net-oracle pools (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runPoolArms(lib)).cases;
+	} else if (argv.includes("--systems")) {
+		console.log(`net-oracle systems (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runSystemArms(lib).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -513,6 +820,12 @@ try {
 			pressure.absorb(spec, stats);
 			cases++;
 		}
+		if (WITH_QUERIES) cases += (await runQueryArms(lib)).cases;
+		if (WITH_ENTITIES) cases += runEntityArms(lib).cases;
+		if (WITH_CHANGES) cases += (await runChangeArms(lib)).cases;
+		if (WITH_LIMITS) cases += runLimitArms(lib).cases;
+		if (WITH_POOLS) cases += (await runPoolArms(lib)).cases;
+		if (WITH_SYSTEMS) cases += runSystemArms(lib).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -784,6 +1097,8 @@ try {
 		// oracle, and the pair of runs must agree on every number.
 		const par = await runWorkersArm(lib, pressure);
 		cases += par.cases;
+		cases += (await runTransactArms(lib, pressure)).cases;
+		cases += runHistoryArms(lib).cases;
 
 		// 6. The probes for the API surface. Each one is small, and each one has an
 		//    exact expected value. They cover the parts of the API that a net which
@@ -796,18 +1111,46 @@ try {
 		cases += surface.probes;
 
 		pressure.assert("suite", { dev: !OPT.prod }).report();
+
+		if (WITH_QUERIES) {
+			console.log(`\n[7] random queries, against a model of plain sets`);
+			cases += (await runQueryArms(lib)).cases;
+		}
+		if (WITH_ENTITIES) {
+			console.log(`\n[8] random entity histories, against a model of plain data`);
+			cases += runEntityArms(lib).cases;
+		}
+		if (WITH_CHANGES) {
+			console.log(`\n[9] random changes, each writer against each reader`);
+			cases += (await runChangeArms(lib)).cases;
+		}
+		if (WITH_LIMITS) {
+			console.log(`\n[10] random limits, in worlds with too little memory`);
+			cases += runLimitArms(lib).cases;
+		}
+		if (WITH_POOLS) {
+			console.log(`\n[11] random pools, and kernels that miss their join`);
+			cases += (await runPoolArms(lib)).cases;
+		}
+		if (WITH_SYSTEMS) {
+			console.log(`\n[12] random systems, in two worlds`);
+			cases += runSystemArms(lib).cases;
+		}
 	}
 
 	const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 	console.log(`\nok, ${cases} cases, ${(ms / 1000).toFixed(1)}s`);
 } catch (err) {
-	if (err instanceof Divergence) {
-		console.error(`\nDIVERGENCE\n  ${err.message}\n`);
+	if (!(err instanceof Divergence)) throw err;
+	console.error(`\nDIVERGENCE\n  ${err.message}\n`);
+	if (!err.repeats) {
 		console.error(`reproduce with a per-rewrite batch for exact attribution:`);
 		console.error(
 			`  node bench/net-oracle/run.mjs --net=${OPT.net ?? "<case>"} --seed=${OPT.seed} --batch=1 --verify=1`
 		);
-		process.exit(1);
 	}
-	throw err;
+	// `process.exit` can wait for good on a compiler thread of V8 that waits for a collection.
+	// So the process ends by itself, and the timer ends it when a worker is still alive.
+	process.exitCode = 1;
+	setTimeout(() => process.exit(1), 3000).unref();
 }

@@ -141,7 +141,7 @@ describe("cursor", () => {
 		const detector = ecs.registerSystem({
 			...openAccess([Pos]),
 			fn() {
-				dq.changed(Pos).forEach(() => {
+				dq.changed(Pos).forEachArchetype(() => {
 					seen++;
 				});
 			}
@@ -178,7 +178,6 @@ describe("cursor", () => {
 			reads: [Tick],
 			writes: [Tick],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -227,7 +226,6 @@ describe("cursor", () => {
 				reads: [Pos],
 				writes: [Pos],
 				spawns: [],
-				despawns: [],
 				transitions: [],
 				resourceReads: [],
 				resourceWrites: [],
@@ -272,7 +270,6 @@ describe("cursor", () => {
 				reads: [Pos],
 				writes: [],
 				spawns: [],
-				despawns: [],
 				transitions: [],
 				resourceReads: [],
 				resourceWrites: [],

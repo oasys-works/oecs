@@ -7,12 +7,12 @@
  * closed form, the invariant of the confluence, a short run with much change, and each
  * layer for the change detection, the row partition, the write seam and the deep walks.
  *
- * This file is not part of `pnpm test`, and it is not part of the release gate.
+ * This file is part of `pnpm verify`, and it is not part of `pnpm test`.
  * The root `vitest.config.ts` collects `src/**` and nothing else, and a file outside
  * the `include` list of a configuration cannot run, not even by its name. Run this
  * file through the configuration next to it:
  *
- *   pnpm exec vitest run --config bench/net-oracle/vitest.config.ts
+ *   pnpm test:oracle
  *
  * The reason to keep a vitest file at all, beside `run.mjs`: vitest resolves the
  * sources in `src/` directly, and it defines `__DEV__ = true`. Therefore this file
@@ -39,11 +39,31 @@ import { events } from "../../src/plugins/events";
 import { relations, registerIsA, registerChildOf } from "../../src/plugins/relations";
 import { observers } from "../../src/plugins/observers";
 import { workers } from "../../src/plugins/workers";
-import { fixedSabAllocator, growableSabAllocator, wasmMemoryAllocator } from "../../src/shared";
+import { solid } from "../../src/plugins/solid";
+import { createEffect, createRoot } from "solid-js";
+import { Editor } from "../../src/plugins/editor";
+import * as shared from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
-import { confluence, lockstep, memoryArms, refOnly, runCase, workersArm } from "./driver.mjs";
+import {
+	confluence,
+	lockstep,
+	memoryArms,
+	refOnly,
+	runCase,
+	transactArms,
+	workersArm
+} from "./driver.mjs";
+import { FAULT_SITES, WORKER_URL } from "./world.mjs";
+import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
+import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
+import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
+import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
+import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
+import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
 import { PROBES } from "./surface.mjs";
+import { withSolid } from "./solid.mjs";
 
 // `registerIsA` and `registerChildOf` ship on the relations entry, not the
 // root, so the shim adds them the way `bench/build.mjs` does.
@@ -54,11 +74,13 @@ const lib = {
 	relations,
 	observers,
 	workers,
+	Editor,
 	registerIsA,
 	registerChildOf,
-	fixedSabAllocator,
-	growableSabAllocator,
-	wasmMemoryAllocator
+	fixedSabAllocator: shared.fixedSabAllocator,
+	growableSabAllocator: shared.growableSabAllocator,
+	// A version without this export leaves it undefined.
+	wasmMemoryAllocator: Reflect.get(shared, "wasmMemoryAllocator")
 };
 
 describe("interaction-net oracle (deterministic simulation, lockstep vs reference)", () => {
@@ -276,9 +298,10 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 
 	it("the change detection goes quiet on a tick that writes no column", () => {
 		// The idle tail runs after the net reaches its normal form. It applies no
-		// rewrite, so `onSet` and `changed(Touch)` must report nothing, while
-		// `changed(Age)` must stay busy. `changeCheck` asserts all of that. This test
-		// asserts the tail ran, because a tail of zero ticks proves nothing.
+		// rewrite, so `onSet` and `changed(Touch)` must report the marks alone, and
+		// nothing on the last tick, which has no mark. `changed(Age)` must stay busy.
+		// `changeCheck` asserts all of that. This test asserts the tail ran, because a
+		// tail of zero ticks proves nothing.
 		const spec = assertNetSpecValid(erasureTree(6));
 		const stats = runCase(lib, spec, {
 			seed: 1,
@@ -304,7 +327,7 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 			steps: 4000
 		});
 		// `quarantineCheck` holds the exact set equality, and `compare` holds the
-		// strongest assertion: a disabled row that `forEachChunk` still visits gives the
+		// strongest assertion: a disabled row that `forEachColumns` still visits gives the
 		// wrong `Age.ticks` at the next tick. These are the floors.
 		expect(stats.disableCalls).toBeGreaterThan(100);
 		expect(stats.enableCalls).toBeGreaterThan(50);
@@ -463,6 +486,98 @@ describe("interaction-net oracle (deterministic simulation, lockstep vs referenc
 		expect(r.pooled.ageSequentialRuns).toBe(0);
 		expect(r.sequential.ageSequentialRuns).toBe(r.sequential.ticks);
 	});
+
+	it("a run where each tick fails and is retried equals a run with no fault", async () => {
+		const r = await transactArms(lib, {
+			spec: assertNetSpecValid(dupTree(5)),
+			cap: 2 * 1024 * 1024,
+			seed: 1,
+			maxBatch: 4,
+			verifyEvery: 1,
+			snapEvery: 8,
+			steps: 100000
+		});
+		expect(r.faults.size).toBe(FAULT_SITES.length);
+		for (const { clean, faulty } of r.arms) {
+			expect(faulty.finalHash).toBe(clean.finalHash);
+			expect(faulty.faults.get("settle")).toBe(faulty.ticks);
+		}
+	});
+});
+
+describe("the random histories", () => {
+	it("a load, a frame that throws and an undo each equal their control", () => {
+		const r = historyArms(lib, { seeds: 12 });
+		expect(r.faults.size).toBe(FRAME_FAULTS.length);
+		expect(r.rewind.ticks).toBeGreaterThan(0);
+		expect(r.undone).toBeGreaterThan(0);
+	});
+});
+
+describe("the random queries", () => {
+	it.each(Object.keys(FAMILIES))("%s: each answer equals the model", async (family) => {
+		const { cases, failures } = await queryArms(lib, {
+			families: [family],
+			scale: 0.25,
+			dev: true,
+			workerUrl: WORKER_URL
+		});
+		expect(failures.map((failure) => describeFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random entity histories", () => {
+	it.each(Object.keys(ENTITY_FAMILIES))("%s: each comparison equals the model", (family) => {
+		const { cases, failures } = entityArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeEntityFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random changes", () => {
+	const changeLib = withSolid(lib, { solid, createEffect, createRoot });
+	it.each(Object.keys(CHANGE_FAMILIES))("%s: each reader equals the model", async (family) => {
+		const { cases, failures } = await changeArms(changeLib, {
+			families: [family],
+			scale: 0.25,
+			workerUrl: WORKER_URL
+		});
+		expect(failures.map((failure) => describeChangeFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random limits", () => {
+	it.each(Object.keys(LIMIT_FAMILIES))("%s: a refused call changes nothing", (family) => {
+		const { cases, failures } = limitArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeLimitFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random systems", () => {
+	it.each(Object.keys(SYSTEM_FAMILIES))("%s: a world runs the systems that it holds", (family) => {
+		const { cases, failures } = systemArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeSystemFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random pools", () => {
+	it.each(Object.keys(POOL_FAMILIES))(
+		"%s: each call and each thread follows the model",
+		async (family) => {
+			const { cases, failures } = await poolArms(lib, {
+				families: [family],
+				scale: 0.25,
+				dev: true,
+				workerUrl: WORKER_URL
+			});
+			expect(failures.map((failure) => describePoolFailure(failure)).join("\n")).toBe("");
+			expect(cases).toBeGreaterThan(0);
+		}
+	);
 });
 
 // ── the probes for the API surface ──────────────────────────────────────────

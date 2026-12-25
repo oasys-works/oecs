@@ -48,36 +48,25 @@
 import { Brand, type AnyTypedArray, type TypedArrayTag } from "../../type_primitives";
 import { FNV1A_OFFSET_BASIS, fnv1aStep } from "../store/state_hash";
 import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
-import type { ComponentSchema } from "./component";
-import { MAX_INDEX } from "./entity";
-import { fieldGids, NO_COLUMN, type AccessorColumns } from "./ref";
-import { writeElem } from "./row_kinds";
+import { DEV } from "../../dev_flag";
+import { enterValues, leaveValues } from "./value_read";
+import { MAX_INDEX, type EntityID } from "./entity";
+import { fieldGids, NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
+import { readElemOf, writeElem } from "./row_kinds";
 // Declared two directories up, so the snapshot plugin's own rollup graph
 // can bind to the same class this module throws instead of copying it.
 import { SparseRestoreError } from "../restore_errors";
+import { keepPrefix, putPrefix } from "./saved_state";
+import { INSERTION_SORT_LIMIT, sortPrefix, withCapacity } from "./utils/arrays";
 
 export { SparseRestoreError };
 
-/** Sparse-component handle id. A separate id space from `ComponentID`. It
- * indexes `Store`'s `sparseStores`, never the archetype mask, which is the
+/** Position of a store in `Store`'s `sparseStores`. The `id` of the handle is
+ * this plus `SPARSE_ID_BASE`, so it is past the archetype mask, which is the
  * mechanism by which sparse components escape the 128-bit identity cap. */
 export type SparseComponentID = Brand<number, "sparse_component_id">;
 
-// Phantom slot carrying the field schema S at compile time (erased at runtime,
-// where a SparseComponentDef is only its SparseComponentID number). Distinct
-// from ComponentDef's `__schema` so a sparse def cannot be passed to the dense
-// `addComponent` and `getField` surface (and the reverse), the two storage
-// classes are not interchangeable.
-declare const __sparseSchema: unique symbol;
-
-export type SparseComponentDef<S extends ComponentSchema = ComponentSchema> = SparseComponentID & {
-	readonly [__sparseSchema]: S;
-};
-
-/** Recover a sparse def's schema type, the sparse sibling of `SchemaOf`
- * (component.ts), used by the typed `SystemContext` sparse surface. */
-export type SparseSchemaOf<D> =
-	D extends SparseComponentDef<infer S extends ComponentSchema> ? S : never;
+export type { SparseComponentDef } from "./component";
 
 /** The typed-array class of each column type. */
 const COLUMN_CLASS: Record<TypedArrayTag, new (n: number) => AnyTypedArray> = {
@@ -99,7 +88,24 @@ const INITIAL_CAPACITY = 64;
 /** The largest index capacity a store can reach: every entity index fits. */
 const CAPACITY_LIMIT = MAX_INDEX + 1;
 
+const CANONICAL_SCAN_RATIO = 8;
+
+const NO_INDICES = new Uint32Array(0);
+
 const EMPTY_ROW: readonly number[] = Object.freeze([]);
+
+/** What `SparseComponentStore.saveMembers` copies. */
+export interface SavedMembers {
+	cap: number;
+	size: number;
+	pos: Int32Array;
+	dense: Uint32Array;
+	readonly cols: AnyTypedArray[];
+	ticks: Uint32Array | null;
+	/** `changedTick`, `drainTick` and `lastDrainRun`. */
+	marks: [number, number, number];
+	left: EntityID[];
+}
 
 /** One sparse component's membership + data. Pure data structure, the `Store`
  * owns liveness checks and dev-mode error throwing. This class only knows
@@ -123,6 +129,8 @@ export class SparseComponentStore {
 	private readonly _allF64: boolean;
 	/** The global name id of each field, in schema order. */
 	private readonly _gids: Int32Array;
+	/** One row of values, read before the call that takes them changes a row. */
+	private readonly _staged: Float64Array;
 	/** The index capacity of `_cols` and `_pos`. */
 	private _cap: number;
 	/** Entity index → position in `_dense`, or `-1` when not a member. */
@@ -130,11 +138,12 @@ export class SparseComponentStore {
 	/** The member indices, valid in `[0, _size)`. */
 	private _dense: Uint32Array;
 	private _size = 0;
+	private _canonical: Uint32Array = NO_INDICES;
 	/** The row ticks, one for each entity index, or `null` until `trackTicks`.
-	 * The row grain of change detection for a sparse component: `setField` and
-	 * a mutable cursor's `at` stamp the member's entry, and a join zeroes it,
-	 * because an add is structural. Grows with the columns. A scheduling
-	 * artifact: not in the snapshot or the hash. */
+	 * The row grain of change detection for a sparse component: `setField`, a
+	 * mutable cursor's `at`, an overwrite and an enable stamp the member's entry,
+	 * and a join zeroes it, because an add is structural. Grows with the columns.
+	 * A scheduling artifact: not in the snapshot or the hash. */
 	public ticks: Uint32Array | null = null;
 	/** The change tick of the last stamp on any member: the gate an entity-level
 	 * onSet drain reads before it walks the members. */
@@ -147,6 +156,11 @@ export class SparseComponentStore {
 	 * feed share one drain instead of taking the members away from each
 	 * other. */
 	public lastDrainRun = 0;
+	/** An entity-level onSet observes the component, so `left` is drained. */
+	public trackDirty = false;
+	/** The entities that left with a record that no drain has read. A join zeroes
+	 * the tick, so the record of a member that comes back lives here. */
+	public readonly left: EntityID[] = [];
 
 	constructor(fieldNames: string[], fieldTypes: TypedArrayTag[]) {
 		this.fieldNames = fieldNames;
@@ -163,6 +177,7 @@ export class SparseComponentStore {
 		}
 		this._kinds = kinds;
 		this._allF64 = allF64;
+		this._staged = new Float64Array(n);
 		this._gids = fieldGids(fieldNames, fieldTypes);
 		let maxGid = -1;
 		for (let i = 0; i < n; i++) if (this._gids[i] > maxGid) maxGid = this._gids[i];
@@ -193,6 +208,17 @@ export class SparseComponentStore {
 		return this._dense.subarray(0, this._size);
 	}
 
+	/** The member list, valid in `[0, size)`. The live array: a grow replaces
+	 * it. For a loop that makes no call, and so cannot grow the store. */
+	public get members(): Uint32Array {
+		return this._dense;
+	}
+
+	/** Entity index → member position, or `-1`. The live array, as `members`. */
+	public get positions(): Int32Array {
+		return this._pos;
+	}
+
 	/** The member index at position `i` of the member list, `0 <= i < size`.
 	 * Reads the live list, so a walk over `size` sees a swap-remove and an
 	 * append made during the walk, exactly as a walk over a shrinking array
@@ -205,13 +231,20 @@ export class SparseComponentStore {
 	 * ordering for `stateHash`, snapshot and restore. The native
 	 * `indices` order is insertion and swap order and would make two worlds with
 	 * identical contents reached by different add and remove histories diverge, so
-	 * the cold determinism paths sort here. Allocates a sorted copy each call,
-	 * so never call it on the hot query path. Indices are 20-bit entity indices,
-	 * so the subtraction comparator can't overflow. */
-	public canonicalIndices(): number[] {
-		const out = new Array<number>(this._size);
-		for (let i = 0; i < this._size; i++) out[i] = this._dense[i];
-		return out.sort((a, b) => a - b);
+	 * the cold determinism paths sort here. Sorts on each call, so never call it
+	 * on the hot query path. The result is scratch, and the next call reuses it. */
+	public canonicalIndices(): Uint32Array {
+		const size = this._size;
+		const out = withCapacity(this._canonical, size);
+		this._canonical = out;
+		if (size > INSERTION_SORT_LIMIT && this._cap <= size * CANONICAL_SCAN_RATIO) {
+			const pos = this._pos;
+			for (let i = 0, n = 0; n < size; i++) if (pos[i] >= 0) out[n++] = i;
+			return out.subarray(0, size);
+		}
+		for (let i = 0; i < size; i++) out[i] = this._dense[i];
+		sortPrefix(out, size);
+		return out.subarray(0, size);
 	}
 
 	/** The field-value row for `index` (length = field count, `[]` for a tag),
@@ -252,7 +285,25 @@ export class SparseComponentStore {
 	 * Fields absent from `values` default to 0. A tag stores nothing. Each
 	 * value converts to its field's type, as a typed array converts it. */
 	public setRow(index: number, values: Record<string, number | undefined>): void {
+		// A value can read the row that this writes, or throw.
+		if (this._pos[index] >= 0 && this.fieldNames.length > 1) {
+			this.stageValues(values);
+			this.commitStaged(index);
+			return;
+		}
+		if (index >= this._cap) this._growToFit(index);
+		try {
+			if (DEV) enterValues();
+			this._writeValues(index, values);
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			this._writeValues(index, valuesAfterThrow(values, error));
+		}
 		this._join(index);
+	}
+
+	private _writeValues(index: number, values: Record<string, number | undefined>): void {
 		const names = this.fieldNames;
 		const cols = this._cols;
 		if (this._allF64) {
@@ -264,6 +315,43 @@ export class SparseComponentStore {
 		const kinds = this._kinds;
 		for (let f = 0; f < names.length; f++)
 			writeElem(kinds[f], cols[f], index, values[names[f]] ?? 0);
+	}
+
+	/** Read the fields of `values` for `commitStaged`. */
+	public stageValues(values: Readonly<Record<string, number | undefined>>): void {
+		const names = this.fieldNames;
+		try {
+			if (DEV) enterValues();
+			for (let f = 0; f < names.length; f++) this._staged[f] = values[names[f]] ?? 0;
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			this.stageValues(valuesAfterThrow(values, error));
+		}
+	}
+
+	public stageRow(row: readonly number[]): void {
+		for (let f = 0; f < row.length; f++) this._staged[f] = row[f];
+	}
+
+	public stageField(fieldIdx: number, value: number): void {
+		this._staged[fieldIdx] = value;
+	}
+
+	public commitStaged(index: number): void {
+		this.setRowFrom(index, this._staged, 0);
+	}
+
+	/** Insert or overwrite the row for `index` with the values of `source` from `at` on. */
+	public setRowFrom(index: number, source: Float64Array, at: number): void {
+		this._join(index);
+		const cols = this._cols;
+		if (this._allF64) {
+			for (let f = 0; f < cols.length; f++) (cols[f] as Float64Array)[index] = source[at + f];
+			return;
+		}
+		const kinds = this._kinds;
+		for (let f = 0; f < cols.length; f++) writeElem(kinds[f], cols[f], index, source[at + f]);
 	}
 
 	/** Drop `index`'s membership. Returns whether it was present. The data at
@@ -279,10 +367,22 @@ export class SparseComponentStore {
 		return true;
 	}
 
+	/** `remove` for an entity that lives on. */
+	public removeFrom(index: number, id: EntityID): void {
+		if (this.trackDirty && this.has(index) && this.ticks![index] > this.drainTick)
+			this.left.push(id);
+		this.remove(index);
+	}
+
 	/** Read one field, or `undefined` if `index` doesn't hold this component. */
 	public getField(index: number, fieldIdx: number): number | undefined {
 		if (!(this._pos[index] >= 0)) return undefined;
 		return this._cols[fieldIdx][index];
+	}
+
+	// One access site for each column type. A shared site makes V8 box each value.
+	public memberField(index: number, fieldIdx: number): number {
+		return readElemOf(this._cols[fieldIdx], index);
 	}
 
 	/** Write one field, and stamp the row tick with `tick` when the store keeps
@@ -303,11 +403,92 @@ export class SparseComponentStore {
 		if (this.ticks === null) this.ticks = new Uint32Array(this._cap);
 	}
 
+	/** Record a write to `index`, if it is a member. */
+	public stampMember(index: number, tick: number): void {
+		const t = this.ticks;
+		if (t === null || !(this._pos[index] >= 0)) return;
+		t[index] = tick;
+		this.changedTick = tick;
+	}
+
+	/** Record an add over the value of `index`. A tag has no value to replace. */
+	public stampOverwrite(index: number, tick: number): void {
+		if (this._cols.length !== 0) this.stampMember(index, tick);
+	}
+
+	/** Record a write to every member. */
+	public stampMembers(tick: number): void {
+		const t = this.ticks;
+		if (t === null || this._size === 0) return;
+		for (let i = 0; i < this._size; i++) t[this._dense[i]] = tick;
+		this.changedTick = tick;
+	}
+
 	/** Forget every record. A restore replaces the members and their values,
 	 * so a tick that survived it would name a write that never happened. */
 	public resetTicks(): void {
 		if (this.ticks !== null) this.ticks.fill(0);
 		this.changedTick = 0;
+		this.left.length = 0;
+	}
+
+	/** Mark every member as written at `tick`, and as already drained, so
+	 * `sparseChanged` sees a restore and an onSet observer does not. */
+	public stampRestored(tick: number): void {
+		this.resetTicks();
+		this.stampMembers(tick);
+		this.changedTick = tick;
+		this.drainTick = tick;
+	}
+
+	/** Trusts `order` to name each member once. */
+	public orderMembers(order: ArrayLike<number>): void {
+		for (let i = 0; i < order.length; i++) {
+			this._dense[i] = order[i];
+			this._pos[order[i]] = i;
+		}
+	}
+
+	public saveMembers(into?: SavedMembers): SavedMembers {
+		const cap = this._cap;
+		const save: SavedMembers = into ?? {
+			cap: 0,
+			size: 0,
+			pos: this._pos,
+			dense: this._dense,
+			cols: [],
+			ticks: null,
+			marks: [0, 0, 0],
+			left: []
+		};
+		save.cap = cap;
+		save.size = this._size;
+		save.pos = keepPrefix(into?.pos, this._pos, cap);
+		save.dense = keepPrefix(into?.dense, this._dense, this._size);
+		for (let f = 0; f < this._cols.length; f++)
+			save.cols[f] = keepPrefix(save.cols[f], this._cols[f], cap);
+		save.ticks = this.ticks === null ? null : keepPrefix(save.ticks ?? undefined, this.ticks, cap);
+		save.marks = [this.changedTick, this.drainTick, this.lastDrainRun];
+		save.left = this.left.slice();
+		return save;
+	}
+
+	/** `undefined` empties a store that did not exist at the save. */
+	public loadMembers(save: SavedMembers | undefined): void {
+		this.clear();
+		if (save === undefined) return this.resetTicks();
+		const cap = save.cap;
+		putPrefix(this._pos, save.pos, cap);
+		putPrefix(this._dense, save.dense, save.size);
+		for (let f = 0; f < this._cols.length; f++) putPrefix(this._cols[f], save.cols[f], cap);
+		this._size = save.size;
+		if (this.ticks !== null) {
+			this.ticks.fill(0);
+			if (save.ticks !== null) putPrefix(this.ticks, save.ticks, cap);
+		}
+		[this.changedTick, this.drainTick, this.lastDrainRun] = save.marks;
+		this.left.length = 0;
+		for (const id of save.left) this.left.push(id);
 	}
 
 	/** Make `index` a member, growing the columns to fit it. No-op for a
@@ -461,67 +642,22 @@ export function snapshotSparseStores(stores: readonly SparseComponentStore[]): U
  * in the same order (the registration is code, not snapshot state). Each store
  * is cleared first, so restoring is idempotent and drops any pre-existing rows.
  *
- * Throws `SparseRestoreError` on any shape or identity mismatch (store count,
- * field count, schema-hash field identity, an entity index past `MAX_INDEX`,
- * or a truncated or over-long buffer) rather than silently corrupting state.
- * The index bound matters because the columns of a store grow to fit the
- * highest member index, an unvalidated crafted u32 (up to ~4.29e9) would ask
- * for a multi-GB column for each field. */
+ * Trusts `bytes`. Run `assertSparseStores` first on bytes from outside. */
 export function restoreSparseStores(
 	stores: readonly SparseComponentStore[],
 	bytes: Uint8Array
 ): void {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const end = bytes.byteLength;
-	let off = 0;
-
-	const need = (n: number): void => {
-		if (off + n > end) {
-			throw new SparseRestoreError(
-				`sparse snapshot truncated: need ${n} more bytes at offset ${off}, have ${end - off}`
-			);
-		}
-	};
-
-	need(4);
-	const storeCount = view.getUint32(off, true);
-	off += 4;
-	if (storeCount !== stores.length) {
-		throw new SparseRestoreError(
-			`sparse store count mismatch: snapshot=${storeCount}, registered=${stores.length}`
-		);
-	}
-
+	let off = 4;
 	for (let s = 0; s < stores.length; s++) {
 		const store = stores[s];
-		need(SPARSE_STORE_HEADER_BYTES);
-		const fieldCount = view.getUint32(off, true);
-		off += 4;
-		const schemaHash = view.getUint32(off, true);
-		off += 4;
-		const memberCount = view.getUint32(off, true);
-		off += 4;
-		if (fieldCount !== store.fieldNames.length) {
-			throw new SparseRestoreError(
-				`sparse store ${s} field-count mismatch: snapshot=${fieldCount}, registered=${store.fieldNames.length}`
-			);
-		}
-		const expectedHash = schemaFingerprint(store.fieldNames, store.fieldTypes);
-		if (schemaHash !== expectedHash) {
-			throw new SparseRestoreError(
-				`sparse store ${s} schema identity mismatch: snapshot hash=${schemaHash}, registered=${expectedHash} (same field count, different field names or types, likely a registration-order divergence between the snapshot and restore worlds)`
-			);
-		}
+		const fieldCount = store.fieldNames.length;
+		const memberCount = view.getUint32(off + SPARSE_STORE_HEADER_BYTES - 4, true);
+		off += SPARSE_STORE_HEADER_BYTES;
 		store.clear();
 		for (let m = 0; m < memberCount; m++) {
-			need(SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES);
 			const index = view.getUint32(off, true);
-			off += 4;
-			if (index > MAX_INDEX) {
-				throw new SparseRestoreError(
-					`sparse store ${s} member ${m} entity index ${index} exceeds MAX_INDEX (${MAX_INDEX})`
-				);
-			}
+			off += SPARSE_MEMBER_INDEX_BYTES;
 			const row = new Array<number>(fieldCount);
 			for (let f = 0; f < fieldCount; f++) {
 				row[f] = view.getFloat64(off, true);
@@ -530,23 +666,20 @@ export function restoreSparseStores(
 			store.setRawRow(index, row);
 		}
 	}
-
-	if (off !== end) {
-		throw new SparseRestoreError(
-			`sparse snapshot has ${end - off} trailing bytes after the last store (not a canonical encoding)`
-		);
-	}
 }
 
 /** Read-only validation of a `snapshotSparseStores` buffer against the live
- * registry, without mutating any store. Mirrors `restoreSparseStores`'s
- * shape, field-identity, index-bounds and frame checks so `Store.restore` can fail
- * closed on a sparse-registration mismatch before the dense mount overwrites live
- * column data. Throws `SparseRestoreError` on any mismatch or malformed buffer. */
+ * registry, without mutating any store. Throws `SparseRestoreError` on any
+ * shape or identity mismatch (store count, field count, schema-hash field
+ * identity, a member index past `MAX_INDEX`, or a truncated or
+ * over-long buffer). The index bound matters because the columns of a store grow
+ * to fit the highest member index, an unvalidated crafted u32 (up to ~4.29e9)
+ * would ask for a multi-GB column for each field. Returns the member indices of
+ * each store. */
 export function assertSparseStores(
 	stores: readonly SparseComponentStore[],
 	bytes: Uint8Array
-): void {
+): Uint32Array[] {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const end = bytes.byteLength;
 	let off = 0;
@@ -568,6 +701,7 @@ export function assertSparseStores(
 		);
 	}
 
+	const members: Uint32Array[] = [];
 	for (let s = 0; s < stores.length; s++) {
 		const store = stores[s];
 		need(SPARSE_STORE_HEADER_BYTES);
@@ -588,16 +722,19 @@ export function assertSparseStores(
 				`sparse store ${s} schema identity mismatch: snapshot hash=${schemaHash}, registered=${expectedHash} (same field count, different field names or types, likely a registration-order divergence between the snapshot and restore worlds)`
 			);
 		}
+		const rowBytes = SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES;
+		need(memberCount * rowBytes);
+		const indices = new Uint32Array(memberCount);
+		members.push(indices);
 		for (let m = 0; m < memberCount; m++) {
-			need(SPARSE_MEMBER_INDEX_BYTES + fieldCount * F64_BYTES);
 			const index = view.getUint32(off, true);
-			off += 4;
 			if (index > MAX_INDEX) {
 				throw new SparseRestoreError(
 					`sparse store ${s} member ${m} entity index ${index} exceeds MAX_INDEX (${MAX_INDEX})`
 				);
 			}
-			off += fieldCount * F64_BYTES;
+			indices[m] = index;
+			off += rowBytes;
 		}
 	}
 
@@ -606,4 +743,5 @@ export function assertSparseStores(
 			`sparse snapshot has ${end - off} trailing bytes after the last store (not a canonical encoding)`
 		);
 	}
+	return members;
 }

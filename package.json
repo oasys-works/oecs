@@ -257,7 +257,7 @@
 		"fmt:check": "oxfmt --check",
 		"lint": "oxlint",
 		"test:oracle": "vitest run --config bench/net-oracle/vitest.config.ts",
-		"verify": "pnpm fmt:check && pnpm lint && pnpm typecheck && vitest run && pnpm build",
+		"verify": "pnpm fmt:check && pnpm lint && pnpm typecheck && vitest run && pnpm test:oracle && pnpm build",
 		"bench": "vitest bench",
 		"prepublishOnly": "pnpm verify"
 	},

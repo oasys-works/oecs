@@ -18,9 +18,8 @@
  * whatever the number of views. An entity spawned and despawned in one tick
  * never appears, and a published value is the final value of the tick.
  *
- * What this module refuses. Dense components only: a sparse definition is a
- * number at run time, the wrong shape for a cursor and for the dense change
- * feed, so every entry point throws a `TypeError` on one. Joins are out of
+ * What this module refuses. Dense components only: a sparse
+ * component is outside the dense change feed, so every entry point throws a `TypeError` on one. Joins are out of
  * scope: a view subscribes to one component, so a projection that reads a
  * second component goes stale, because no change of that second component
  * republishes the row. A projection that returns a function: a Solid setter
@@ -37,6 +36,8 @@
 
 import { batch, createSignal, type Accessor } from "solid-js";
 import { createStore, type Store } from "solid-js/store";
+import type { DenseOnly, SPARSE_ID_BASE, StorageKind } from "../../core/ecs/component";
+import { DEV } from "../../dev_flag";
 import type {
 	ArchetypeView,
 	Plugin,
@@ -53,8 +54,8 @@ import type {
 
 /**
  * A read cursor over one entity's single-component state, handed to a
- * projection. `field` reads a column under the `"column"` grain, and it reads
- * by id through a cursor under the `"entity"` grain.
+ * projection. `field` reads a column under the `"archetype"` granularity, and it reads
+ * by id through a cursor under the `"entity"` granularity.
  *
  * The cursor is a reused mutable singleton, valid only during the synchronous
  * `project` call for the current row. Read what you need and return. A captured
@@ -71,8 +72,8 @@ export interface RowReader<S extends ComponentSchema> {
  * is the plugin name, which is what keeps two consumers apart. */
 const SOLID_CONSUMER = "solid";
 
-/** Per-component grain of the set half of a view. */
-export type SolidGrain = "entity" | "column";
+/** Per-component granularity of the set half of a view. */
+export type SolidGranularity = "entity" | "archetype";
 
 /** The world surface this plugin adds. */
 export interface SolidPlugin {
@@ -97,10 +98,10 @@ export interface SolidComponentView<V> {
 }
 
 export interface SolidViewOptions<V = unknown> {
-	/** `"entity"` publishes the rows the by-id write paths recorded. `"column"`
+	/** `"entity"` publishes the rows the by-id write paths recorded. `"archetype"`
 	 * republishes every enabled row of an archetype whose column changed, and
 	 * costs the write path nothing. Default `"entity"`. */
-	grain?: SolidGrain;
+	granularity?: SolidGranularity;
 	/** Publish the current enabled members at creation. Default `true`. */
 	seedExisting?: boolean;
 	/** Value equality for each cell, handed to Solid as the signal's `equals`.
@@ -122,8 +123,8 @@ export interface ECSSolid {
 	 * per published entity, and the reader it receives is a reused singleton:
 	 * read what you need and return, never capture it. The projected value must
 	 * not be a function, which a Solid setter reads as an updater. */
-	component<S extends ComponentSchema, V>(
-		def: ComponentDef<S>,
+	component<S extends ComponentSchema, V, K extends StorageKind = StorageKind>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		project: (row: RowReader<S>) => V,
 		opts?: SolidViewOptions<V>
 	): SolidComponentView<V>;
@@ -131,8 +132,12 @@ export interface ECSSolid {
 	 * `{ field: value }` record, with an `eq` that compares those fields. A
 	 * fresh record per published entity, so prefer a scalar projection for a
 	 * high-churn component. */
-	fields<S extends ComponentSchema, const F extends readonly (string & keyof S)[]>(
-		def: ComponentDef<S>,
+	fields<
+		S extends ComponentSchema,
+		const F extends readonly (string & keyof S)[],
+		K extends StorageKind = StorageKind
+	>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		fields: F,
 		opts?: SolidViewOptions<{ [K in F[number]]: number }>
 	): SolidComponentView<{ [K in F[number]]: number }>;
@@ -143,8 +148,12 @@ export interface ECSSolid {
 	 * A store, and not a signal per field: one entity carries a fixed key set,
 	 * a publish writes only the fields that moved, and a reader tracks the
 	 * field it reads. None of that sits on the per-entity path. */
-	singleton<S extends ComponentSchema, const F extends readonly (string & keyof S)[]>(
-		def: ComponentDef<S>,
+	singleton<
+		S extends ComponentSchema,
+		const F extends readonly (string & keyof S)[],
+		K extends StorageKind = StorageKind
+	>(
+		def: ComponentDef<S, K> & DenseOnly<ComponentDef<any, K>>,
 		eid: EntityID,
 		fields: F,
 		opts?: { seedExisting?: boolean }
@@ -162,6 +171,8 @@ interface InstalledView {
 	 * at settle. */
 	readonly pending: Set<EntityID>;
 	publish(run: number): void;
+	/** Make the view equal to the world, whatever it published before. */
+	resync(): void;
 }
 
 /**
@@ -181,7 +192,7 @@ class CursorRowReader<S extends ComponentSchema> implements RowReader<S> {
 }
 
 /**
- * Reader over one archetype's columns, the column grain's row sweep. `bind`
+ * Reader over one archetype's columns, the archetype view's row sweep. `bind`
  * drops the previous column cache, so a field read after the first row of an
  * archetype is a map lookup and an array index.
  */
@@ -208,14 +219,16 @@ class ColumnRowReader<S extends ComponentSchema> implements RowReader<S> {
 	}
 }
 
+// Typed by the core constant, because a value import adds a chunk to the bundle.
+const FIRST_SPARSE_ID: typeof SPARSE_ID_BASE = 128;
+
 /** The component id of a dense definition, or a fault naming the call.
  *
- * A sparse definition is a number at run time and a dense one is a callable
- * carrying `id`. The types keep them apart and the runtime cannot, so an
- * untyped call site reaches this. */
+ * The types refuse a sparse definition, so only an untyped call site reaches
+ * this with one. */
 function denseCid(def: unknown, api: string): number {
 	const id = (def as { id?: unknown } | null | undefined)?.id;
-	if (typeof id !== "number") {
+	if (typeof id !== "number" || id >= FIRST_SPARSE_ID) {
 		throw new TypeError(
 			`${api}: the definition is not a dense component, got ${String(def)}. Pass a dense component definition`
 		);
@@ -231,6 +244,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 
 	private readonly _owner: SolidViews;
 	private readonly _changes: ChangeFeed;
+	private readonly _store: PluginHost["store"];
 	private readonly _def: ComponentDef<S>;
 	private readonly _project: (row: RowReader<S>) => V;
 	private readonly _cursor: ReadonlyComponentCursor<S>;
@@ -256,18 +270,19 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		cid: number,
 		def: ComponentDef<S>,
 		project: (row: RowReader<S>) => V,
-		grain: SolidGrain,
+		granularity: SolidGranularity,
 		eq: ((a: V, b: V) => boolean) | undefined
 	) {
 		this._owner = owner;
 		this._changes = host.changes;
+		this._store = host.store;
 		this.cid = cid;
 		this._def = def;
 		this._project = project;
-		this.wantsSet = grain === "entity";
+		this.wantsSet = granularity === "entity";
 		this._cursor = host.world.cursorRead(def);
 		this._entityReader = new CursorRowReader<S>(this._cursor);
-		this._columnReader = grain === "column" ? new ColumnRowReader<S>(def) : null;
+		this._columnReader = granularity === "archetype" ? new ColumnRowReader<S>(def) : null;
 		// A cell also holds `undefined`, which the caller's `eq` never sees. The
 		// identity compare in front answers the absent-to-absent case and leaves
 		// `eq` the two-value case it was written for. Built once for the view.
@@ -275,16 +290,18 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 			eq === undefined
 				? undefined
 				: (a, b) => a === b || (a !== undefined && b !== undefined && eq(a, b));
-		// Everything the seed publishes is current, so the column grain starts
+		// Everything the seed publishes is current, so the archetype view starts
 		// above every stamp the plane already holds. A baseline of zero would
 		// republish each archetype the world ever touched at the first settle.
-		this._baseline = host.store.changeTick;
+		this._baseline = host.store.advanceChangeTick() - 1;
 		const [keys, setKeys] = createSignal<readonly EntityID[]>([]);
 		this.keys = keys;
 		this._setKeys = setKeys as unknown as (value: readonly EntityID[]) => void;
 	}
 
 	cell(id: EntityID): Accessor<V | undefined> {
+		// The call refuses a value that is no id.
+		if (DEV) this._changes.hasComponent(id, this._def);
 		let get = this._cellGet.get(id);
 		if (get === undefined) {
 			const seed = this._values.get(id);
@@ -315,20 +332,16 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	publish(run: number): void {
 		if (this._columnReader !== null) {
 			this._changes.forEachChangedArchetype(this.cid, this._baseline, this._onArchetype);
-			// A stamp equal to `run` came from this pass, so the next one leaves it
-			// alone. A host write between frames stamps above `run` and is reported.
-			this._baseline = run;
+			// The publish closes its tick, so a later write stamps above it.
+			this._baseline = this._store.advanceChangeTick() - 1;
 		} else {
 			const res = this._changes.drainSet(this.cid, run);
-			// A scanned row sits inside the enabled partition of a live archetype,
-			// so it is alive, a member and enabled by construction.
-			const scanned = res.scanned;
-			for (let i = 0; i < scanned.length; i++) this._publishOne(scanned[i]);
-			const listed = res.listed;
-			for (let i = 0; i < listed.length; i++) {
-				const eid = listed[i];
-				if (this._isPublishable(eid)) this._publishOne(eid);
-			}
+			// An observer can have taken the entity away since the drain.
+			const { scanned, listed } = res;
+			for (let i = 0; i < scanned.length; i++)
+				if (this._isPublishable(scanned[i])) this._publishOne(scanned[i]);
+			for (let i = 0; i < listed.length; i++)
+				if (this._isPublishable(listed[i])) this._publishOne(listed[i]);
 		}
 		if (this.pending.size !== 0) {
 			this.pending.forEach(this._resolvePending);
@@ -337,13 +350,19 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._flushKeys();
 	}
 
+	resync(): void {
+		for (const eid of this._values.keys()) if (!this._isPublishable(eid)) this._deleteOne(eid);
+		this.pending.clear();
+		this.seed();
+	}
+
 	dispose(): void {
 		if (this._disposed) return;
 		this._disposed = true;
 		this._owner._remove(this);
 	}
 
-	/** One archetype of the column grain. Bound once, so the sweep allocates no
+	/** One archetype of the archetype view. Bound once, so the sweep allocates no
 	 * closure per tick. */
 	private readonly _onArchetype = (arch: ArchetypeView): void => {
 		const reader = this._columnReader!;
@@ -457,17 +476,11 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	publish(run: number): void {
-		const res = this._changes.drainSet(this.cid, run);
-		const scanned = res.scanned;
+		const { scanned, listed } = this._changes.drainSet(this.cid, run);
 		let hit = false;
 		for (let i = 0; i < scanned.length; i++) if (scanned[i] === this._eid) hit = true;
-		if (!hit) {
-			const listed = res.listed;
-			for (let i = 0; i < listed.length; i++) {
-				if (listed[i] === this._eid && this._isPublishable()) hit = true;
-			}
-		}
-		if (hit) this._publish();
+		for (let i = 0; i < listed.length; i++) if (listed[i] === this._eid) hit = true;
+		if (hit && this._isPublishable()) this._publish();
 		if (this.pending.size !== 0) {
 			if (this.pending.has(this._eid)) {
 				if (this._isPublishable()) this._publish();
@@ -475,6 +488,12 @@ class SingletonView<S extends ComponentSchema, V extends object>
 			}
 			this.pending.clear();
 		}
+	}
+
+	resync(): void {
+		this.pending.clear();
+		if (this._isPublishable()) this._publish();
+		else this._reset();
 	}
 
 	dispose(): void {
@@ -508,11 +527,23 @@ class SolidViews implements ECSSolid {
 	private readonly _host: PluginHost;
 	private readonly _views: InstalledView[] = [];
 	private readonly _byCid = new Map<number, InstalledView[]>();
+	private _settled = false;
 
 	constructor(host: PluginHost) {
 		this._host = host;
 		host.changes.addStructuralHook(this._onStructural);
 		host.onSettle(this._onSettle);
+		host.store.onTransact(() => {
+			this._settled = false;
+			return () => {
+				if (this._settled) this._resync();
+			};
+		});
+		host.store.onRestore(() => this._resync());
+	}
+
+	private _resync(): void {
+		batch(() => this._views.forEach((view) => view.resync()));
 	}
 
 	component<S extends ComponentSchema, V>(
@@ -527,7 +558,7 @@ class SolidViews implements ECSSolid {
 			cid,
 			def,
 			project,
-			opts.grain ?? "entity",
+			opts.granularity ?? "entity",
 			opts.eq
 		);
 		this._add(view);
@@ -566,7 +597,7 @@ class SolidViews implements ECSSolid {
 			cid,
 			def,
 			project,
-			opts.grain ?? "entity",
+			opts.granularity ?? "entity",
 			eq
 		);
 		this._add(view);
@@ -670,6 +701,7 @@ class SolidViews implements ECSSolid {
 	private readonly _onSettle = (run: number): void => {
 		if (this._views.length === 0) return;
 		this._run = run;
+		this._settled = true;
 		batch(this._publishAll);
 	};
 }

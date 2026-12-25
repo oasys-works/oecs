@@ -55,6 +55,8 @@ export interface BoundArchetype {
 	/** Where this archetype's descriptor starts, so the enabled row count can be
 	 * re-read each frame without another walk. */
 	readonly descriptorOff: number;
+	/** How many rows each bound column has room for. */
+	readonly rowCapacity: number;
 	/** A typed array over each declared column, spanning the whole archetype.
 	 * Empty for a wasm kernel, which addresses bytes instead. */
 	readonly views: ColumnView[];
@@ -97,6 +99,7 @@ export function bindArchetypes(
 	specs: Int32Array,
 	include: Uint32Array,
 	exclude: Uint32Array | null,
+	anyOf: Uint32Array | null,
 	wantViews: boolean
 ): BoundArchetype[] {
 	const dv = new DataView(buffer);
@@ -113,9 +116,10 @@ export function bindArchetypes(
 			continue;
 		}
 		let matches = true;
+		let overlap = 0;
 		for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
 			const mask = dv.getUint32(off + ARCHETYPE_DESCRIPTOR_OFFSETS.component_mask + w * 4, true);
-			if ((mask & include[w]) !== include[w]) {
+			if ((mask & include[w]) >>> 0 !== include[w]) {
 				matches = false;
 				break;
 			}
@@ -123,8 +127,9 @@ export function bindArchetypes(
 				matches = false;
 				break;
 			}
+			if (anyOf !== null) overlap |= mask & anyOf[w];
 		}
-		if (!matches) {
+		if (!matches || (anyOf !== null && overlap === 0)) {
 			off = next;
 			continue;
 		}
@@ -154,7 +159,7 @@ export function bindArchetypes(
 				found++;
 			}
 		}
-		if (found === wantCount) out.push({ descriptorOff: off, views, offsets });
+		if (found === wantCount) out.push({ descriptorOff: off, rowCapacity, views, offsets });
 		off = next;
 	}
 	return out;

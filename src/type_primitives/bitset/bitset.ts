@@ -162,6 +162,18 @@ export class BitSet {
 		return h;
 	}
 
+	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+	public compare(other: BitSet): number {
+		const a = this.words;
+		const b = other.words;
+		for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+			const x = (a[i] ?? 0) >>> 0;
+			const y = (b[i] ?? 0) >>> 0;
+			if (x !== y) return x < y ? -1 : 1;
+		}
+		return 0;
+	}
+
 	/** Iterate all set bits via lowest-set-bit extraction. */
 	public forEach(fn: (bit: number) => void): void {
 		const words = this.words;

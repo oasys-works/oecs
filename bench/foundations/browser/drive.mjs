@@ -31,6 +31,7 @@
  * the webkit build Playwright ships is the closest thing this driver can start
  * without one.
  */
+import "../../record-probe.mjs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { writeFileSync } from "node:fs";

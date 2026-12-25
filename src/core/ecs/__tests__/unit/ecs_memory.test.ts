@@ -12,7 +12,6 @@ import { Store } from "../../store";
 import type { EntityID } from "../../entity";
 import {
 	resolveECSMemory,
-	DEFAULT_ECS_CAP_BYTES,
 	BUDGET_GROWTH_HEADROOM,
 	BUDGET_DEFAULT_BYTES_PER_ENTITY
 } from "../../ecs_memory";
@@ -23,6 +22,7 @@ import {
 	growableSabAllocator,
 	heapArrayBufferAllocator,
 	ENTITY_INDEX_DEFAULT_CAPACITY,
+	STORE_MAX_BYTE_OFFSET,
 	ENTITY_INDEX_BYTES_PER_SLOT,
 	type InPlaceBufferAllocator
 } from "../../../store";
@@ -42,11 +42,11 @@ function expectInvalid(fn: () => unknown, fragment: string): void {
 }
 
 describe("resolveECSMemory, axis A: how big", () => {
-	it("defaults: 256 MiB cap, 1024 columns, full entity-index reservation", () => {
+	it("defaults: the most that a store can address, 1024 columns, full entity-index reservation", () => {
 		const plan = resolveECSMemory();
 		expect(plan.source).toBe("heap");
 		expect(plan.sizing).toBe("default");
-		expect(plan.capBytes).toBe(DEFAULT_ECS_CAP_BYTES);
+		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 		expect(plan.columnCapacity).toBe(DEFAULT_COLUMN_CAPACITY);
 		expect(plan.entityIndexCapacity).toBe(ENTITY_INDEX_DEFAULT_CAPACITY);
 		expect(plan.allocator.isInPlace).toBe(true);
@@ -57,7 +57,7 @@ describe("resolveECSMemory, axis A: how big", () => {
 		const plan = resolveECSMemory({ columnCapacity: 64 });
 		expect(plan.sizing).toBe("default");
 		expect(plan.columnCapacity).toBe(64);
-		expect(plan.capBytes).toBe(DEFAULT_ECS_CAP_BYTES);
+		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 	});
 
 	it("entities: derives columns, entity index, and cap", () => {
@@ -136,7 +136,7 @@ describe("resolveECSMemory, axis B: what backs it", () => {
 	it("heap (the default): a plain ArrayBuffer, never a SharedArrayBuffer", () => {
 		const plan = resolveECSMemory({ backing: "heap" });
 		expect(plan.source).toBe("heap");
-		expect(plan.capBytes).toBe(DEFAULT_ECS_CAP_BYTES);
+		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 		expect(plan.allocator.isInPlace).toBe(true);
 		expect(plan.wasmMemory).toBeNull();
 		const buf = plan.allocator(1024);
@@ -147,7 +147,7 @@ describe("resolveECSMemory, axis B: what backs it", () => {
 	it("shared: a SharedArrayBuffer backing", () => {
 		const plan = resolveECSMemory({ backing: "shared" });
 		expect(plan.source).toBe("shared");
-		expect(plan.capBytes).toBe(DEFAULT_ECS_CAP_BYTES);
+		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 		expect(plan.allocator.isInPlace).toBe(true);
 		expect(plan.allocator(1024)).toBeInstanceOf(SharedArrayBuffer);
 	});
@@ -161,13 +161,13 @@ describe("resolveECSMemory, axis B: what backs it", () => {
 	});
 
 	// The Memory hides its own `maximum` from JS, and the store must still
-	// promise it writes only inside its span. So this arm takes a declared cap
-	// and falls back to the default.
+	// promise it writes only inside its span. So this arm takes a declared cap,
+	// and without one the plan reports none.
 	it("wasm (bring-your-own): accepts a shared Memory and takes maxBytes as the cap", () => {
 		const memory = new WebAssembly.Memory({ initial: 2, maximum: 64, shared: true });
 		const plan = resolveECSMemory({ backing: { wasm: { memory } } });
 		expect(plan.wasmMemory).toBe(memory);
-		expect(plan.capBytes).toBe(DEFAULT_ECS_CAP_BYTES);
+		expect(plan.capBytes).toBeNull();
 
 		const declared = resolveECSMemory({ maxBytes: 8 * MiB, backing: { wasm: { memory } } });
 		expect(declared.capBytes).toBe(8 * MiB);

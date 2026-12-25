@@ -19,9 +19,10 @@
  * the note above `DeclaredBundleOrDef` before changing an annotation here.
  ***/
 
+import { assertDenseDef } from "./query";
 import type { Store } from "./store";
 import type { FrameTraceSink } from "./frame_trace";
-import type { EntityID } from "./entity";
+import type { EntityID, StoredEntity } from "./entity";
 import { entityNotAliveError } from "./entity";
 import { componentLabel } from "./debug_names";
 import type {
@@ -29,19 +30,25 @@ import type {
 	AttachValuesArg,
 	BundleOrDef,
 	SchemaOf,
+	SparseComponentDef,
+	ComponentSchema,
 	FieldValues
 } from "./component";
-import { bundleDef, bundleValues } from "./component";
-import type { SparseComponentDef, SparseSchemaOf } from "./sparse_store";
-import type { RelationDef } from "./relation";
+import {
+	bundleDef,
+	bundleValues,
+	isSparseDef,
+	SPARSE_ID_BASE,
+	type DenseOnly,
+	type HasDense
+} from "./component";
+import type { RelationDef, TargetOf } from "./relation";
 import type {
 	SystemAccess,
 	DeclaredRead,
 	DeclaredWrite,
 	DeclaredAdd,
 	DeclaredRemove,
-	DeclaredSparseRead,
-	DeclaredSparseWrite,
 	DeclaredRelationRead,
 	DeclaredRelationWrite,
 	DeclaredResourceRead,
@@ -51,6 +58,7 @@ import type {
 import {
 	createCursor,
 	createRef,
+	rememberRow,
 	createSparseCursor,
 	type ComponentCursor,
 	type ComponentRef,
@@ -71,6 +79,20 @@ import { ECSError, ECS_ERROR } from "./utils/error";
 import { dispatchTrace } from "./dispatch_trace";
 import { accessCheck } from "./access_check";
 import { DEV } from "../../dev_flag";
+
+export function sparseCursor<S extends ComponentSchema>(
+	store: Store,
+	def: SparseComponentDef,
+	write: boolean
+): ComponentCursor<S> {
+	return createSparseCursor<S>(
+		store.sparseFieldNames(def),
+		store.sparseAccessorColumns(def),
+		store.sparseCursorCheck(def, write),
+		write ? store.sparseTickPlane(def) : null,
+		write ? store : null
+	);
+}
 
 /**
  * A `BundleOrDef` whose def is constrained to the enclosing system's declared
@@ -133,6 +155,11 @@ export type DeclaredBundleOrDef<D> = [D] extends [unknown]
 export class Commands<out A extends SystemAccess = SystemAccess> {
 	constructor(private readonly _store: Store) {}
 
+	/** @internal Whether an add of `def` to `entityId` waits for the flush. */
+	public hasPendingAdd(entityId: EntityID, def: ComponentDef): boolean {
+		return this._store.hasPendingAdd(entityId, def);
+	}
+
 	/** Spawn from bundles. The create is immediate, so the id returns now. The
 	 *  component attaches are deferred to the phase flush, so until that flush the
 	 *  entity exists in its empty and partial archetype and a query running later in
@@ -140,15 +167,26 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 	 *  `ctx.commands.spawn()` followed by `ctx.commands.add`. A fully deferred
 	 *  id-reservation spawn, à la Bevy, is a separate follow-up.) */
 	public spawn(...items: DeclaredBundleOrDef<A["add"]>[]): EntityID {
-		const e = this._store.createEntity();
-		if (DEV) this._store.trace?.commandQueued("spawn", e, null);
-		for (let i = 0; i < items.length; i++) {
-			const def = bundleDef(items[i]);
-			if (DEV) accessCheck.assertAdd(def);
-			this._store.addComponentDeferred(e, def, bundleValues(items[i]));
+		const store = this._store;
+		const adds = store.openAdds();
+		let e: EntityID;
+		try {
+			for (let i = 0; i < items.length; i++) {
+				const def = bundleDef(items[i]);
+				if (DEV) accessCheck.assertAdd(def);
+				store.queueSpawnAdd(def, bundleValues(items[i]));
+			}
+			e = store.spawnDeferred(adds);
+		} catch (error) {
+			store.dropAdds(adds);
+			throw error;
+		}
+		if (DEV) {
+			store.trace?.commandQueued("spawn", e, null);
 			// Trace each attach like `add` does, the queued adds are what the
 			// flush drains, so a sink reconstructing the frame sees all of them.
-			if (DEV) this._store.trace?.commandQueued("add", e, def.id);
+			for (let i = 0; i < items.length; i++)
+				store.trace?.commandQueued("add", e, bundleDef(items[i]).id);
 		}
 		return e;
 	}
@@ -183,13 +221,21 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 			if (DEV) this._store.trace?.commandQueued("add", entityId, def.id);
 			return this;
 		}
-		for (let i = 0; i < items.length; i++) {
-			const item = items[i] as BundleOrDef;
-			const def = bundleDef(item);
-			if (DEV) accessCheck.assertAdd(def);
-			this._store.addComponentDeferred(entityId, def, bundleValues(item));
-			if (DEV) this._store.trace?.commandQueued("add", entityId, def.id);
+		const adds = this._store.openAdds();
+		try {
+			for (let i = 0; i < items.length; i++) {
+				const item = items[i] as BundleOrDef;
+				const def = bundleDef(item);
+				if (DEV) accessCheck.assertAdd(def);
+				this._store.addComponentDeferred(entityId, def, bundleValues(item));
+			}
+		} catch (error) {
+			this._store.dropAdds(adds);
+			throw error;
 		}
+		if (DEV)
+			for (let i = 0; i < items.length; i++)
+				this._store.trace?.commandQueued("add", entityId, bundleDef(items[i] as BundleOrDef).id);
 		return this;
 	}
 
@@ -218,7 +264,7 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 
 	/** Buffer `entityId` to be disabled at the phase flush (idempotent).
 	 * Deferred because a toggle is an in-archetype row swap, which would corrupt
-	 * a `forEach` SoA loop iterating that archetype if applied mid-system (it
+	 * a `forEachArchetype` SoA loop iterating that archetype if applied mid-system (it
 	 * reorders the dense columns being read). A disabled entity is excluded from
 	 * default queries. Opt back in per query with `.includeDisabled()`. The
 	 * immediate read is `ctx.isDisabled`. */
@@ -273,6 +319,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.advanceChangeTick();
 	}
 
+	/** @internal */
+	public get changeTick(): number {
+		return this._store.changeTick;
+	}
+
 	/** @internal Copy every archetype's live row count into its descriptor.
 	 * The schedule calls it before it dispatches a system to a compute backend,
 	 * because a module reads the copy and a mutation earlier in the phase leaves
@@ -294,12 +345,23 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		this.commands = new Commands<A>(_store);
 	}
 
-	public isAlive(entityId: EntityID): boolean {
+	public isAlive(entityId: EntityID): boolean;
+	public isAlive(entityId: StoredEntity): entityId is EntityID;
+	public isAlive(entityId: StoredEntity): boolean {
 		return this._store.isAlive(entityId);
 	}
 
-	public hasComponent(entityId: EntityID, def: ComponentDef): boolean {
+	// No sparse branch in here: V8 stops peeling a loop over this call with one,
+	// and each test then costs a third more.
+	public hasComponent<D extends ComponentDef<any>>(
+		entityId: EntityID,
+		def: D & HasDense<D>
+	): boolean {
 		return this._store.hasComponent(entityId, def);
+	}
+
+	public hasSparse(entityId: EntityID, def: SparseComponentDef<any>): boolean {
+		return this._store.hasSparse(entityId, def);
 	}
 
 	public getField<D extends ComponentDef<any>>(
@@ -312,21 +374,31 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("ctx.getField", entityId, componentLabel(def));
 		}
-		const arch = this._store.resolveEntity(entityId);
+		const id = def.id;
+		if (id >= SPARSE_ID_BASE)
+			return this._store.getSparseField(entityId, def as SparseComponentDef, field);
+		const arch = this._store.resolveLiveEntity("ctx.getField", entityId);
 		const row = this._store.resolvedRow;
-		return arch.readField(row, def.id, field);
+		return arch.readField(row, id, field);
 	}
 
 	/** Total sibling of {@link getField}, mirroring `ecs.tryGetField`. It reads
 	 * `undefined` when the entity is dead or doesn't hold
-	 * the component, instead of a dev throw or a prod garbage read. The safe way
+	 * the component, instead of a throw. The safe way
 	 * to probe-and-read in one call: `ctx.tryGetField(e, Health, "current") ?? 0`. */
 	public tryGetField<D extends ComponentDef<any>>(
 		entityId: EntityID,
 		def: D & DeclaredRead<A, D>,
 		field: string & keyof SchemaOf<D>
 	): number | undefined {
-		if (DEV) accessCheck.assertRead(def);
+		if (DEV) {
+			accessCheck.assertRead(def);
+			if (!this._store.isAlive(entityId)) return undefined;
+		}
+		if (isSparseDef(def))
+			return this._store.hasSparse(entityId, def)
+				? this._store.getSparseField(entityId, def, field)
+				: undefined;
 		if (!this._store.hasComponent(entityId, def)) return undefined;
 		const arch = this._store.resolveEntity(entityId);
 		const row = this._store.resolvedRow;
@@ -343,7 +415,12 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("ctx.setField", entityId, componentLabel(def));
 		}
-		const arch = this._store.resolveEntity(entityId);
+		if (isSparseDef(def)) {
+			if (DEV) accessCheck.assertWrite(def);
+			this._store.setSparseField(entityId, def, field, value);
+			return;
+		}
+		const arch = this._store.resolveLiveEntity("ctx.setField", entityId);
 		const row = this._store.resolvedRow;
 		// `getColumnMut` (mutable) invokes `accessCheck.assertWrite` under DEV,
 		// so setField doesn't need a separate check.
@@ -371,7 +448,13 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("ctx.updateField", entityId, componentLabel(def));
 		}
-		const arch = this._store.resolveEntity(entityId);
+		if (isSparseDef(def)) {
+			if (DEV) accessCheck.assertWrite(def);
+			const value = fn(this._store.getSparseField(entityId, def, field));
+			this._store.setSparseField(entityId, def, field, value);
+			return value;
+		}
+		const arch = this._store.resolveLiveEntity("ctx.updateField", entityId);
 		const row = this._store.resolvedRow;
 		const next = fn(arch.readField(row, def.id, field));
 		const col = arch.getColumnMut(def, field, this._store.changeTick);
@@ -381,18 +464,17 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	}
 
 	/**
-	 * Record an entity as changed for a component's per-entity `onSet` observer.
+	 * Record an entity as changed, as `setField` does, without a write.
 	 * The SoA write idiom, `const { x } = cols.mut(D); x[i] = v` in a tight
 	 * loop, bypasses the engine, which never sees the per-element writes, so a
 	 * per-entity `onSet` consumer records the row by hand. This is the by-id
 	 * form: a call, a resolve and a list push per row. The row form,
-	 * `cols.ticks(D)[i] = cols.tick`, is one store per row, and the one to
-	 * reach for inside a chunk loop. No-op for components without a
-	 * per-entity onSet observer. `setField`, `ref` and a cursor record on
-	 * their own.
+	 * `cols.ticksMut(D)[i] = cols.tick`, is one store per row, and the one to
+	 * reach for inside a chunk loop. Without row ticks, `changed()` still sees
+	 * the archetype. `setField`, `ref` and a cursor record on their own.
 	 */
 	public markChanged(entityId: EntityID, def: ComponentDef): void {
-		if (this._store.anyDirtyTracked) this._store.noteSetEntity(def, entityId);
+		this._store.noteSetEntity(def, entityId);
 	}
 
 	/**
@@ -404,10 +486,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 * so the record is conservative, as the archetype stamp is. See ref.ts.
 	 */
 	public ref<D extends ComponentDef<any>>(
-		def: D & DeclaredWrite<A, D>,
+		def: D & DeclaredWrite<A, D> & DenseOnly<D>,
 		entityId: EntityID
 	): ComponentRef<SchemaOf<D>> {
 		if (DEV) {
+			assertDenseDef(def, "ctx.ref");
 			accessCheck.assertWrite(def);
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("ctx.ref", entityId, componentLabel(def));
@@ -423,7 +506,9 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		arch.changedTick[def.id] = this._store.changeTick;
 		if (this._store.anyDirtyTracked) this._store.noteSet(def.id as number, arch, row, entityId);
 		// ! safe in prod (dev guard above): accessorColumns is populated for every component with fields in this archetype
-		return createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		const ref = createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
+		return ref;
 	}
 
 	/**
@@ -435,10 +520,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 * written through a deliberate cast. See ref.ts.
 	 */
 	public refRead<D extends ComponentDef<any>>(
-		def: D & DeclaredRead<A, D>,
+		def: D & DeclaredRead<A, D> & DenseOnly<D>,
 		entityId: EntityID
 	): ReadonlyComponentRef<SchemaOf<D>> {
 		if (DEV) {
+			assertDenseDef(def, "ctx.refRead");
 			accessCheck.assertRead(def);
 			if (!this._store.isAlive(entityId))
 				throw entityNotAliveError("ctx.refRead", entityId, componentLabel(def));
@@ -452,7 +538,9 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 				{ component: def.id, entity: entityId }
 			);
 		// ! safe in prod (dev guard above): accessorColumns is populated for every component with fields in this archetype
-		return createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		const ref = createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
+		return ref;
 	}
 
 	/**
@@ -468,7 +556,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 *   const p = ctx.cursor(Pos);
 	 *   for (const e of hits) { p.at(e); p.x += p.y * dt; }
 	 *
-	 * Mutable: every `at()` stamps the change tick. Still prefer `forEachChunk` when
+	 * Mutable: every `at()` stamps the change tick. Still prefer `forEachColumns` when
 	 * a query can express the entity set, a cursor removes the per-entity
 	 * allocation, not the per-entity archetype resolution.
 	 */
@@ -476,6 +564,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		def: D & DeclaredWrite<A, D>
 	): ComponentCursor<SchemaOf<D>> {
 		if (DEV) accessCheck.assertWrite(def);
+		if (isSparseDef(def)) return sparseCursor<SchemaOf<D>>(this._store, def, true);
 		return createCursor<SchemaOf<D>>(
 			this._store.componentFieldNames(def),
 			this._store.cursorBinder(def, true)
@@ -488,6 +577,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		def: D & DeclaredRead<A, D>
 	): ReadonlyComponentCursor<SchemaOf<D>> {
 		if (DEV) accessCheck.assertRead(def);
+		if (isSparseDef(def)) return sparseCursor<SchemaOf<D>>(this._store, def, false);
 		return createCursor<SchemaOf<D>>(
 			this._store.componentFieldNames(def),
 			this._store.cursorBinder(def, false)
@@ -511,78 +601,33 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	// Immediate, not deferred: a sparse add and remove causes no archetype
 	// transition and no row reallocation, so it's safe to apply mid-system.
 	// It cannot invalidate a dense query's iteration the way a structural
-	// change would. Field reads and writes mirror `getField` and `setField`.
+	// change would. `ctx.commands` defers the same change to the phase flush.
 	//
 	// Sharp edge of the immediacy: it is not safe during `forEachEntity` over
 	// a query whose driving sparse term is the one being mutated, the immediate
 	// add and remove edits the live key array under the walk (see `forEachEntity`).
 	// Buffer such edits and apply after.
 	//
-	// Access-checked under `DEV` against the system's `sparseReads` and
-	// `sparseWrites` declarations: `addSparse`, `removeSparse` and
-	// `setSparseField` require a write term, and `getSparseField` a read term (a
-	// write implies a read). `hasSparse` is
-	// unchecked, mirroring `hasComponent`. Sparse ids live in their own id
-	// space, so the check keys the dedicated sparse sets, never the dense ones.
+	// Access-checked under `DEV`: both require the component in `writes`.
 
 	/** Tags take no values argument. Valued schemas require a complete one. */
 	public addSparse<D extends SparseComponentDef<any>>(
 		entityId: EntityID,
-		def: D & DeclaredSparseWrite<A, D>,
-		...values: AttachValuesArg<SparseSchemaOf<D>>
+		def: D & DeclaredWrite<A, D>,
+		...values: AttachValuesArg<SchemaOf<D>>
 	): this {
-		if (DEV) accessCheck.assertSparseWrite(def);
+		if (DEV) accessCheck.assertWrite(def);
 		this._store.addSparse(entityId, def, values[0] as Record<string, number> | undefined);
 		return this;
 	}
 
 	public removeSparse<D extends SparseComponentDef<any>>(
 		entityId: EntityID,
-		def: D & DeclaredSparseWrite<A, D>
+		def: D & DeclaredWrite<A, D>
 	): this {
-		if (DEV) accessCheck.assertSparseWrite(def);
+		if (DEV) accessCheck.assertWrite(def);
 		this._store.removeSparse(entityId, def);
 		return this;
-	}
-
-	public hasSparse(entityId: EntityID, def: SparseComponentDef): boolean {
-		return this._store.hasSparse(entityId, def);
-	}
-
-	public getSparseField<D extends SparseComponentDef<any>>(
-		entityId: EntityID,
-		def: D & DeclaredSparseRead<A, D>,
-		field: string & keyof SparseSchemaOf<D>
-	): number {
-		if (DEV) accessCheck.assertSparseRead(def);
-		return this._store.getSparseField(entityId, def, field);
-	}
-
-	public setSparseField<D extends SparseComponentDef<any>>(
-		entityId: EntityID,
-		def: D & DeclaredSparseWrite<A, D>,
-		field: string & keyof SparseSchemaOf<D>,
-		value: number
-	): void {
-		if (DEV) accessCheck.assertSparseWrite(def);
-		this._store.setSparseField(entityId, def, field, value);
-	}
-
-	/** A cursor over a sparse component, the sparse sibling of {@link cursor}
-	 * and the fastest read by id in a system: `at()` writes the entity index and
-	 * a field access is one load. Mutable. Declare the component in
-	 * `sparseWrites`. See `ECS.sparseCursor`. */
-	public sparseCursor<D extends SparseComponentDef<any>>(
-		def: D & DeclaredSparseWrite<A, D>
-	): ComponentCursor<SparseSchemaOf<D>> {
-		if (DEV) accessCheck.assertSparseWrite(def);
-		return createSparseCursor<SparseSchemaOf<D>>(
-			this._store.sparseFieldNames(def),
-			this._store.sparseAccessorColumns(def),
-			this._store.sparseCursorCheck(def, true),
-			this._store.sparseTickPlane(def),
-			this._store
-		);
 	}
 
 	/** Whether the sparse component of `entityId` changed since the previous
@@ -591,24 +636,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 * (`ecs.trackRows(def)`, or an entity-level `onSet`), and throws
 	 * `ROW_TICKS_NOT_TRACKED` without them. A non-member reads `false`. */
 	public sparseChanged<D extends SparseComponentDef<any>>(
-		def: D & DeclaredSparseRead<A, D>,
+		def: D & DeclaredRead<A, D>,
 		entityId: EntityID
 	): boolean {
-		if (DEV) accessCheck.assertSparseRead(def);
+		if (DEV) accessCheck.assertRead(def);
 		return this._store.sparseTickOf(def, entityId) > this.lastRunTick;
-	}
-
-	/** Read-only {@link sparseCursor}. Declare the component in `sparseReads`.
-	 * Advisory only, same caveat as `ctx.cursorRead`. */
-	public sparseCursorRead<D extends SparseComponentDef<any>>(
-		def: D & DeclaredSparseRead<A, D>
-	): ReadonlyComponentCursor<SparseSchemaOf<D>> {
-		if (DEV) accessCheck.assertSparseRead(def);
-		return createSparseCursor<SparseSchemaOf<D>>(
-			this._store.sparseFieldNames(def),
-			this._store.sparseAccessorColumns(def),
-			this._store.sparseCursorCheck(def, false)
-		) as ReadonlyComponentCursor<SparseSchemaOf<D>>;
 	}
 
 	// --- Relations (sparse (relation, target) pairs) ---
@@ -637,9 +669,14 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	/** Remove a `(R, tgt)` pair from `src`. For multi, omitting `tgt` removes all. */
 	public removeRelation<D extends RelationDef>(
 		src: EntityID,
+		def: D & DeclaredRelationWrite<A, D>
+	): this;
+	public removeRelation<D extends RelationDef>(
+		src: EntityID,
 		def: D & DeclaredRelationWrite<A, D>,
-		tgt?: EntityID
-	): this {
+		tgt: StoredEntity
+	): this;
+	public removeRelation(src: EntityID, def: RelationDef, tgt?: StoredEntity): this {
 		if (DEV) accessCheck.assertRelationWrite(def);
 		this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);
 		return this;
@@ -649,28 +686,41 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	public targetOf<D extends RelationDef<"exclusive">>(
 		src: EntityID,
 		def: D & DeclaredRelationRead<A, D>
-	): EntityID | undefined {
+	): TargetOf<D> | undefined {
 		if (DEV) accessCheck.assertRelationRead(def);
-		return this._store.requireRelations("ctx.targetOf").targetOf(src, def);
+		return this._store.requireRelations("ctx.targetOf").targetOf(src, def) as
+			| TargetOf<D>
+			| undefined;
 	}
 
 	/** All targets of `src` under `R`, ascending by id. */
 	public targetsOf<D extends RelationDef>(
 		src: EntityID,
 		def: D & DeclaredRelationRead<A, D>
-	): EntityID[] {
+	): TargetOf<D>[] {
 		if (DEV) accessCheck.assertRelationRead(def);
-		return this._store.requireRelations("ctx.targetsOf").targetsOf(src, def);
+		return unsafeCast<TargetOf<D>[]>(
+			this._store.requireRelations("ctx.targetsOf").targetsOf(src, def)
+		);
 	}
 
 	/** Sources pointing at `tgt` under `R` (the reverse index), ascending by id.
 	 * `(entity, def)` order, matching `targetOf` and `targetsOf`. */
 	public sourcesOf<D extends RelationDef>(
-		tgt: EntityID,
+		tgt: StoredEntity,
 		def: D & DeclaredRelationRead<A, D>
 	): EntityID[] {
 		if (DEV) accessCheck.assertRelationRead(def);
 		return this._store.requireRelations("ctx.sourcesOf").sourcesOf(tgt, def);
+	}
+
+	public forEachSource<D extends RelationDef>(
+		tgt: StoredEntity,
+		def: D & DeclaredRelationRead<A, D>,
+		cb: (src: EntityID) => void
+	): void {
+		if (DEV) accessCheck.assertRelationRead(def);
+		this._store.requireRelations("ctx.forEachSource").forEachSource(tgt, def, cb);
 	}
 
 	/** Whether `src` holds any pair under `R`. */

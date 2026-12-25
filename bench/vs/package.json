@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Head-to-head benchmark deps. Local investigation tooling; not part of the package.",
   "dependencies": {
-    "@lastolivegames/becsy": "^0.15.5",
+    "@lastolivegames/becsy": "0.16.1",
     "bitecs": "0.4.0",
     "harmony-ecs": "0.0.12",
     "koota": "^0.6.6",

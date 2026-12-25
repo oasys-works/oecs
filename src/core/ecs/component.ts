@@ -95,12 +95,12 @@ export type AttachValuesArg<S extends ComponentSchema> =
 
 /** Maps schema fields to their specific typed array columns. */
 export type ColumnsForSchema<S extends ComponentSchema> = {
-	readonly [K in keyof S]: TagToTypedArray[S[K]];
+	readonly [K in keyof S]: ReadonlyColumn;
 };
 
 /**
  * Mutable sibling of `ColumnsForSchema`, the field-keyed column group handed
- * back by `forEachChunk`'s `cols.mut(def)` (no `readonly`, since the whole point
+ * back by `forEachColumns`'s `cols.mut(def)` (no `readonly`, since the whole point
  * is in-place writes). The change-tick is stamped once when the group is
  * resolved, so the per-row loop is plain typed-array indexing.
  */
@@ -110,6 +110,9 @@ export type MutableColumnsForSchema<S extends ComponentSchema> = {
 
 // Phantom slot carrying the schema outside the call signature (see ComponentDef).
 declare const __schema: unique symbol;
+declare const __storage: unique symbol;
+
+export type StorageKind = "dense" | "sparse";
 
 /**
  * A component handle. **Callable**: `Pos({ x, y })` produces a `Bundle` (omitted
@@ -136,11 +139,47 @@ declare const __schema: unique symbol;
  *
  * Build one with `createComponentDef`. Never construct by hand.
  */
-export interface ComponentDef<S extends ComponentSchema = ComponentSchema> {
-	(...values: ValuesArg<S>): Bundle<S>;
+export interface ComponentDef<
+	S extends ComponentSchema = ComponentSchema,
+	K extends StorageKind = StorageKind
+> {
+	(...values: ValuesArg<S>): Bundle<S, K>;
 	readonly id: ComponentID;
 	readonly [__schema]?: [S];
+	readonly [__storage]?: K;
 }
+
+export type DenseComponentDef<S extends ComponentSchema = ComponentSchema> = ComponentDef<
+	S,
+	"dense"
+>;
+
+export type SparseComponentDef<S extends ComponentSchema = ComponentSchema> = ComponentDef<
+	S,
+	"sparse"
+>;
+
+// Equal to STORE_DESCRIPTOR_COMPONENT_LIMIT, so no sparse id is a mask bit.
+export const SPARSE_ID_BASE = 128;
+
+export function isSparseDef(def: ComponentHandle): def is SparseComponentDef {
+	return (def.id as number) >= SPARSE_ID_BASE;
+}
+
+export function sparseIdOf(def: SparseComponentDef): number {
+	return (def.id as number) - SPARSE_ID_BASE;
+}
+
+// The inner test drops `any`, which every branch would accept.
+export type SparseIn<D> =
+	D extends SparseComponentDef<any> ? ([D] extends [DenseComponentDef<any>] ? never : D) : never;
+
+export type DenseOnly<
+	D,
+	M extends string = "a sparse component has no columns, use forEachEntity with a cursor"
+> = [SparseIn<D>] extends [never] ? unknown : [M];
+
+export type HasDense<D> = DenseOnly<D, "ask hasSparse about a sparse component">;
 
 /**
  * Recover a def's schema type: `SchemaOf<typeof Pos>` is `{x:"f64", y:"f64"}`.
@@ -153,7 +192,7 @@ export type SchemaOf<D> = D extends ComponentDef<infer S extends ComponentSchema
 /**
  * `unknown` if `D` is one of the query's declared terms, else an error tuple,
  * the query-seam sibling of system.ts's `DeclaredRead`.
- * `Query.forEachChunk`'s cursor and `ArchetypeView`'s column
+ * `Query.forEachColumns`'s cursor and `ArchetypeView`'s column
  * accessors intersect this into their `def` parameter so fetching a component
  * that is not a term of the iterating query fails to compile (previously
  * caught only by the dev-mode access check, and only when the system's
@@ -167,8 +206,10 @@ export type DeclaredQueryTerm<Defs extends readonly ComponentDef<any>[], D> = [D
 	? unknown
 	: ["component is not a term of this query, add it with .and(...)", D];
 
-/** Options bag accepted by `registerComponent` and `registerSparseComponent`. */
-export interface ComponentRegisterOptions {
+/** Options bag accepted by `registerComponent`. */
+export interface ComponentRegisterOptions<K extends StorageKind = StorageKind> {
+	/** `"sparse"` keeps values by entity index, so its memory follows the highest index. */
+	readonly storage?: K;
 	/** Debug label for diagnostics, errors then read `'Pos' (component 5)`
 	 * instead of `component 5`. Never affects behaviour, layout, or hashing. */
 	readonly name?: string;
@@ -182,7 +223,7 @@ export interface ComponentRegisterOptions {
  * every `ComponentDef<S>` is assignable to `ComponentHandle` because it carries
  * `.id`. Use it wherever only the id is read.
  */
-export type ComponentHandle = { readonly id: ComponentID };
+export type ComponentHandle = { readonly id: ComponentID; readonly [__storage]?: StorageKind };
 
 // ── Callable bundles ───────────────────────────────────────────
 // A `Bundle` pairs a component def with the values to write. A `BundleOrDef` is
@@ -201,17 +242,22 @@ const NO_VALUES = Object.freeze({});
  * The single cast bridges the function value to the branded handle type, the
  * `.id` is installed at runtime by `defineProperty` (the branded-ID boundary).
  */
-export function createComponentDef<S extends ComponentSchema>(id: ComponentID): ComponentDef<S> {
-	const def = ((values?: Partial<FieldValues<S>>): Bundle<S> => ({
+export function createComponentDef<S extends ComponentSchema, K extends StorageKind = StorageKind>(
+	id: ComponentID
+): ComponentDef<S, K> {
+	const def = ((values?: Partial<FieldValues<S>>): Bundle<S, K> => ({
 		def,
 		values: values ?? NO_VALUES
-	})) as unknown as ComponentDef<S>;
+	})) as unknown as ComponentDef<S, K>;
 	Object.defineProperty(def, "id", { value: id, enumerable: false });
 	return def;
 }
 
-export interface Bundle<S extends ComponentSchema = ComponentSchema> {
-	readonly def: ComponentDef<S>;
+export interface Bundle<
+	S extends ComponentSchema = ComponentSchema,
+	K extends StorageKind = StorageKind
+> {
+	readonly def: ComponentDef<S, K>;
 	// Partial, an omitted field zero-fills at attach (`writeFields`'s `?? 0`),
 	// so a bundle need not carry every field.
 	readonly values: Partial<FieldValues<S>>;
@@ -228,8 +274,8 @@ export type BundleOrDef<S extends ComponentSchema = ComponentSchema> = Bundle<S>
  * mapper for `StrictBundles`. */
 export type StrictBundle<T> = T extends ComponentDef
 	? T
-	: T extends { def: ComponentDef<infer S> }
-		? Bundle<S>
+	: T extends { def: ComponentDef<infer S, infer K> }
+		? Bundle<S, K>
 		: never;
 
 /** Mapped tuple over a bundle-or-def varargs list, each element re-checked
@@ -254,10 +300,10 @@ export type DefsOf<Items extends readonly BundleOrDef[]> = {
 
 /** Pair a component def with field values to attach. Omitted fields zero-fill.
  * A tag def takes no values (see `ValuesArg`). */
-export function bundle<S extends ComponentSchema>(
-	def: ComponentDef<S>,
+export function bundle<S extends ComponentSchema, K extends StorageKind>(
+	def: ComponentDef<S, K>,
 	...values: ValuesArg<S>
-): Bundle<S> {
+): Bundle<S, K> {
 	return { def, values: (values as [Partial<FieldValues<S>>?])[0] ?? NO_VALUES };
 }
 

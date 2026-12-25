@@ -35,7 +35,6 @@ describe("component debug names", () => {
 			reads: [Pos],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

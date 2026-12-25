@@ -25,6 +25,7 @@ node bench/vs/vs.mjs --null       # calibrate first: each ratio must show approx
 node bench/vs/vs.mjs --rounds 10  # make the comparison (a multiple of the number of entries, now ten)
 node bench/vs/probe-query.mjs     # find if the cost is the loop or the acquisition of the query
 node bench/vs/probe-oecs.mjs      # find why oecs is slow for access by id and for fragmented data
+node bench/vs/probe-ref-shapes.mjs    # compare `refRead` with a cursor over several shapes
 node bench/vs/probe-sparse-iter.mjs   # find where the `oecs-sparse` entry loses the iteration rows
 node bench/vs/probe-sparse-spawn.mjs  # find where the `oecs-sparse` entry loses the spawn row
 ```
@@ -170,9 +171,7 @@ would make the difference in this row larger, and not smaller. The case keeps th
 sequential form. `bench/suite.mjs` measures the same paths in the same
 sequence, and `cases.mjs` exists to be comparable with it.
 
-But the layout does not explain the full difference. Run `bench/run.mjs access/` to
-get the cost of each path, for a component with two `f64` fields. This is the order,
-from the fastest to the slowest:
+But the layout does not explain the full difference. Three paths read a field by id:
 
 1. `ecs.cursorRead(Pos).at(id).x`
 2. `ecs.refRead(Pos, id).x`
@@ -184,17 +183,35 @@ difference between them is not the layout:
 - `getField` finds the archetype, the row **and the name of the field** at each
   call. `probe-fieldname.mjs` measures the operation to find the name alone. That
   operation is the largest part of the cost, and a flat `Int32Array` in its place
-  is much cheaper.
-- `refRead` finds the archetype and the row one time for each entity. But it makes
-  an object for each entity, and that allocation costs as much as the operation it
-  removes.
+  is much cheaper. This path is the slowest of the three.
+- `refRead` finds the archetype and the row one time for each entity. It makes an
+  object for each entity.
 - A **cursor** finds the archetype and the row one time for each entity, and it
-  allocates nothing. Therefore it is much faster than the other two.
+  allocates nothing.
+
+No one order holds for `refRead` and a cursor. `probe-ref-shapes.mjs` measures both
+on the package artifact, each shape in a new process. The values are ns for each read:
+
+| shape | `refRead` | cursor |
+| --- | --- | --- |
+| one component, 1 field | 2.2 | 2.6 |
+| one component, 2 fields | 3.3 | 3.6 |
+| 64 archetypes, mixed ids | 3.0 | 2.8 |
+| the object is kept outside the loop | 6.4 | 3.4 |
+| 24 components at one read site | 2.3 | 6.7 |
+
+- The engine removes the object of a ref that stays in the loop. Then `refRead` is not slower.
+- A ref that leaves the loop is a true allocation. It costs about 3 ns more than a cursor.
+- 24 cursors at one read site cost more than 24 refs. The probe does not find the cause.
+
+`bench/run.mjs access/` shows `refRead` at two times the cost of a cursor. That bundle
+keeps the dev guards, and the engine does not remove the object there. Do not rank
+the two paths with it.
 
 This row measured `getField` before. That was the incorrect path for a comparison.
 The rule of this file is that each library uses the method that its own
 documentation recommends. The bitECS library puts its column outside the loop. A
-cursor is the equivalent, and it made this row much faster.
+cursor is the equivalent, and it made this row much faster than `getField`.
 
 The iteration rows show the other effect of the same layout. The libraries that use
 the entity id as the index need memory in proportion to the highest entity id. The
@@ -212,18 +229,20 @@ It gives the caller an array of tuples for each archetype. It makes no cursor.
 
 ## The two sparse rows that need an explanation
 
-**`iter2`, the `oecs-sparse` entry: the driver of `forEachEntity` is the cost, and not the
-layout.** `probe-sparse-iter.mjs` runs the entry, then the same driver with an empty callback.
-It then runs a loop over the member list of `Pos` with the filters the query keeps. It then
-runs the same loop without the filters. The empty callback costs about as much as the real
-one. So the body of `forEachSparseMatch` is the loss. It pays for the loops over the term
-lists, and for the read of the generation. It also composes an id for each entity. The loop
-with no filter ties bitECS, wolf and piecs. So the gather through the id list is not the loss.
-A loop that keeps the filters of the query recovers about half, and it stays far behind those
-three libraries. Their query returns a member list. The library keeps that list up to date on
-each add and remove. A filter at each entity cannot reach that. A tighter iteration form
-closes half of the gap. The rest needs a member list that the world maintains for the
-intersection. The other option is a walk over one store with no dense term.
+**`iter2`, the `oecs-sparse` entry: the query filters are the cost, not the layout.**
+`probe-sparse-iter.mjs` splits the cost:
+
+- The empty callback costs the same as a hand loop with the same filters. The driver is at its floor.
+- Each filter that the loop drops saves time: the dense and enabled checks, then the `Vel` check.
+- The loop with no filter ties bitECS, wolf and piecs. The gather through the id list is not the cost.
+
+Those libraries keep a member list for each query. They update it on each add and remove. A
+filter for each entity cannot reach that. To close the gap, the world must keep a member list
+for the intersection. The other option is a walk over one store with no dense term.
+
+The driver had walked the term lists for each entity. A fast path for one or two sparse terms
+removed that. `iter2` went from 9.10 ns to 7.86 ns, and `iter_frag` from 5.45 ns to 4.58 ns.
+No position in the table changed.
 
 **`spawn`, the `oecs-sparse` entry: the row build by field name is the cost, and not the number
 of calls.** `probe-sparse-spawn.mjs` spawns the `Slot` template alone, then with one `addSparse`,

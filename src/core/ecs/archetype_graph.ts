@@ -52,8 +52,9 @@ export interface ArchetypeGraphHost {
 	/** Row capacity for a new archetype's column region. */
 	readonly initialCapacity: () => number;
 	/** Extend the SAB with the new archetypes' column regions (one call for
-	 * the whole batch, the bulk path's O(N²)→O(N) win). */
-	readonly extendStore: (specs: ArchetypeSpec[]) => void;
+	 * the whole batch, the bulk path's O(N²)→O(N) win). In the same step, make the
+	 * room that `room` asks for in archetypes that exist, and `slots` entity slots. */
+	readonly extendStore: (specs: ArchetypeSpec[], room?: readonly RowRoom[], slots?: number) => void;
 	/** Materialise the `Archetype` over the live column store and attach the
 	 * store's grow handler. */
 	readonly materialize: (
@@ -66,25 +67,64 @@ export interface ArchetypeGraphHost {
 	readonly fanIntoQueries: (archetype: Archetype) => void;
 }
 
+/** `rows` more rows for `arch`. */
+export interface RowRoom {
+	readonly arch: Archetype;
+	readonly rows: number;
+}
+
+function canonicalPosition(
+	length: number,
+	at: (index: number) => Archetype,
+	archetype: Archetype
+): number {
+	let low = 0;
+	let high = length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		const order = at(middle).mask.compare(archetype.mask);
+		if (DEV && order === 0) {
+			throw new ECSError(
+				ECS_ERROR.COMPONENT_INDEX_INVARIANT,
+				`archetype ${archetype.id as number} holds the same components as archetype ${at(middle).id as number}`
+			);
+		}
+		if (order < 0) low = middle + 1;
+		else high = middle;
+	}
+	return low;
+}
+
+export function insertCanonical(list: Archetype[], archetype: Archetype): void {
+	list.splice(
+		canonicalPosition(list.length, (i) => list[i], archetype),
+		0,
+		archetype
+	);
+}
+
+/** `capacity` doubled until it holds `rows`. */
+export function doubledCapacity(capacity: number, rows: number): number {
+	if (rows <= capacity) return capacity;
+	let doubled = capacity > 0 ? capacity : 1;
+	while (doubled < rows) doubled *= 2;
+	return doubled;
+}
+
 export class ArchetypeGraph {
 	/** All archetypes, indexed by `ArchetypeID` (ids are minted monotonically
 	 * and never removed). Store's flush loops hoist this array to a local. */
 	public readonly archetypes: Archetype[] = [];
-	/** Inverted index: ComponentID → ascending list of ArchetypeIDs that contain
-	 * that component. Indexed positionally by component id (a small, dense id
-	 * space, 0..STORE_DESCRIPTOR_COMPONENT_LIMIT-1), so a lookup is an array
-	 * index, not a Map hash. Used by `getMatchingArchetypes` to start the
-	 * superset scan from the smallest bucket. Each bucket is a plain push-only
-	 * array. Not a Set, and deliberately does not dedup: a (component,
-	 * archetype) pair can be inserted here at most once (see the "no duplicate
-	 * pair" invariant on `_install`), so there is nothing for a Set
-	 * to collapse. Archetypes are never removed from a Store, so buckets only
-	 * grow, in ascending archetype-id order, which is canonical order,
-	 * exploited by `forEachChangedArchetype` to skip a sort. */
+	/** The same archetypes in canonical order, by component mask. An id records
+	 * when an archetype appeared, and a rewind does not undo that, so everything
+	 * a user can see follows this order. */
+	public readonly ordered: Archetype[] = [];
+	/** Inverted index: ComponentID → the ids of the archetypes that hold it, in
+	 * canonical order. Indexed by component id. A new archetype replaces the
+	 * bucket and never edits it, so a walk over one stays valid. */
 	public readonly componentIndex: ArchetypeID[][] = [];
 	// Hash-bucketed lookup: BitSet.hash() → ArchetypeID[] for deduplication
 	private readonly _archetypeMap: Map<number, ArchetypeID[]> = new Map();
-	private _nextArchetypeId = 0;
 
 	private readonly _host: ArchetypeGraphHost;
 
@@ -114,7 +154,7 @@ export class ArchetypeGraph {
 		const existingId = this._lookup(mask, hash);
 		if (existingId !== null) return existingId;
 
-		const id = asArchetypeId(this._nextArchetypeId++);
+		const id = asArchetypeId(this.archetypes.length);
 		const layouts = this._createLayouts(mask);
 
 		// Extend the SAB to carry the new archetype's column region (Store-side
@@ -140,14 +180,23 @@ export class ArchetypeGraph {
 	 * Masks already in the map are skipped. Returns the resolved
 	 * `ArchetypeID` per input mask in input order, callers that don't need
 	 * the ids can ignore the return value.
+	 *
+	 * `rows` is the room for new rows that the archetype of mask `i` needs, and
+	 * `slots` the entity slots that the caller needs. The store makes all of it or
+	 * nothing.
 	 */
-	public getOrCreateFromMasks(masks: readonly BitSet[]): ArchetypeID[] {
+	public getOrCreateFromMasks(
+		masks: readonly BitSet[],
+		rows?: (i: number, arch: Archetype | null) => number,
+		slots = 0
+	): ArchetypeID[] {
 		const out: ArchetypeID[] = new Array(masks.length);
 		const newMasks: BitSet[] = [];
 		const newHashes: number[] = [];
 		const newLayouts: ArchetypeColumnLayout[][] = [];
 		const newIds: ArchetypeID[] = [];
 		const outIndices: number[] = [];
+		const room: RowRoom[] = [];
 
 		// Pass 1: classify, existing vs. new. Existing get their id straight
 		// from the lookup. New ones get a fresh id and queued specs.
@@ -157,6 +206,8 @@ export class ArchetypeGraph {
 			const found = this._lookup(mask, hash);
 			if (found !== null) {
 				out[i] = found;
+				const arch = this.archetypes[found];
+				if (rows !== undefined) room.push({ arch, rows: rows(i, arch) });
 				continue;
 			}
 			// Also skip duplicates within the input, the second occurrence
@@ -171,7 +222,7 @@ export class ArchetypeGraph {
 			}
 			if (dup) continue;
 
-			const id = asArchetypeId(this._nextArchetypeId++);
+			const id = asArchetypeId(this.archetypes.length + newMasks.length);
 			newMasks.push(mask);
 			newHashes.push(hash);
 			newLayouts.push(this._createLayouts(mask));
@@ -180,25 +231,36 @@ export class ArchetypeGraph {
 			outIndices.push(i);
 		}
 
-		if (newMasks.length === 0) return out;
+		if (newMasks.length === 0 && room.length === 0 && slots === 0) return out;
 
 		const newSpecs: ArchetypeSpec[] = new Array(newMasks.length);
+		const initial = this._host.initialCapacity();
 		for (let i = 0; i < newMasks.length; i++) {
+			const needed = newLayouts[i].length > 0 ? (rows?.(outIndices[i], null) ?? 0) : 0;
 			newSpecs[i] = storeSpecFromLayouts(
 				newIds[i],
 				newMasks[i],
 				newLayouts[i],
-				this._host.initialCapacity()
+				doubledCapacity(initial, needed)
 			);
 		}
 
 		// One extend covers every new archetype's column region, existing
 		// rows get copied forward once, not once per new archetype.
-		this._host.extendStore(newSpecs);
+		this._host.extendStore(newSpecs, room, slots);
 		for (let i = 0; i < newMasks.length; i++) {
 			this._install(newIds[i], newMasks[i], newLayouts[i], newHashes[i]);
 		}
 		return out;
+	}
+
+	public has(mask: BitSet): boolean {
+		return this.find(mask) !== null;
+	}
+
+	public find(mask: BitSet): Archetype | null {
+		const id = this._lookup(mask, mask.hash());
+		return id === null ? null : this.archetypes[id];
 	}
 
 	/** Hash-bucketed mask → ArchetypeID lookup. Null when the mask isn't planted. */
@@ -209,6 +271,17 @@ export class ArchetypeGraph {
 			if (this.archetypes[bucket[i]].mask.equals(mask)) return bucket[i];
 		}
 		return null;
+	}
+
+	/** The columns `mask` gets here, or `null` when it names a component that is
+	 * not registered. */
+	public layoutsFor(mask: BitSet): ArchetypeColumnLayout[] | null {
+		const metas = this._host.componentMetas();
+		let known = true;
+		mask.forEach((bit) => {
+			if (metas[bit] === undefined) known = false;
+		});
+		return known ? this._createLayouts(mask) : null;
 	}
 
 	/** Walk the mask's set bits and resolve each non-tag component to its
@@ -261,33 +334,20 @@ export class ArchetypeGraph {
 		//   2. `_install` is the sole writer of `componentIndex`, and runs
 		//      exactly once per archetype id: its only callers
 		//      (`getOrCreateFromMask` and `getOrCreateFromMasks`)
-		//      mint a fresh monotonic `_nextArchetypeId` and pre-check
+		//      mint the next id and pre-check
 		//      `_lookup`, so an id is never re-installed.
 		//   3. The multiplicity that does exist in the data model, a source with
 		//      many relation targets, is held out of the mask, on the
 		//      sparse and relation id spaces, precisely because a 128-bit
 		//      mask cannot express a duplicate. So it never reaches this index.
-		// Ids are minted monotonically and installed in order, so each bucket stays
-		// sorted ascending by construction, i.e. canonical archetype order, which
-		// lets `forEachChangedArchetype` iterate without re-sorting. The
-		// `DEV` guard collapses all three points into one loud check: a push
-		// that isn't strictly ascending means the invariant broke (a second writer,
-		// or a re-installed id).
 		mask.forEach((bit) => {
-			const componentId = bit as number;
-			let bucket = this.componentIndex[componentId];
-			if (bucket === undefined) {
-				bucket = [];
-				this.componentIndex[componentId] = bucket;
-			}
-			if (DEV && bucket.length > 0 && (id as number) <= (bucket[bucket.length - 1] as number)) {
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_INDEX_INVARIANT,
-					`componentIndex bucket for component ${componentId} received archetype ${id as number} out of ascending order (last = ${bucket[bucket.length - 1] as number}). Buckets are duplicate-free and ascending by construction (see install). This means install ran twice for an id, or a second writer of componentIndex was introduced.`
-				);
-			}
-			bucket.push(id);
+			const bucket = this.componentIndex[bit as number] ?? [];
+			const at = canonicalPosition(bucket.length, (i) => this.archetypes[bucket[i]], archetype);
+			const next = bucket.slice();
+			next.splice(at, 0, id);
+			this.componentIndex[bit as number] = next;
 		});
+		insertCanonical(this.ordered, archetype);
 
 		// Push new archetype into any registered query whose masks it satisfies
 		// (a host seam, the store routes it to `QueryRegistry`). No epoch bump.

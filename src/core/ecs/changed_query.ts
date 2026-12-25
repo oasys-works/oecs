@@ -13,8 +13,8 @@
  ***/
 
 import type { ArchetypeView } from "./archetype";
-import { _setIterAllRows } from "./archetype";
-import type { ComponentDef } from "./component";
+import { allRowsOf } from "./archetype";
+import type { ComponentDef, DenseOnly } from "./component";
 import type { Query } from "./query";
 import { ChunkColumns } from "./chunk_columns";
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -69,27 +69,29 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		return new ChangedQuery(this._query.optional(...defs), this._changedIds);
 	}
 
-	public forEach(cb: (arch: ArchetypeView<Defs>) => void): void {
-		// Mirror Query.forEach's include-disabled handling: publish the
-		// all-rows flag so the SoA loop's `arch.entityCount` spans disabled rows.
-		// Cold branch split out to keep the flag dance off the inlined hot body.
+	public forEachArchetype(
+		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
+	): void;
+	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
+		// Mirror Query.forEachArchetype's include-disabled handling.
 		if (this._query.includesDisabled) {
-			this._forEachIncludeDisabled(cb);
+			this._forEachAllRows(cb);
 			return;
 		}
-		// Default path: inline `_forEachInner`'s body rather than delegate,
-		// for the same reason as `Query.forEach`. This is a megamorphic call site
+		// Default path: its own body, not a shared delegate,
+		// for the same reason as `Query.forEachArchetype`. This is a megamorphic call site
 		// V8 will not inline through, so the delegate hop is a real per-call cost.
-		// Keep byte-identical to `_forEachInner`. Do not re-introduce the hop.
+		// Do not re-introduce the hop.
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
 		if (DEV) {
 			// A changed-query loop is still iterating the underlying query, so it must
-			// publish the same optional scope `Query.forEach` does, otherwise
+			// publish the same optional scope `Query.forEachArchetype` does, otherwise
 			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
 			// no-scope branch and the `.optional(T)` gate never fires here.
 			// Dev-only. Prod runs the bare loop below byte-for-byte.
+			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
@@ -122,28 +124,17 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		}
 	}
 
-	/** The chunk form of `forEach`: the changed archetypes, as column groups.
+	/** The chunk form of `forEachArchetype`: the changed archetypes, as column groups.
 	 * The row grain sits inside: `cols.ticksRead(def)` is the row tick column,
 	 * and a row above `cols.since` changed since the previous run of the
 	 * system. `def` needs row ticks (`ecs.trackRows`). Same include-disabled
-	 * handling as `Query.forEachChunk`. */
-	public forEachChunk(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
-		if (this._query.includesDisabled) {
-			const prev = _setIterAllRows(true);
-			try {
-				this._forEachChunkInner(cb);
-			} finally {
-				_setIterAllRows(prev);
-			}
-			return;
-		}
-		this._forEachChunkInner(cb);
-	}
-
-	/** @internal, the body of `forEachChunk`: `Query._forEachChunkInner` with
-	 * the change-tick filter of `forEach` in front of each archetype. */
-	private _forEachChunkInner(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
+	 * handling as `Query.forEachColumns`. */
+	public forEachColumns(
+		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
+	): void;
+	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
 		const q = this._query;
+		const all = q.includesDisabled;
 		const view = new ChunkColumns<Defs>();
 		view.tick = q.changeTick();
 		view.since = q.lastRunTick();
@@ -152,17 +143,18 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		const archs = q.nonEmptyArchs();
 		const ids = this._changedIds;
 		if (DEV) {
-			q.assertDenseOnly("changed().forEachChunk");
+			q.assertDenseOnly("changed().forEachColumns");
 			accessCheck.enterOptionalScope(q.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
 					for (let j = 0; j < ids.length; j++) {
 						if (arch.changedTick[ids[j]] > lastTick) {
-							view.arch = arch;
+							view["_arch"] = arch;
+							view.arch = all ? allRowsOf(arch) : arch;
 							arch.iterDepth++;
 							try {
-								cb(view, arch.entityCount);
+								cb(view, all ? arch.length : arch.enabledCount);
 							} finally {
 								arch.iterDepth--;
 							}
@@ -179,39 +171,27 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			const arch = archs[i];
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
-					view.arch = arch;
-					cb(view, arch.entityCount);
+					view["_arch"] = arch;
+					view.arch = all ? allRowsOf(arch) : arch;
+					cb(view, all ? arch.length : arch.enabledCount);
 					break;
 				}
 			}
 		}
 	}
 
-	/** @internal, cold `includeDisabled` wrapper, split out of `forEach`
-	 * so the all-rows flag dance stays out of the inlined hot body. */
-	private _forEachIncludeDisabled(cb: (arch: ArchetypeView<Defs>) => void): void {
-		const prev = _setIterAllRows(true);
-		try {
-			this._forEachInner(cb);
-		} finally {
-			_setIterAllRows(prev);
-		}
-	}
-
-	/** @internal, the `includeDisabled` delegate for `forEach`. The
-	 * default path inlines this body directly into `forEach` to dodge a
-	 * megamorphic delegate hop. This copy survives only for the rare all-rows
-	 * path, which needs the `_setIterAllRows` `finally` wrap. */
-	private _forEachInner(cb: (arch: ArchetypeView<Defs>) => void): void {
+	/** @internal, `forEachArchetype` for an `includeDisabled` query. */
+	private _forEachAllRows(cb: (arch: ArchetypeView<Defs>) => void): void {
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
 		if (DEV) {
 			// A changed-query loop is still iterating the underlying query, so it must
-			// publish the same optional scope `Query.forEach` does, otherwise
+			// publish the same optional scope `Query.forEachArchetype` does, otherwise
 			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
 			// no-scope branch and the `.optional(T)` gate never fires here.
 			// Dev-only. Prod runs the bare loop below byte-for-byte.
+			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
@@ -220,7 +200,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 						if (arch.changedTick[ids[j]] > lastTick) {
 							arch.iterDepth++;
 							try {
-								cb(arch);
+								cb(allRowsOf(arch));
 							} finally {
 								arch.iterDepth--;
 							}
@@ -237,7 +217,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			const arch = archs[i];
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
-					cb(arch);
+					cb(allRowsOf(arch));
 					break;
 				}
 			}

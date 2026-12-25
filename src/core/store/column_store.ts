@@ -43,7 +43,13 @@ import {
 	layoutDescriptorRegionBytes,
 	writeLayoutDescriptorRegion
 } from "./descriptor";
-import { DEFAULT_SAB_ALLOCATOR, type BufferAllocator } from "./allocator";
+import {
+	STORE_MAX_BYTE_OFFSET,
+	foreignPages,
+	DEFAULT_SAB_ALLOCATOR,
+	StoreCapExceededError,
+	type BufferAllocator
+} from "./allocator";
 import { COMMAND_RING_DEFAULT_CAPACITY_SLOTS } from "./command_ring";
 import { ENTITY_INDEX_DEFAULT_CAPACITY } from "./entity_index";
 import { EVENT_RING_DEFAULT_CAPACITY_SLOTS } from "./event_ring";
@@ -152,25 +158,10 @@ export function columnKey(componentId: number, fieldId: number): number {
 	return (componentId << 16) | fieldId;
 }
 
-/** First byte offset the SAB layout math cannot represent: 2³¹.
- *
- * `alignUp` rounds with `& ~(align-1)`, and JS bitwise operators coerce
- * their operands to **signed** 32-bit integers (`ToInt32`). Once an offset
- * reaches 2³¹ the result wraps to a negative number (or, for some inputs, a
- * misaligned positive one), which then flows straight into
- * `new Uint8Array(buffer, byte_off, …)`, either a thrown `RangeError` deep in
- * the TypedArray ctor or, worse, a silently wrong view overlapping another
- * column. The 256 MiB default allocator cap (`growableSabAllocator`) keeps
- * a real world far below this, but the cap is tunable
- * and callers are invited to raise it for bigger worlds, so the layout step
- * guards the hard 2³¹ ceiling explicitly rather than relying on the policy
- * cap to stay in front of it. */
-export const STORE_MAX_BYTE_OFFSET = 2 ** 31;
-
 /** Thrown when a SAB column layout would place an offset at or beyond
  * {@link STORE_MAX_BYTE_OFFSET} (2³¹), past which the signed-32-bit bitwise
  * `alignUp` can no longer produce correct offsets. This is a hard ceiling,
- * not the (tunable, much lower) 256 MiB allocator cap. */
+ * not the (tunable) allocator cap. */
 export class StoreLayoutOverflowError extends Error {
 	constructor(byteOff: number) {
 		super(
@@ -433,6 +424,8 @@ export interface CreateColumnStoreOptions {
 	 * `STORE_BASE_ALIGNMENT`, so every column keeps the alignment its type tag
 	 * needs. */
 	readonly storeBase?: number;
+	/** The first byte that a layout may use, relative to the base. The header stays below it. */
+	readonly layoutFloor?: number;
 }
 
 /** Every store base must be a multiple of this. The widest column element is 8
@@ -478,6 +471,8 @@ export interface ColumnStoreInternal extends ColumnStore {
 	 * N-th archetype grow with N. Absent on a record that predates the cache
 	 * (a store from `growColumnStore`), and then summed one time on demand. */
 	readonly _usedDescriptorBytes?: number;
+	/** A lost worker may still write below this, see `moveColumns`. */
+	readonly _layoutFloor?: number;
 }
 
 /** The descriptor-region bytes that `archetypes` use. */
@@ -501,6 +496,11 @@ export function isColumnStoreInternal(store: ColumnStore): store is ColumnStoreI
 		typeof s._allocator === "function" &&
 		typeof s._reservedDescriptorBytes === "number"
 	);
+}
+
+/** Whether something else added a page to the backing between these two bytes. */
+export function holdsForeignPage(allocator: BufferAllocator, start: number, end: number): boolean {
+	return foreignPages(allocator).some(([from, to]) => start < to && end > from);
 }
 
 /** Allocate a backing sized for `specs` plus `options.storeBase`, write the
@@ -532,7 +532,7 @@ export function createColumnStore(
 	const storeBase = options.storeBase ?? 0;
 	assertStoreBase(storeBase);
 	const regionOffsets = {} as Record<StoreRegionOffsetField, number>;
-	let cursor = STORE_HEADER_BYTES;
+	let cursor = STORE_HEADER_BYTES + alignUp(options.layoutFloor ?? 0, STORE_BASE_ALIGNMENT);
 	for (let i = 0; i < STORE_PREFIX_REGIONS.length; i++) {
 		const region = STORE_PREFIX_REGIONS[i];
 		const bytes = region.sizeFromOptions(options);
@@ -584,6 +584,13 @@ export function createColumnStore(
 
 	// The allocator reserves the base as well as the span. Everything below the
 	// base belongs to whoever else shares the backing.
+	if (holdsForeignPage(allocator, storeBase, storeBase + totalBytes)) {
+		throw new StoreCapExceededError(
+			`the store must be one piece of ${totalBytes} bytes from byte ${storeBase}, and something else added pages to the memory there. Give the memory more initial pages`,
+			storeBase + totalBytes,
+			null
+		);
+	}
 	const buffer = allocator(storeBase + totalBytes);
 	const view = new DataView(buffer, storeBase);
 
@@ -641,7 +648,8 @@ export function createColumnStore(
 		// Carry the headroom policy with the store so the realloc slow path
 		// (`optionsFromOld`) can re-reserve the same margin.
 		_reservedDescriptorBytes: options.reservedDescriptorBytes ?? 0,
-		_usedDescriptorBytes: usedDescriptorBytes(archetypes)
+		_usedDescriptorBytes: usedDescriptorBytes(archetypes),
+		_layoutFloor: options.layoutFloor
 	};
 	return store;
 }

@@ -59,6 +59,15 @@ export class ResourceRegistry {
 		this._values.delete(key);
 	}
 
+	/** Saves which value each key holds, and not the inside of a value. */
+	public save(): () => void {
+		const saved = [...this._values];
+		return () => {
+			this._values.clear();
+			for (const [key, value] of saved) this._values.set(key, value);
+		};
+	}
+
 	public has(key: symbol): boolean {
 		return this._values.has(key);
 	}

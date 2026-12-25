@@ -194,8 +194,8 @@ const world = root.ECS.create({ plugins: [observers()] });
 const Tag = world.registerTag();
 const Other = world.registerComponent({ v: "f64" });
 const access = (defs) => ({
-	reads: defs, writes: defs, spawns: [], despawns: [], transitions: [],
-	resourceReads: [], resourceWrites: [], sparseReads: [], sparseWrites: [],
+	reads: defs, writes: defs, spawns: [], transitions: [],
+	resourceReads: [], resourceWrites: [],
 	relationReads: [], relationWrites: []
 });
 let undeclaredAdd = "no throw";
@@ -257,7 +257,7 @@ function build() {
 			minRows: 1
 		},
 		fn: (ctx, dt) => {
-			ecs.query(Pos, Vel).forEachChunk((cols, count) => {
+			ecs.query(Pos, Vel).forEachColumns((cols, count) => {
 				const p = cols.mut(Pos);
 				const v = cols.read(Vel);
 				for (let i = 0; i < count; i++) p.x[i] = p.x[i] + v.vx[i] * dt;
@@ -267,7 +267,7 @@ function build() {
 	ecs.startup();
 	for (let i = 0; i < 512; i++) ecs.spawn(template);
 	let n = 0;
-	ecs.query(Pos, Vel).forEachChunk((cols, count) => {
+	ecs.query(Pos, Vel).forEachColumns((cols, count) => {
 		const p = cols.mut(Pos);
 		const v = cols.mut(Vel);
 		for (let i = 0; i < count; i++, n++) {
@@ -395,16 +395,14 @@ describe("the shipped bundle", () => {
 		// The one case both builds share. A guard that changed a correct read
 		// would show up here first.
 		expect(out.readOwnField).toBe("7");
-		// A read of a component the entity does not hold, or of a field the
-		// component does not declare, returns NaN. `getField` documents the
-		// throw as dev-only, so production reads the column that is not there.
-		expect(out.readAbsentComponent).toBe("NaN");
+		// A read of a component the entity does not hold throws here too.
+		expect(out.readAbsentComponent).toBe("threw:COMPONENT_NOT_REGISTERED");
+		// A field the component does not declare returns NaN, the types refuse it.
 		expect(out.readAbsentField).toBe("NaN");
-		// `singleEntity` skips the count and returns the first match, and
-		// `undefined` when nothing matches.
-		expect(out.singleOfZero).toBe("undefined");
+		// `singleEntity` checks the count in production too.
+		expect(out.singleOfZero).toBe("threw:QUERY_NOT_SINGLETON");
 		expect(out.singleOfOne).toBe("true");
-		expect(out.singleOfTwo).toBe("true");
+		expect(out.singleOfTwo).toBe("threw:QUERY_NOT_SINGLETON");
 	});
 
 	it("throws the root's error classes out of a plugin, as ESM", () => {

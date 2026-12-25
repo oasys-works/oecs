@@ -16,6 +16,7 @@
  *  - **A result that agrees with you gets more scrutiny, not less.** Probes here
  *    print the raw numbers, not a verdict, so the reader can disbelieve them.
  */
+import "../record-probe.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

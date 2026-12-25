@@ -26,11 +26,13 @@
  * spread. Do not read the delta only. Use `ref.mjs` when you need a verdict.
  *
  *   node bench/ab/bundles.mjs <base.mjs> <work.mjs> [filter] [--rounds 12]
+ *   node bench/ab/bundles.mjs <base.mjs> <work.mjs> --a <ref> --b <ref>   # name the commits
  *   node bench/ab/bundles.mjs <same.mjs> <same.mjs>    # calibrate with a null comparison
  */
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import url from "node:url";
+import { fileSide, record } from "../record.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -41,7 +43,7 @@ const flag = (name, dflt) => {
 // The flags that take a value, listed explicitly. `ref.mjs` records why the rule
 // "a word after any `--flag` is that flag's value" is wrong: a flag with no value
 // then eats the positional word after it.
-const VALUE_FLAGS = new Set(["rounds", "warmup", "samples"]);
+const VALUE_FLAGS = new Set(["rounds", "warmup", "samples", "a", "b"]);
 const positional = args.filter(
 	(a, i) =>
 		!a.startsWith("--") &&
@@ -59,6 +61,16 @@ const rounds = Number(flag("rounds", "12"));
 const warmup = Number(flag("warmup", "3"));
 const samples = Number(flag("samples", "9"));
 const isNull = path.resolve(baseFile) === path.resolve(workFile);
+
+const [refA, refB] = [flag("a"), flag("b")];
+if (refA === undefined || refB === undefined)
+	console.error("warning: the record has no commit for a side without --a <ref> and --b <ref>");
+const addData = record({
+	tool: "ab",
+	sides: { A: fileSide(baseFile, refA), B: fileSide(workFile, refB) },
+	settings: { filter, rounds, warmup, samples },
+	label: isNull ? "null" : ""
+});
 
 const child = path.join(here, "child.mjs");
 const measure = (bundle) =>
@@ -155,3 +167,11 @@ console.log(
 	`\n${names.length} cases, ${improved} improved >3%, ${regressed} regressed >3%, largest |Δ| ${worst.toFixed(1)}%`
 );
 if (isNull) console.log(`(null run: everything above is harness bias, not a result)`);
+addData({
+	samples: Object.fromEntries(
+		names.map((name) => [
+			name,
+			{ iters: iters.get(name), A: samplesA.get(name), B: samplesB.get(name) }
+		])
+	)
+});

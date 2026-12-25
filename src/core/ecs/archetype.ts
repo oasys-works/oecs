@@ -58,10 +58,14 @@ import {
 // one is.
 const NO_SWAP = NO_SWAP_IMPORT;
 const UNASSIGNED = UNASSIGNED_IMPORT;
+const UNPLACED_DISABLED = UNPLACED_DISABLED_IMPORT;
 import type { BitSet } from "../../type_primitives";
-import { NO_COLUMN, type AccessorColumns } from "./ref";
+import { NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
 import { accessCheck } from "./access_check";
+import { changedByGetterError, enterValues, leaveValues } from "./value_read";
+import { UNPLACED_DISABLED as UNPLACED_DISABLED_IMPORT } from "./utils/unplaced";
 import { DEV } from "../../dev_flag";
+import { keepPrefix, putPrefix } from "./saved_state";
 
 /** Stand-in column capacity for an archetype that has no columns (`_colCap`),
  * so the column term can never win the `min` that yields `_rowCap` and never
@@ -74,6 +78,8 @@ const NO_COLUMN_CAP = 0x7fffffff;
 const EMPTY_U8 = new Uint8Array(0);
 // The `f64` tag as a local constant, for the per-field fast path.
 const TAG_F64 = TYPE_TAG.f64;
+
+let staged = new Float64Array(16);
 
 /** `ids[i] = i`, the name ids of a layout that supplied none (tests). */
 function identityGids(n: number): Int32Array {
@@ -151,6 +157,23 @@ export type ColumnFactory = (
  */
 export type ArchetypeGrowHandler = (arch: Archetype, additional: number) => void;
 
+function missingColumnError(component: number, field: string): ECSError {
+	return new ECSError(
+		ECS_ERROR.COMPONENT_NOT_REGISTERED,
+		`readField: component ${component} has no column in this archetype, the entity doesn't hold it`,
+		{ component, field }
+	);
+}
+
+/** What `Archetype.saveRows` copies: the live rows of every column. */
+export interface SavedRows {
+	length: number;
+	enabledCount: number;
+	eids: Uint32Array;
+	readonly bufs: AnyTypedArray[];
+	readonly ticks: number[];
+}
+
 export class Archetype implements ArchetypeView {
 	public readonly id: ArchetypeID;
 	public readonly mask: BitSet;
@@ -160,13 +183,16 @@ export class Archetype implements ArchetypeView {
 	 * except the **empty archetype** (the one with no components), where a
 	 * component-less entity is "alive but unplaced". It points here via
 	 * `_entityArchetypes` but carries `_entityRows === UNASSIGNED` and holds no
-	 * row, exactly like a freshly `createEntity`'d one. Keeping the empty
+	 * row, exactly like a freshly `createEntity`'d one. A disabled one carries
+	 * `UNPLACED_DISABLED` instead. Keeping the empty
 	 * archetype rowless gives a component-less entity a single canonical form
 	 * regardless of how it got there (created bare vs. lost its last component),
 	 * so `stateHash` and zero-require query iteration don't depend on add and remove
 	 * history. The row-materialising methods below honour this flag.
 	 */
 	public readonly materializesRows: boolean;
+	/** Whether an entity with no component may be disabled. Only the empty archetype sets it. */
+	public holdsUnplacedDisabled = false;
 
 	private readonly _entityIds: GrowableUint32Array;
 	public length: number = 0;
@@ -200,14 +226,16 @@ export class Archetype implements ArchetypeView {
 	public flushPreEnabled: number = 0;
 	/**
 	 * DEV-only iteration guard: >0 while a dense query iterator delivers this
-	 * archetype to a user callback. Those iterators are `forEach`,
-	 * `forEachChunk`, `some` and `ChangedQuery.forEach`. The row-removing and
+	 * archetype to a user callback. Those iterators are `forEachArchetype`,
+	 * `forEachColumns`, `some` and `ChangedQuery.forEachArchetype`. The row-removing and
 	 * reordering primitives `removeRow`, `disableRow` and `enableRow` check it, so an immediate
 	 * structural mutation from inside the walk, which would swap-remove under
 	 * the iterator and silently skip or repeat entities, throws instead.
 	 * Production builds never read or write it.
 	 */
 	public iterDepth: number = 0;
+	// Written by `allRowsOf` alone.
+	private _allRows: Archetype | null = null;
 	private readonly _edges: ArchetypeEdge[] = [];
 	/**
 	 * Cache of pre-computed transition maps for multi-component transitions
@@ -280,7 +308,8 @@ export class Archetype implements ArchetypeView {
 	// and the hot row ops do not know the plane exists. The inserts that take a
 	// template or a transition zero them apart, because a bit source and a
 	// transition map cover the data columns alone. Only a record stamps a tick:
-	// an insert and a transition are structural, and `onAdd` reports those.
+	// an insert and a transition are structural, and `onAdd` reports those. An
+	// add over a component that the entity holds, and an enable, are records.
 	// Allocated by `installTicks`, resized to `_rowCap` by `_syncRowPlane`. A
 	// scheduling artifact: not in `stateHash` or the snapshot.
 	public readonly rowTicks: (Uint32Array | undefined)[] = [];
@@ -335,6 +364,7 @@ export class Archetype implements ArchetypeView {
 	// number of different names at the site. The cost of a probe of a dictionary
 	// does not increase. We also built and measured a perfect hash for each
 	// component over globally interned names, and it fails in the same way.
+	// A `Map` for each component also fails.
 	// Do not "fix" this line. If you measure it again, measure the condition that
 	// has many different field names, and not the condition with one component.
 	private readonly _fieldIndex: Record<string, number>[] = [];
@@ -352,7 +382,7 @@ export class Archetype implements ArchetypeView {
 	// Sparse by ComponentID → last tick that modified this component's columns.
 	public readonly changedTick: number[] = [];
 
-	// forEachChunk group caches, sparse by ComponentID. One reusable
+	// forEachColumns group caches, sparse by ComponentID. One reusable
 	// field-keyed object per component, refreshed (not reallocated) on each
 	// cols.mut()/cols.read() so a chunk loop allocates nothing per archetype.
 	private readonly _mutGroupCache: (Record<string, AnyTypedArray> | undefined)[] = [];
@@ -426,6 +456,42 @@ export class Archetype implements ArchetypeView {
 		this._syncRowPlane();
 	}
 
+	public saveRows(into?: SavedRows): SavedRows {
+		const n = this.length;
+		const save: SavedRows = into ?? {
+			length: 0,
+			enabledCount: 0,
+			eids: this._eids,
+			bufs: [],
+			ticks: []
+		};
+		save.length = n;
+		save.enabledCount = this.enabledCount;
+		save.eids = keepPrefix(into?.eids, this._eids, n);
+		const bufs = this._widthBufs;
+		for (let i = 0; i < bufs.length; i++) save.bufs[i] = keepPrefix(save.bufs[i], bufs[i], n);
+		save.bufs.length = bufs.length;
+		for (let i = 0; i < this.columnIds.length; i++)
+			save.ticks[i] = this.changedTick[this.columnIds[i]];
+		return save;
+	}
+
+	/** `undefined` empties an archetype that did not exist at the save. */
+	public loadRows(save: SavedRows | undefined): void {
+		this.length = save === undefined ? 0 : save.length;
+		this.enabledCount = save === undefined ? 0 : save.enabledCount;
+		if (save === undefined) return;
+		const n = save.length;
+		putPrefix(this._eids, save.eids, n);
+		const bufs = this._widthBufs;
+		for (let i = 0; i < bufs.length; i++) {
+			if (i < save.bufs.length) putPrefix(bufs[i], save.bufs[i], n);
+			else bufs[i].fill(0);
+		}
+		for (let i = 0; i < this.columnIds.length; i++)
+			this.changedTick[this.columnIds[i]] = save.ticks[i];
+	}
+
 	// ── Whole-row primitives ───────────────────────────────────────────────
 	// These are the only paths that move, copy, swap, zero or write a whole
 	// row, and all of them walk `_widthBufs` (the width-canonical plane, see its
@@ -483,6 +549,21 @@ export class Archetype implements ArchetypeView {
 	public resetTicks(): void {
 		const bufs = this._tickBufs;
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(0);
+	}
+
+	/** Mark the first `count` rows of `cid` as written at `tick`. */
+	public stampRows(cid: number, tick: number, count: number): void {
+		this.changedTick[cid] = tick;
+		const ticks = this.rowTicks[cid];
+		if (ticks !== undefined) ticks.fill(tick, 0, count);
+	}
+
+	/** Mark every row as written at `tick`. */
+	public stampRestored(tick: number): void {
+		this.resetTicks();
+		if (this.length === 0) return;
+		for (let i = 0; i < this.columnIds.length; i++) this.changedTick[this.columnIds[i]] = tick;
+		for (let i = 0; i < this._tickBufs.length; i++) this._tickBufs[i].fill(tick, 0, this.length);
 	}
 
 	/** Grow each tick column to `_rowCap` and place the plane after the data
@@ -573,19 +654,19 @@ export class Archetype implements ArchetypeView {
 		const eidCap = this._eids.length;
 		this._rowCap = eidCap < colCap ? eidCap : colCap;
 		if (this._tickBufs.length !== 0) this._syncTicks(rowBufs, cols.length);
-		// The cached `forEachChunk` groups point at the buffers that were only
+		// The cached `forEachColumns` groups point at the buffers that were only
 		// re-derived, so they are refreshed here rather than re-checked on every
 		// read. See `_refreshColumnCaches`.
 		this._refreshColumnCaches();
 	}
 
-	/** Re-point every cached `forEachChunk` column group at the current `bufs`.
+	/** Re-point every cached `forEachColumns` column group at the current `bufs`.
 	 *
 	 * Called only from `_syncRowPlane`, which is the only thing that can change a
 	 * column's buffer identity, so after this runs, a cached group is correct by
 	 * construction, and `columnGroupMut` and `columnGroupRead` need no staleness test
 	 * at all. That absence is the point: those two run once per archetype per
-	 * `forEachChunk` pass, which for a fragmented query is once per chunk, and this
+	 * `forEachColumns` pass, which for a fragmented query is once per chunk, and this
 	 * file already carries one hard-won lesson (`_onArchShrink`): one more
 	 * statement pushed that per-mutation function past V8's inlining budget, and
 	 * it became much slower. We measured two earlier forms of this optimisation
@@ -676,6 +757,11 @@ export class Archetype implements ArchetypeView {
 		// in `_growRows` so the cold path's locals, branches and `try` and `finally`
 		// stay out of the body V8 inlines into those appends.
 		if (this.length + additional > this._rowCap) this._growRows(additional);
+	}
+
+	/** Whether the next row makes `reserveRows` grow. */
+	public get isFull(): boolean {
+		return this.length >= this._rowCap;
 	}
 
 	/** Cold half of `reserveRows`: the append genuinely doesn't fit, so grow.
@@ -882,15 +968,10 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/** Enabled-row count, the default iteration bound. See `enabled_count`.
-	 * Equals `length` whenever no entity is disabled (the common case).
-	 *
-	 * During an `includeDisabled()` query's `forEach`, the module flag
-	 * `iterAllRows` is set so this returns `length` (enabled + disabled), the
-	 * user's `for i < arch.entityCount` loop then spans disabled rows
-	 * transparently, with no change to the loop. Outside such iteration the flag is
-	 * false and this is `enabled_count`. */
+	 * Equals `length` whenever no entity is disabled (the common case). An
+	 * `includeDisabled()` walk gives its callback `allRowsOf` instead. */
 	public get entityCount(): number {
-		return iterAllRows ? this.length : this.enabledCount;
+		return this.enabledCount;
 	}
 
 	/** Total live rows incl. disabled. */
@@ -1225,7 +1306,7 @@ export class Archetype implements ArchetypeView {
 		return this.flatColumns[this.colOffset[cid] + fi].buf as TagToTypedArray[S[K]];
 	}
 
-	// ── forEachChunk column-group accessors ───────────────────────
+	// ── forEachColumns column-group accessors ───────────────────────
 	// Resolve all of one component's field columns at once into a field-keyed
 	// object, `const { x, y } = cols.mut(Pos)`, collapsing the per-field
 	// `getColumnMut` preamble + tick threading into one call, then a plain
@@ -1257,7 +1338,7 @@ export class Archetype implements ArchetypeView {
 		// No refresh and no staleness test: the group was filled on first use and is
 		// re-pointed by `_syncRowPlane` whenever a buffer moves, so reaching it is
 		// one array load. This used to rewrite one string-keyed property per field
-		// on every call, which a fragmented `forEachChunk` pass pays once per chunk
+		// on every call, which a fragmented `forEachColumns` pass pays once per chunk
 		// instead of once per tick.
 		return this._mutGroupCache[cid] as MutableColumnsForSchema<S>;
 	}
@@ -1278,17 +1359,93 @@ export class Archetype implements ArchetypeView {
 		return this._readGroupCache[cid] as MutableColumnsForSchema<S>;
 	}
 
+	/** Overwrite a component of a live row. */
 	public writeFields(
 		row: number,
 		componentId: ComponentID,
 		values: Record<string, number>,
 		tick: number
 	): void {
+		if (DEV) this._assertRowPlaneFresh("writeFields");
+		// A value can read the row that this writes, or throw, so read all of them first.
+		this.readFields(componentId, values, 0);
+		this.writeStaged(row, componentId, 0, tick);
+	}
+
+	/** Put `values` in the scratch from `at` on, and return the end. */
+	public readFields(componentId: ComponentID, values: Record<string, number>, at: number): number {
+		const names = this._fieldNames[componentId as number];
+		if (names === undefined) return at;
+		const end = at + names.length;
+		if (end > staged.length) {
+			const grown = new Float64Array(end * 2);
+			grown.set(staged);
+			staged = grown;
+		}
+		try {
+			if (DEV) enterValues();
+			for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]] ?? 0;
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			return this.readFields(componentId, valuesAfterThrow(values, error), at);
+		}
+		return end;
+	}
+
+	/** Write what `readFields` put in the scratch at `at`, and return the end. */
+	public writeStaged(row: number, componentId: ComponentID, at: number, tick: number): number {
+		return this.writeFieldsFrom(row, componentId, staged, at, tick);
+	}
+
+	/** Write the fields of a component from `source`, in schema order, and return the end. */
+	public writeFieldsFrom(
+		row: number,
+		componentId: ComponentID,
+		source: Float64Array,
+		at: number,
+		tick: number
+	): number {
+		const cid = componentId as number;
+		const offset = this.colOffset[cid];
+		if (offset === undefined) return at;
+		this.changedTick[cid] = tick;
+		const bufs = this.bufs;
+		const n = this.fieldCount[cid];
+		if (this._allF64) {
+			for (let i = 0; i < n; i++) (bufs[offset + i] as Float64Array)[row] = source[at + i];
+			return at + n;
+		}
+		const kind = this._colKind;
+		for (let i = 0; i < n; i++) {
+			const k = kind[offset + i];
+			if (k === TAG_F64) (bufs[offset + i] as Float64Array)[row] = source[at + i];
+			else writeElem(k, bufs[offset + i], row, source[at + i]);
+		}
+		return at + n;
+	}
+
+	/** Write the fields of a component into a staged row. The commit stamps the tick. */
+	public stageFields(row: number, componentId: ComponentID, values: Record<string, number>): void {
+		try {
+			if (DEV) enterValues();
+			this._stageFields(row, componentId, values);
+			if (DEV) leaveValues();
+		} catch (error) {
+			if (DEV) leaveValues();
+			this._stageFields(row, componentId, valuesAfterThrow(values, error));
+		}
+	}
+
+	private _stageFields(
+		row: number,
+		componentId: ComponentID,
+		values: Record<string, number>
+	): void {
 		const cid = componentId as number;
 		const offset = this.colOffset[cid];
 		if (offset === undefined) return;
-		if (DEV) this._assertRowPlaneFresh("writeFields");
-		this.changedTick[cid] = tick;
+		if (DEV) this._assertRowPlaneFresh("stageFields");
 		const names = this._fieldNames[cid];
 		const bufs = this.bufs;
 		// `?? 0` in both loops: an omitted field is `undefined`. A Float32/64Array
@@ -1314,32 +1471,21 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/**
-	 * Bulk variant of `writeFields`, fills `count` consecutive rows starting
-	 * at `dstStart` with the same field values via per-field `TypedArray.fill`.
+	 * Fill `count` consecutive rows from `dstStart` with the field values that
+	 * `readFields` put in the scratch, one `TypedArray.fill` for each field.
 	 * For N rows of an F-field component, this is F native fill calls instead
 	 * of N×F per-row JS writes. The change-tick is bumped once for the range,
 	 * not once per row. Used by `Store.batchAddComponent` after a bulk move,
 	 * where every freshly-added row shares the same field values.
 	 */
-	public bulkWriteFields(
-		dstStart: number,
-		count: number,
-		componentId: ComponentID,
-		values: Record<string, number>,
-		tick: number
-	): void {
+	public fillStaged(dstStart: number, count: number, componentId: ComponentID, tick: number): void {
 		const cid = componentId as number;
 		const offset = this.colOffset[cid];
 		if (offset === undefined) return;
 		this.changedTick[cid] = tick;
-		const names = this._fieldNames[cid];
 		const cols = this.flatColumns;
-		const end = dstStart + count;
-		for (let i = 0; i < names.length; i++) {
-			// `?? 0`: omitted float field would fill NaN otherwise, mirror the
-			// template zero-fill so batch add matches add/insert/template.
-			cols[offset + i].buf.fill(values[names[i]] ?? 0, dstStart, end);
-		}
+		const n = this.fieldCount[cid];
+		for (let i = 0; i < n; i++) cols[offset + i].buf.fill(staged[i], dstStart, dstStart + count);
 	}
 
 	/** Fast positional write: values[i] → field[i] in declaration order. No string lookup. */
@@ -1362,15 +1508,7 @@ export class Archetype implements ArchetypeView {
 	public readField(row: number, componentId: ComponentID, field: string): number {
 		const cid = componentId as number;
 		const offset = this.colOffset[cid];
-		if (offset === undefined) {
-			if (DEV)
-				throw new ECSError(
-					ECS_ERROR.COMPONENT_NOT_REGISTERED,
-					`readField: component ${cid} has no column in this archetype, the entity doesn't hold it`,
-					{ component: cid, field }
-				);
-			return NaN;
-		}
+		if (offset === undefined) throw missingColumnError(cid, field);
 		const fi = this._fieldIndex[cid][field];
 		if (fi === undefined) {
 			if (DEV)
@@ -1416,14 +1554,93 @@ export class Archetype implements ArchetypeView {
 	 * Add an entity. Pushes zeroes into all columns and returns the assigned row.
 	 * Store is responsible for tracking entityIndex → row.
 	 */
-	public addEntity(entityId: EntityID, entityRows?: Int32Array): number {
+	public addEntity(entityId: EntityID, entityRows?: Int32Array, disabled = false): number {
 		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
 		this.reserveRows(1);
 		const tail = this.length;
 		this._eids[tail] = entityId as number;
 		this._zeroRow(tail);
 		this.length++;
-		return this._placeTail(tail, entityRows);
+		return disabled ? tail : this._placeTail(tail, entityRows);
+	}
+
+	// ===================================================================
+	// Staged rows. A caller's values can be a ref, a cursor or a getter that
+	// reads a row which the same call moves, and a getter can throw. So the
+	// values go into the row past the last one while every live row still
+	// stands, and the commit then moves the rows and reads no value.
+	// ===================================================================
+
+	/** Stage a copy of row `srcRow` of `src`, and return the staged row. */
+	public stageMove(src: Archetype, srcRow: number, transitionMap: Int16Array): number {
+		if (DEV && src.iterDepth > 0) throw structuralMidWalkError("moveEntityFrom");
+		this.reserveRows(1);
+		const tail = this.length;
+		this._copyRowFrom(src, transitionMap, tail, srcRow);
+		return tail;
+	}
+
+	/** DEV-only: a getter that wrote to row `srcRow` after the copy loses that write. */
+	public assertCopied(
+		src: Archetype,
+		srcRow: number,
+		tail: number,
+		given: readonly ComponentID[],
+		op: string
+	): void {
+		for (const cid of this.columnIds) {
+			if (given.includes(cid as ComponentID) || src.colOffset[cid] === undefined) continue;
+			for (let f = 0; f < this.fieldCount[cid]; f++) {
+				const now = src.flatColumns[src.colOffset[cid] + f].buf[srcRow];
+				const copied = this.flatColumns[this.colOffset[cid] + f].buf[tail];
+				if (!Object.is(now, copied)) throw changedByGetterError(op);
+			}
+		}
+	}
+
+	/** Stage a row of zeroes, and return it. */
+	public stageRow(): number {
+		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
+		this.reserveRows(1);
+		this._zeroRow(this.length);
+		return this.length;
+	}
+
+	/** Stage a row of `flatBits` (see `widthBits`), and return it. */
+	public stageBits(flatBits: Float64Array): number {
+		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
+		this.reserveRows(1);
+		this._writeRowBits(this.length, flatBits);
+		return this.length;
+	}
+
+	/** Move the entity in `srcRow` of `src` into staged row `tail`. Returns its final row. */
+	public commitMove(
+		src: Archetype,
+		srcRow: number,
+		tail: number,
+		entityId: EntityID,
+		tick: number,
+		entityRows: Int32Array
+	): number {
+		const row = this.commitRow(tail, entityId, srcRow >= src.enabledCount, tick, entityRows);
+		src.removeRow(srcRow, entityRows);
+		return row;
+	}
+
+	/** Give staged row `tail` to `entityId`. Returns its final row. */
+	public commitRow(
+		tail: number,
+		entityId: EntityID,
+		disabled: boolean,
+		tick: number,
+		entityRows: Int32Array
+	): number {
+		this._eids[tail] = entityId as number;
+		const ids = this.columnIds;
+		for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+		this.length++;
+		return disabled ? tail : this._placeTail(tail, entityRows);
 	}
 
 	/**
@@ -1451,13 +1668,13 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/** Tag-optimized add: skip column push entirely (no data to store). */
-	public addEntityTag(entityId: EntityID, entityRows?: Int32Array): number {
+	public addEntityTag(entityId: EntityID, entityRows?: Int32Array, disabled = false): number {
 		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
 		this.reserveRows(1);
 		const tail = this.length;
 		this._eids[tail] = entityId as number;
 		this.length++;
-		return this._placeTail(tail, entityRows);
+		return disabled ? tail : this._placeTail(tail, entityRows);
 	}
 
 	/**
@@ -1555,29 +1772,27 @@ export class Archetype implements ArchetypeView {
 		else writeElem(k, this.bufs[idx], row, value);
 	}
 
-	/** Bulk append `count` entities, filling column `i` with `flatValues[i]`
-	 * in a single `TypedArray.fill` per column (no zero pass). Returns the
-	 * starting row. */
-	public addEntitiesWithValues(
-		entityIds: Uint32Array,
-		count: number,
-		flatValues: number[],
-		tick: number
-	): number {
-		if (count === 0) return this.length;
+	/** Stage `count` rows, filling column `i` with `flatValues[i]` in a single
+	 * `TypedArray.fill` per column (no zero pass). Returns the first one. */
+	public stageValues(count: number, flatValues: number[]): number {
 		if (DEV && !this.materializesRows) throw emptyArchetypeRowError();
 		this.reserveRows(count);
 		const startRow = this.length;
-		this._eids.set(entityIds.subarray(0, count), startRow);
 		const bufs = this.bufs;
 		const end = startRow + count;
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(flatValues[i], startRow, end);
 		const ticks = this._tickBufs;
 		for (let i = 0; i < ticks.length; i++) ticks[i].fill(0, startRow, end);
-		this.length += count;
+		return startRow;
+	}
+
+	/** Give the staged rows from `startRow` on to `entityIds`. */
+	public commitRows(startRow: number, entityIds: readonly EntityID[], tick: number): void {
+		this._eids.set(entityIds, startRow);
+		this.length += entityIds.length;
 		const ids = this.columnIds;
 		for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
-		return this._placeTailBulk(startRow, count);
+		this._placeTailBulk(startRow, entityIds.length);
 	}
 
 	/** Tag-optimized remove via swap-and-pop: skip column swap and pop entirely. */
@@ -1596,6 +1811,12 @@ export class Archetype implements ArchetypeView {
 		return swappedEntityIndex;
 	}
 
+	private _unplacedRow(disabled: boolean): number {
+		if (!disabled) return UNASSIGNED;
+		this.holdsUnplacedDisabled = true;
+		return UNPLACED_DISABLED;
+	}
+
 	/**
 	 * Move an entity from src archetype into this archetype in a single pass.
 	 * Combines addEntity + copySharedFrom + swapRemoveRow(src).
@@ -1608,7 +1829,9 @@ export class Archetype implements ArchetypeView {
 		entityId: EntityID,
 		transitionMap: Int16Array,
 		tick: number,
-		entityRows: Int32Array
+		entityRows: Int32Array,
+		added?: ComponentID,
+		values?: Record<string, number>
 	): void {
 		// Iteration guard before the dest append, throwing later (in
 		// `src.removeRow`) would leave the entity present in both archetypes.
@@ -1619,41 +1842,19 @@ export class Archetype implements ArchetypeView {
 		const wasDisabled = srcRow >= src.enabledCount;
 		// Destination is the empty archetype (a remove that drops the entity's
 		// last component): keep it rowless. Detach from `src` (partition-aware) and
-		// report `UNASSIGNED` so the entity lands in the single canonical
+		// report an unplaced row so the entity lands in the single canonical
 		// component-less form (matches `createEntity`). The caller writes that
 		// into entityRows.
 		if (!this.materializesRows) {
 			src.removeRow(srcRow, entityRows);
-			_moveResult[0] = UNASSIGNED;
+			_moveResult[0] = this._unplacedRow(wasDisabled);
 			_moveResult[1] = NO_SWAP;
 			return;
 		}
-		this.reserveRows(1);
-		const tail = this.length;
-		this._eids[tail] = entityId as number;
-
-		// Single pass: copy from src, or write 0 for columns the source lacks.
-		// A bit copy through the width-canonical plane, see `_copyRowFrom`.
-		this._copyRowFrom(src, transitionMap, tail, srcRow);
-
-		// Mark all components in this archetype as changed
-		const ids = this.columnIds;
-		for (let i = 0; i < ids.length; i++) {
-			this.changedTick[ids[i]] = tick;
-		}
-
-		this.length++;
-
-		// Place the appended row: a disabled entity stays in the disabled tail
-		// with no `enabled_count` bump. An enabled one lands in the enabled
-		// region, and `_placeTail` corrects past any disabled rows.
-		const dstRow = wasDisabled ? tail : this._placeTail(tail, entityRows);
-
-		// Remove the entity from the source (partition-aware, owns its own
-		// entityRows updates).
-		src.removeRow(srcRow, entityRows);
-
-		_moveResult[0] = dstRow;
+		const tail = this.stageMove(src, srcRow, transitionMap);
+		if (values !== undefined) this.stageFields(tail, added!, values);
+		if (DEV && values !== undefined) this.assertCopied(src, srcRow, tail, [added!], "addComponent");
+		_moveResult[0] = this.commitMove(src, srcRow, tail, entityId, tick, entityRows);
 		_moveResult[1] = NO_SWAP;
 	}
 
@@ -1674,7 +1875,7 @@ export class Archetype implements ArchetypeView {
 		// Rowless empty-archetype destination, see `moveEntityFrom` above.
 		if (!this.materializesRows) {
 			src.removeRow(srcRow, entityRows);
-			_moveResult[0] = UNASSIGNED;
+			_moveResult[0] = this._unplacedRow(wasDisabled);
 			_moveResult[1] = NO_SWAP;
 			return;
 		}
@@ -1769,20 +1970,11 @@ export class Archetype implements ArchetypeView {
 	}
 
 	/**
-	 * Re-derive the host-side row bookkeeping after a snapshot is mounted onto a
-	 * live world (`Store.restore`). A snapshot reloads the column bytes
-	 * (dense SAB) but not the host-side `length`, `enabledCount` and `_entityIds`
-	 * back-reference, those are reconstructed here. `refreshViews` must have
-	 * already repointed the columns at the restored SAB.
-	 *
-	 * The caller scans the restored entity-index region to learn which entity
-	 * occupies each row and passes them in row order (`rowEntityIds[r]` is the
-	 * packed `EntityID` at row `r`. Rows `[0, length)` are dense, enabled rows
-	 * first then disabled per the partition). `enabledCount` is the restored
-	 * partition boundary. This is the inverse of the per-row `addEntity` and
-	 * `disableRow` bookkeeping the live run accumulated.
+	 * Take the rows of a restored world: the entity id of each row, and how many
+	 * of the leading rows are enabled. The caller reserved the rows, and copies
+	 * the column bytes after this call.
 	 */
-	public restoreHostRows(rowEntityIds: readonly number[], enabledCount: number): void {
+	public restoreHostRows(rowEntityIds: ArrayLike<number>, enabledCount: number): void {
 		const len = rowEntityIds.length;
 		if (DEV && (enabledCount < 0 || enabledCount > len)) {
 			throw new ECSError(
@@ -1794,13 +1986,12 @@ export class Archetype implements ArchetypeView {
 		this._entityIds.reserve(len);
 		this._entityIds.setLength(len);
 		// `reserve` may have reallocated, re-derive the row plane before
-		// writing through it (columns were already repointed by `refreshViews`).
+		// writing through it.
 		this._syncRowPlane();
 		const eids = this._eids;
 		for (let r = 0; r < len; r++) eids[r] = rowEntityIds[r];
-		// Re-sync each column's logical length with the restored row count. The
-		// column bytes already live in the restored SAB (refreshViews repointed
-		// the views), but a `BufferBackedColumn` tracks `_len` separately, and the
+		// Re-sync each column's logical length with the restored row count.
+		// A `BufferBackedColumn` tracks `_len` separately, and the
 		// boundaries handed a bare column key off it: `refreshView`'s shrink check
 		// and a reallocating `reserve`, either of which would otherwise see a
 		// stale 0 and drop every restored row on the next grow. (`view()` keys off
@@ -1850,20 +2041,99 @@ export class Archetype implements ArchetypeView {
  * `[dstRow, swappedIndex]`. */
 export const _moveResult: [number, number] = [0, NO_SWAP];
 
-/**
- * Module flag: when set, every `Archetype.entityCount` reports `length`
- * (all rows) instead of `enabled_count`. `Query.forEach` sets it for the
- * duration of an `includeDisabled()` iteration so the SoA loop spans disabled
- * rows without the caller changing `for i < arch.entityCount`. Iteration is
- * single-threaded and synchronous, so a plain module variable with save and restore
- * is safe across nesting (an inner default `forEach` restores the outer state).
- * `nonEmptyArchs` and `count` read the `enabled_count` and `length` fields directly, so they
- * never depend on this flag. */
-let iterAllRows = false;
-export function _setIterAllRows(value: boolean): boolean {
-	const prev = iterAllRows;
-	iterAllRows = value;
-	return prev;
+/** One archetype as an `includeDisabled()` walk gives it: `entityCount` is every
+ * row. The bound lives on the object that the callback holds, so a walk inside
+ * the callback, in this world or another, cannot change it. */
+class AllRowsView implements ArchetypeView {
+	private readonly _arch: Archetype;
+
+	constructor(arch: Archetype) {
+		this._arch = arch;
+	}
+
+	public get id(): ArchetypeID {
+		return this._arch.id;
+	}
+
+	public get entityCount(): number {
+		return this._arch.length;
+	}
+
+	public get length(): number {
+		return this._arch.length;
+	}
+
+	public get enabledCount(): number {
+		return this._arch.enabledCount;
+	}
+
+	public get totalCount(): number {
+		return this._arch.length;
+	}
+
+	public get disabledCount(): number {
+		return this._arch.disabledCount;
+	}
+
+	public get entityIds(): ReadonlyEntityIDArray {
+		return this._arch.entityIds;
+	}
+
+	public hasComponent(id: ComponentID): boolean {
+		return this._arch.hasComponent(id);
+	}
+
+	public getColumnRead<S extends ComponentSchema, K extends string & keyof S>(
+		def: ComponentDef<S>,
+		field: K
+	): ReadonlyColumn {
+		return this._arch.getColumnRead(def, field);
+	}
+
+	public getColumnsRead<S extends ComponentSchema, const K extends readonly (string & keyof S)[]>(
+		def: ComponentDef<S>,
+		...fields: K
+	): { [I in keyof K]: ReadonlyColumn } {
+		return this._arch.getColumnsRead(def, ...fields);
+	}
+
+	public getOptionalColumnRead<S extends ComponentSchema, K extends string & keyof S>(
+		def: ComponentDef<S>,
+		field: K
+	): ReadonlyColumn | undefined {
+		return this._arch.getOptionalColumnRead(def, field);
+	}
+}
+
+let viewIsComplete = false;
+
+/** `cols.arch` is a full `Archetype` in every walk, so the view passes each
+ * member that it doesn't define to the real one. */
+function completeView(arch: Archetype): void {
+	const view = AllRowsView.prototype;
+	const methods = Archetype.prototype as unknown as Record<string, unknown>;
+	for (const name of [...Object.keys(arch), ...Object.getOwnPropertyNames(methods)]) {
+		if (name in view) continue;
+		const isMethod = Object.getOwnPropertyDescriptor(methods, name)?.value !== undefined;
+		Object.defineProperty(view, name, {
+			get(this: { _arch: Record<string, any> }): unknown {
+				const real = this._arch;
+				return isMethod ? real[name].bind(real) : real[name];
+			},
+			set(this: { _arch: Record<string, any> }, value: unknown): void {
+				this._arch[name] = value;
+			}
+		});
+	}
+	viewIsComplete = true;
+}
+
+/** `arch` as an `includeDisabled()` walk gives it, made on first use. */
+export function allRowsOf(arch: Archetype): Archetype {
+	const made = arch["_allRows"];
+	if (made !== null) return made;
+	if (!viewIsComplete) completeView(arch);
+	return (arch["_allRows"] = new AllRowsView(arch) as unknown as Archetype);
 }
 
 /** Dev-only guard error: a row-materialising method was called on the empty

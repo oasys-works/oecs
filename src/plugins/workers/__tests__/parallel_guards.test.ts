@@ -14,6 +14,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import { resourceKey } from "../../../core/ecs/resource";
+import { accessDomain } from "../../../core/ecs/access_domain";
 import { SCHEDULE } from "../../../core/ecs/phase";
 import { ECS_ERROR, ECSError } from "../../../core/ecs/utils/error";
 import { DEFAULT_PARALLEL_MIN_ROWS, type ParallelPlan } from "../../workers/plan";
@@ -57,7 +58,7 @@ describe("a parallel registration", () => {
 		});
 		const Pos = ecs.registerComponent({ x: "i32" }, { name: "Pos" });
 		const Vel = ecs.registerComponent({ vx: "i32" }, { name: "Vel" });
-		const Sparse = ecs.registerSparseComponent({ s: "i32" });
+		const Sparse = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });
 		const parallel = {
 			kernel: { js: KERNELS_URL, export: "integrateI32" },
 			columns: [
@@ -78,9 +79,10 @@ describe("a parallel registration", () => {
 
 	it("refuses a sparse term", () => {
 		const { ecs, Sparse, base } = fixture();
-		expect(category(() => ecs.registerSystem({ ...base, sparseReads: [Sparse] } as never))).toBe(
-			ECS_ERROR.PARALLEL_ACCESS
-		);
+		const reads = { ...base, reads: [...base.reads, Sparse] };
+		const writes = { ...base, writes: [...base.writes, Sparse] };
+		for (const config of [reads, writes])
+			expect(() => ecs.registerSystem(config as never)).toThrow(/sparse component 0.*main-thread/);
 	});
 
 	it("refuses a resource", () => {
@@ -91,11 +93,40 @@ describe("a parallel registration", () => {
 		);
 	});
 
+	it("refuses an access domain, read or written", () => {
+		const { ecs, base } = fixture();
+		const domain = accessDomain("store");
+		for (const field of ["domainReads", "domainWrites"] as const) {
+			let message = "";
+			try {
+				ecs.registerSystem({ ...base, name: "par", [field]: [domain] } as never);
+			} catch (error) {
+				expect(error).toBeInstanceOf(ECSError);
+				expect((error as ECSError).category).toBe(ECS_ERROR.PARALLEL_ACCESS);
+				message = (error as Error).message;
+			}
+			expect(message).toBe(
+				`system 'par' declares '${field}' beside 'parallel', and a plugin's own state is a main-thread object. Drop the declaration, or run the system sequentially.`
+			);
+		}
+	});
+
 	it("refuses a spawn declaration", () => {
 		const { ecs, Pos, base } = fixture();
 		expect(category(() => ecs.registerSystem({ ...base, spawns: [[Pos]] } as never))).toBe(
 			ECS_ERROR.PARALLEL_ACCESS
 		);
+	});
+
+	it("refuses a removes or a despawns declaration, and accepts despawns: false", () => {
+		const { ecs, Pos, base } = fixture();
+		expect(category(() => ecs.registerSystem({ ...base, removes: [Pos] } as never))).toBe(
+			ECS_ERROR.PARALLEL_ACCESS
+		);
+		expect(category(() => ecs.registerSystem({ ...base, despawns: true } as never))).toBe(
+			ECS_ERROR.PARALLEL_ACCESS
+		);
+		expect(() => ecs.registerSystem({ ...base, despawns: false } as never)).not.toThrow();
 	});
 
 	it("refuses exclusive", () => {
@@ -107,7 +138,7 @@ describe("a parallel registration", () => {
 
 	it("refuses a query that carries a sparse term", () => {
 		const { ecs, Pos, Vel, Sparse, base } = fixture();
-		const query = ecs.query(Pos, Vel).andSparse(Sparse);
+		const query = ecs.query(Pos, Vel).and(Sparse);
 		expect(
 			category(() =>
 				ecs.registerSystem({ ...base, parallel: { ...base.parallel, query } } as never)

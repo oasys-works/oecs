@@ -18,6 +18,7 @@ import {
 	type EventReader,
 	type EventShape
 } from "../../core/ecs/event";
+import { emptyArray } from "../../core/ecs/utils/arrays";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 
 export class EventRegistry implements EventHooks {
@@ -65,6 +66,16 @@ export class EventRegistry implements EventHooks {
 		return this._channels[def as unknown as number].reader as EventReader<S>;
 	}
 
+	public save(): () => void {
+		const dirty = this._dirtyChannels.slice();
+		const channels = dirty.map((id) => this._channels[id].save());
+		return () => {
+			this.clear();
+			for (const put of channels) put();
+			for (const id of dirty) this._dirtyChannels.push(id);
+		};
+	}
+
 	public clear(): void {
 		const dirty = this._dirtyChannels;
 		// Bail before touching `dirty.length`. Setting `length` on an array is a
@@ -77,7 +88,7 @@ export class EventRegistry implements EventHooks {
 		for (let i = 0; i < dirty.length; i++) {
 			channels[dirty[i]].clear();
 		}
-		dirty.length = 0;
+		emptyArray(dirty);
 	}
 
 	/** `DEV`-only: total events currently buffered across the dirty channels.

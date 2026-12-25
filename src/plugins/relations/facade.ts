@@ -9,8 +9,15 @@
  * Constructed once per world. Holds no state of its own.
  ***/
 
-import type { EntityID } from "../../core/ecs/entity";
-import type { OnDeleteTarget, RelationDef, RelationOptions } from "../../core/ecs/relation";
+import { unsafeCast } from "../../type_primitives";
+import type { EntityID, StoredEntity } from "../../core/ecs/entity";
+import type {
+	OnDeleteTarget,
+	RelationDef,
+	RelationOptions,
+	TargetOf,
+	TargetUnder
+} from "../../core/ecs/relation";
 import type { RelationService } from "./relation_service";
 
 /** Relations, sparse `(relation, target)` pairs and hierarchy traversal.
@@ -26,25 +33,26 @@ export class ECSRelations {
 
 	/** Register a relation kind. Exclusive (default) stores one target per
 	 * source. `{ multi: true }` stores a target set per source.
-	 * `{ onDeleteTarget: "delete" | "clear" | "orphan" }` selects target-death
-	 * cleanup (default `orphan`).
+	 * `{ onDeleteTarget: "delete" | "clear" | "keep" }` selects target-death
+	 * cleanup (default `clear`).
 	 *
 	 * The overloads stamp the cardinality into the handle type:
 	 * the exclusive-only surfaces (`targetOf`, `ancestorsOf`, `rootOf`,
 	 * `cascadeOf` and `Query.hierarchy`) accept only `RelationDef<"exclusive">`,
 	 * so passing a `{ multi: true }` relation is a compile error. A
 	 * dynamically-built options value falls to the erased overload and keeps
-	 * the runtime check as its only guard. */
-	public register(opts?: {
+	 * the runtime check as its only guard. They stamp the target type too, so a
+	 * `keep` target needs `isAlive` before use. */
+	public register<P extends OnDeleteTarget = "clear">(opts?: {
 		readonly exclusive?: true;
 		readonly multi?: false;
-		readonly onDeleteTarget?: OnDeleteTarget;
-	}): RelationDef<"exclusive">;
-	public register(opts: {
+		readonly onDeleteTarget?: P;
+	}): RelationDef<"exclusive", TargetUnder<P>>;
+	public register<P extends OnDeleteTarget = "clear">(opts: {
 		readonly multi: true;
 		readonly exclusive?: false;
-		readonly onDeleteTarget?: OnDeleteTarget;
-	}): RelationDef<"multi">;
+		readonly onDeleteTarget?: P;
+	}): RelationDef<"multi", TargetUnder<P>>;
 	public register(opts?: RelationOptions): RelationDef;
 	public register(opts?: RelationOptions): RelationDef {
 		return this._service.registerRelation(opts);
@@ -64,7 +72,9 @@ export class ECSRelations {
 
 	/** Remove a `(R, tgt)` pair from `src`. For multi, omitting `tgt` removes
 	 * all of `src`'s targets. No archetype transition. */
-	public remove(src: EntityID, def: RelationDef, tgt?: EntityID): this {
+	public remove(src: EntityID, def: RelationDef): this;
+	public remove(src: EntityID, def: RelationDef, tgt: StoredEntity): this;
+	public remove(src: EntityID, def: RelationDef, tgt?: StoredEntity): this {
 		this._service.removeRelation(src, def, tgt);
 		return this;
 	}
@@ -75,43 +85,50 @@ export class ECSRelations {
 	}
 
 	/** The single target of `src` under an exclusive relation, or `undefined`. */
-	public targetOf(src: EntityID, def: RelationDef<"exclusive">): EntityID | undefined {
-		return this._service.targetOf(src, def);
+	public targetOf<D extends RelationDef<"exclusive">>(
+		src: EntityID,
+		def: D
+	): TargetOf<D> | undefined {
+		return unsafeCast<TargetOf<D> | undefined>(this._service.targetOf(src, def));
 	}
 
 	/** All targets of `src` under `R`, ascending by id. */
-	public targetsOf(src: EntityID, def: RelationDef): EntityID[] {
-		return this._service.targetsOf(src, def);
+	public targetsOf<D extends RelationDef>(src: EntityID, def: D): TargetOf<D>[] {
+		return unsafeCast<TargetOf<D>[]>(this._service.targetsOf(src, def));
 	}
 
 	/** Sources pointing at `tgt` under `R` (the reverse index), ascending by id.
 	 * `(entity, def)` order, matching `targetOf` and `targetsOf`. */
-	public sourcesOf(tgt: EntityID, def: RelationDef): EntityID[] {
+	public sourcesOf(tgt: StoredEntity, def: RelationDef): EntityID[] {
 		return this._service.sourcesOf(tgt, def);
+	}
+
+	public forEachSource(tgt: StoredEntity, def: RelationDef, cb: (src: EntityID) => void): void {
+		this._service.forEachSource(tgt, def, cb);
 	}
 
 	/** All `(source, target)` pairs of relation `R`, the `(R, *)` wildcard.
 	 * Sources in canonical entity-index order. Cold path. */
-	public pairsOf(def: RelationDef): readonly (readonly [EntityID, EntityID])[] {
-		return this._service.pairsOf(def);
+	public pairsOf<D extends RelationDef>(def: D): readonly (readonly [EntityID, TargetOf<D>])[] {
+		return unsafeCast<readonly (readonly [EntityID, TargetOf<D>])[]>(this._service.pairsOf(def));
 	}
 
 	/** Every `(relation, source)` pointing at `tgt`, across all relation kinds,
 	 * the `(*, T)` wildcard. Ordered by relation id then source id. */
-	public sourcesOfAny(tgt: EntityID): readonly (readonly [RelationDef, EntityID])[] {
+	public sourcesOfAny(tgt: StoredEntity): readonly (readonly [RelationDef, EntityID])[] {
 		return this._service.sourcesOfAny(tgt);
 	}
 
 	/** Walk relation `R` up from `src` to its chain root, returning
 	 * `[src, parent, …, root]` (nearest-ancestor-first). Exclusive only. */
-	public ancestorsOf(src: EntityID, def: RelationDef<"exclusive">): EntityID[] {
-		return this._service.ancestorsOf(src, def);
+	public ancestorsOf<D extends RelationDef<"exclusive">>(src: EntityID, def: D): TargetOf<D>[] {
+		return unsafeCast<TargetOf<D>[]>(this._service.ancestorsOf(src, def));
 	}
 
 	/** The root of `src`'s `R`-chain (`src` itself when it has no target).
 	 * Exclusive only. */
-	public rootOf(src: EntityID, def: RelationDef<"exclusive">): EntityID {
-		return this._service.rootOf(src, def);
+	public rootOf<D extends RelationDef<"exclusive">>(src: EntityID, def: D): TargetOf<D> {
+		return unsafeCast<TargetOf<D>>(this._service.rootOf(src, def));
 	}
 
 	/** Walk relation `R` down from `root` over the reverse index, returning the

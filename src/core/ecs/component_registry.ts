@@ -104,8 +104,8 @@ export function assertDeterministicFieldTypes(
  * mask, and the module matches archetypes on that mask alone. A component id
  * past the mask's width would be invisible there, so two archetypes that
  * differ only in such a component would conflate. This fails instead, and the
- * fault names `registerSparseComponent` as the remedy, because a sparse
- * component keeps its own id space and costs no mask bit.
+ * fault names `{ storage: "sparse" }` as the remedy, because a sparse
+ * component costs no mask bit.
  *
  * A rejected registration leaves no partial state. Both checks run before the
  * id is taken and before the append.
@@ -121,8 +121,8 @@ export function appendComponentMeta<S extends Record<string, TypedArrayTag>>(
 			ECS_ERROR.COMPONENT_LIMIT_EXCEEDED,
 			`registerComponent exceeds the dense component limit of ` +
 				`${STORE_DESCRIPTOR_COMPONENT_LIMIT}, because the archetype descriptor mask is ` +
-				`that many bits wide. Register this component with registerSparseComponent, ` +
-				`which keeps its own id space and costs no mask bit.`,
+				`that many bits wide. Register this component with { storage: "sparse" }, ` +
+				`which costs no mask bit.`,
 			{ componentCount: metas.length, limit: STORE_DESCRIPTOR_COMPONENT_LIMIT }
 		);
 	}

@@ -58,12 +58,17 @@ const PLUGIN_RESERVED_SLOTS: readonly string[] = [
 	"events",
 	"observe",
 	"snapshots",
+	"transact",
 	"workers"
 ];
 
 /** The reserved `observe` slot. A function, because a caller calls it. */
 export function missingObserve(): never {
 	throw pluginMissingError("observers", "ecs.observe");
+}
+
+export function missingTransact(): never {
+	throw pluginMissingError("snapshots", "ecs.transact");
 }
 
 /** Refuse a facade member that would overwrite something the world already
