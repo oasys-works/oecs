@@ -68,8 +68,6 @@ export const ROOT_EXPORTS: readonly string[] = [
 
 export const INTERNAL_EXPORTS: readonly string[] = [
 	"BUDGET_DEFAULT_ARCHETYPES",
-	"BUDGET_DEFAULT_BYTES_PER_ENTITY",
-	"BUDGET_GROWTH_HEADROOM",
 	"HOST_COMMAND_PAYLOAD_BYTES",
 	"HostCommandDispatcher",
 	"MAX_ENTITY_ID",

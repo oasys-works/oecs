@@ -111,7 +111,8 @@ export class World {
 			memory: {
 				entities: spec.worn ? 2048 : 4096,
 				columnCapacity: spec.capacity,
-				...(spec.shared ? { backing: "shared" } : {})
+				maxBytes: 16 << 20,
+				backing: spec.shared ? "shared" : "heap"
 			},
 			plugins: [this.watchRollbacks(), lib.snapshots(), ...readers]
 		});

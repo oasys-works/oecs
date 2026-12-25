@@ -908,7 +908,7 @@ const MUTANTS = [
 		// growth that ran away.
 		id: "the-cap-refusal-names-no-live-count",
 		what: "the refusal at the byte ceiling does not name the live entities of the world",
-		find: `      intent = \` Declared \${ctx.intentLabel}. The ECS holds \${live} live entities.\`;`,
+		find: `      intent = \` Declared \${ctx.intentLabel}. The ECS holds \${live} live entities\${declared}.\`;`,
 		to: `      intent = \` Declared \${ctx.intentLabel}.\`;`
 	},
 	// ── the fixed buffer and the pool ───────────────────────────────────────
@@ -2990,11 +2990,46 @@ const MUTANTS = [
 		to: `  if (value <= 2 * most) return;`
 	},
 	{
-		id: "a-derived-limit-that-no-store-can-use",
-		by: "limits:derived",
-		what: "the limit that comes from the entities can pass 2 GiB",
-		find: `    derivedCap = lowered ? STORE_MAX_BYTE_OFFSET : alignUp(neededBytes`,
-		to: `    derivedCap = false ? STORE_MAX_BYTE_OFFSET : alignUp(neededBytes`
+		id: "a-count-that-sets-a-limit-on-the-heap",
+		by: "limits:counted",
+		what: "memory.entities sets a limit in bytes on the heap, from a guess of the size of an entity",
+		find: `  const allocator = heapArrayBufferAllocator(declaredCap);`,
+		to: `  const allocator = heapArrayBufferAllocator(declaredCap ?? (entities === void 0 ? void 0 : 4194304 + entities * 192));`
+	},
+	{
+		id: "a-whole-share-for-each-new-archetype",
+		by: "limits:counted",
+		what: "each new archetype takes its share of memory.entities before it has the rows",
+		find: `      initialCapacity: () => this._initialCapacity,`,
+		to: `      initialCapacity: () => this._columnShare?.rows ?? this._initialCapacity,`
+	},
+	{
+		id: "a-share-for-more-archetypes-than-expected",
+		by: "limits:counted",
+		what: "every archetype that outgrows its first rows gets a share of memory.entities",
+		find: `    return given < share.archetypes ? share.rows : doubled;`,
+		to: `    return given < Infinity ? share.rows : doubled;`
+	},
+	{
+		id: "a-share-that-no-archetype-gets",
+		by: "limits:counted",
+		what: "an archetype that outgrows its first rows doubles them, whatever memory.entities says",
+		find: `    return given < share.archetypes ? share.rows : doubled;`,
+		to: `    return doubled;`
+	},
+	{
+		id: "a-flush-that-forgets-the-shares-it-gives",
+		by: "limits:counted",
+		what: "a flush gives a share to each archetype that grows, because it does not count its own",
+		find: `    for (const spec of grown) if (spec.newRowCapacity >= share.rows) given++;`,
+		to: ``
+	},
+	{
+		id: "a-count-that-sets-a-limit-on-shared-memory",
+		by: "limits:counted",
+		what: "memory.entities sets a limit in bytes on shared memory, from a guess of the size of an entity",
+		find: `    const allocator2 = growableSabAllocator(declaredCap);`,
+		to: `    const allocator2 = growableSabAllocator(declaredCap ?? (entities === void 0 ? void 0 : 4194304 + entities * 192));`
 	},
 	{
 		id: "a-refusal-near-2-gib-with-no-code",

@@ -27,7 +27,7 @@ const DEV = __DEV__;
 function world() {
 	const w = ECS.create({
 		deterministic: true,
-		memory: { entities: 100 },
+		memory: { entities: 100, maxBytes: 4 << 20 },
 		plugins: [relations(), snapshots()]
 	});
 	const P = w.registerComponent({ x: "i32", y: "i32" }, { name: "P" });

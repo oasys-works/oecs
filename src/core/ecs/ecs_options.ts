@@ -43,8 +43,8 @@ export interface ECSOptions {
 	/** How the world's memory is sized and backed. Two independent axes, two
 	 * independent fields, every combination of them is legal.
 	 *
-	 * How big: `entities` (with optional `archetypes` and `bytesPerEntity` to
-	 * shape the derivation) or `maxBytes`, or both. Give both when you know
+	 * How big: `entities` (with optional `archetypes` to shape the derivation)
+	 * or `maxBytes`, or both. Give both when you know
 	 * both: the count sizes the columns and the entity index, the cap is yours.
 	 *
 	 * What backs it: `backing`, `"heap"` (default, a plain fixed ArrayBuffer),

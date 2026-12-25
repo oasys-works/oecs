@@ -9,13 +9,11 @@ export type { ECSResources, ECSSnapshots } from "./facades";
 // ECS memory sizing, the single surface a consumer sizes an ECS
 // through (`ECSOptions.memory`). `resolveECSMemory` is exported so tests
 // and tooling can inspect what an intent resolves to without constructing an
-// ECS. The constants document the budget arm's derivation inputs.
+// ECS. The constant documents an input of the derivation from an entity count.
 export {
 	resolveECSMemory,
 	WASM_STORE_BASE_BYTES,
 	storeBaseAbove,
-	BUDGET_GROWTH_HEADROOM,
-	BUDGET_DEFAULT_BYTES_PER_ENTITY,
 	BUDGET_DEFAULT_ARCHETYPES,
 	type ECSMemoryOptions,
 	type ResolvedECSMemory,

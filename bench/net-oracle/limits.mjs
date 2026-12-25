@@ -1393,24 +1393,109 @@ function runBrink(lib, { place, limit, capacity }, stats) {
 	ecs.dispose();
 }
 
-const derivedCase = (seed) => ({
-	entities: 2 ** (20 - (seed % 3)),
-	bytesPerEntity: 4096 * (1 + (seed % 4)),
-	backing: seed % 2 === 0 ? "heap" : "shared"
-});
+const COUNTED = "a world for a number of entities that took all of them";
+const THIN = "a world for many entities that took many archetypes with one entity";
+const MIDDLE = "a world for many entities that took many archetypes that outgrew their first rows";
+const FIRST_ROWS = 1024;
 
-/** The caller did not choose a limit that comes from `entities`, so it is lowered. */
-function runDerived(lib, memory, stats) {
+/** `full` holds the number that it was made for. `thin` and `middle` hold less, in many more
+ * archetypes than the engine expects, with one entity in each or just too many for the first rows. */
+function countedCase(seed) {
+	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ 0x52dce729) >>> 0);
+	const shape = pick(rand, ["full", "full", "thin", "middle"]);
+	const between = (low, high) => Math.floor(2 ** (low + rand() * (high - low)));
+	const entities = shape === "full" ? between(6, 15) : between(17, 20);
+	const kinds = shape === "full" ? between(0, 6) : shape === "thin" ? between(7, 9) : between(6, 8);
+	return {
+		shape,
+		memory: {
+			entities,
+			backing: pick(rand, ["heap", "shared"]),
+			...(rand() < (shape === "middle" ? 0.8 : 0.4) ? { archetypes: between(0, 7) } : {})
+		},
+		/** The `f64` fields of each component. */
+		widths: Array.from({ length: between(0, 2.6) }, () => between(0, shape === "middle" ? 3 : 5)),
+		kinds,
+		how: pick(rand, ["each", "many"])
+	};
+}
+
+/** The number of entities gives rows for that many entities at most, before it rounds up to a
+ * power of two, and it gives them to the archetypes that outgrow their first rows. */
+function checkRows(ecs, shape, { entities, archetypes = 8 }, counts, what, kind) {
+	const plain = (rows) => 2 ** Math.ceil(Math.log2(Math.max(rows, FIRST_ROWS)));
+	const columns = [...ecs.columnStore.archetypes.values()].filter(
+		(a) => a.columnsInOrder.length > 0
+	);
+	const kept = columns.reduce((n, a) => n + a.rowCapacity, 0);
+	// A flush can leave empty archetypes on the way to the one it needs.
+	const empty = (columns.length - counts.length) * FIRST_ROWS;
+	const more = kept - empty - counts.reduce((n, count) => n + plain(count), 0);
+	const most = 2 * (entities + archetypes);
+	if (more > most)
+		differ(kind, `${what} keeps ${more} rows that no entity needs, and ${most} is the most`);
+	if (shape !== "middle") return;
+	const share = entities / archetypes;
+	const shared = columns.filter((a) => a.rowCapacity >= share).length;
+	const due = share > 2 * FIRST_ROWS ? Math.min(archetypes, counts.length) : counts.length;
+	if (shared !== due) differ(kind, `${what} gave ${shared} archetypes their share, and not ${due}`);
+}
+
+/** The caller says how many entities a world gets, and it must take them, however wide they are
+ * and in however many archetypes. */
+function runCounted(lib, { shape, memory, widths, kinds, how }, stats) {
 	stats.checks++;
-	const { ecs, error } = openHuge(lib, memory);
-	const what = `a world for ${memory.entities} entities of ${memory.bytesPerEntity} bytes`;
-	if (error !== null) {
-		differ("a derived limit", `${what} ${said(error)}, and its limit must be lowered`);
+	const total =
+		shape === "full" ? memory.entities : shape === "thin" ? kinds : kinds * (FIRST_ROWS + 1);
+	const kind = "a world for a number of entities";
+	const what = `a ${memory.backing} world for ${memory.entities} entities, with ${total} of them in ${kinds} archetypes,`;
+	const ecs = lib.ECS.create({ memory });
+	try {
+		const { capBytes } = ecs.memoryPlan;
+		if (capBytes !== MOST_BYTES) differ(kind, `${what} has a limit of ${capBytes} bytes`);
+		const parts = widths.map((width, i) =>
+			ecs.registerComponent(
+				Object.fromEntries(Array.from({ length: width }, (_, f) => [`f${f}`, "f64"])),
+				{ name: `W${i}` }
+			)
+		);
+		const tags = Array.from({ length: 9 }, (_, i) => ecs.registerTag({ name: `T${i}` }));
+		const bundleOf = (k) => [
+			...parts.map((def) => def({ f0: k + 0.5 })),
+			...tags.filter((_, i) => k & (1 << i))
+		];
+		const flushes = shape === "middle" && how === "many";
+		const counts = Array.from(
+			{ length: kinds },
+			(_, k) => Math.floor(total / kinds) + (k < total % kinds ? 1 : 0)
+		);
+		for (let k = 0; k < kinds; k++) {
+			const count = counts[k];
+			const bundle = bundleOf(k);
+			const together = shape === "middle" ? FIRST_ROWS : how === "many" ? count : 0;
+			if (together > 0) ecs.spawnMany(ecs.template(...bundle), together);
+			for (let i = together; i < count && !flushes; i++) ecs.spawnBundle(...bundle);
+		}
+		if (flushes) {
+			// The largest first, because it passes through archetypes that are all full.
+			const fn = (ctx) => {
+				for (let k = kinds - 1; k >= 0; k--) ctx.commands.spawn(...bundleOf(k));
+			};
+			const system = { name: "spawner", reads: [], writes: [], exclusive: true, fn };
+			ecs.addSystems(lib.SCHEDULE.UPDATE, ecs.registerSystem(system));
+			ecs.startup();
+			ecs.update(1 / 60);
+		}
+		const got = ecs.query(parts[0]).entityCount;
+		if (got !== total) differ(kind, `${what} holds ${got} of them`);
+		checkRows(ecs, shape, memory, counts, what, kind);
+		stats.met[shape === "full" ? COUNTED : shape === "thin" ? THIN : MIDDLE]++;
+	} catch (error) {
+		if (error instanceof Difference) throw error;
+		differ(kind, `${what} ${said(error)}`);
+	} finally {
+		ecs.dispose();
 	}
-	const { capBytes } = ecs.memoryPlan;
-	if (capBytes > MOST_BYTES) differ("a derived limit", `${what} has a limit of ${capBytes}`);
-	stats.met["a derived limit that was lowered"]++;
-	ecs.dispose();
 }
 
 function brinkCase(seed) {
@@ -1466,11 +1551,13 @@ function defaultsCase(seed) {
 		worlds: kind === "together" ? 3 : 1,
 		given: rand() < 0.3 ? some() : null,
 		base: rand() < 0.3 ? 16 * Math.floor(rand() * 9000) : undefined,
-		filled: rand() < 0.8
+		filled: rand() < 0.8,
+		// A count of entities sets no limit in bytes.
+		entities: rand() < 0.3 ? Math.floor(2 ** (rand() * 20)) : undefined
 	};
 }
 
-function runDefaults(lib, { place, most, together, worlds, given, base, filled }, stats) {
+function runDefaults(lib, { place, most, together, worlds, given, base, filled, entities }, stats) {
 	const held = [];
 	let left = together;
 	try {
@@ -1479,7 +1566,12 @@ function runDefaults(lib, { place, most, together, worlds, given, base, filled }
 			if (worlds > 1 && gives < LEAST_RUNTIME) break;
 			stats.checks++;
 			inRuntime(gives, (refused) => {
-				const ecs = openDefault(lib, { place, gives, given, base, filled }, refused, stats);
+				const ecs = openDefault(
+					lib,
+					{ place, gives, given, base, filled, entities },
+					refused,
+					stats
+				);
 				if (ecs === null) return;
 				held.push(ecs);
 				left -= reservedBy(ecs);
@@ -1493,7 +1585,7 @@ function runDefaults(lib, { place, most, together, worlds, given, base, filled }
 const reservedBy = ({ columnStore: { buffer } }) => buffer.maxByteLength ?? buffer.byteLength;
 
 /** Make one world, and fill it until it refuses a column. */
-function openDefault(lib, { place, gives, given, base, filled }, refused, stats) {
+function openDefault(lib, { place, gives, given, base, filled, entities }, refused, stats) {
 	const kind = "a world with no limit";
 	const { own = false, none, given: withLimit } = UNNAMED[place];
 	const runtime = gives === Infinity ? "" : `, in a runtime that gives ${gives} bytes at a time`;
@@ -1504,6 +1596,7 @@ function openDefault(lib, { place, gives, given, base, filled }, refused, stats)
 	try {
 		const memory = given === null ? none(lib) : withLimit(lib, given);
 		if (base !== undefined) memory.storeBase = base;
+		if (entities !== undefined) memory.entities = entities;
 		if (filled) memory.columnCapacity = rows;
 		ecs = lib.ECS.create(Object.keys(memory).length > 0 ? { memory } : undefined);
 	} catch (err) {
@@ -1840,11 +1933,11 @@ export const LIMIT_FAMILIES = {
 		make: hugeCase,
 		run: runHuge
 	},
-	derived: {
-		seeds: 8,
-		needs: ["a derived limit that was lowered"],
-		make: derivedCase,
-		run: runDerived
+	counted: {
+		seeds: 120,
+		needs: [COUNTED, THIN, MIDDLE],
+		make: countedCase,
+		run: runCounted
 	},
 	defaults: {
 		seeds: 160,

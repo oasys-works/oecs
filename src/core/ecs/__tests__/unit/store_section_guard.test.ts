@@ -397,6 +397,7 @@ const ALLOWED: Allowed[] = [
 			"_bindingsRegionBytes",
 			"_bufferAllocator",
 			"_capContext",
+			"_columnShare",
 			"_columnStore",
 			"_deterministic",
 			"_entityLimit",

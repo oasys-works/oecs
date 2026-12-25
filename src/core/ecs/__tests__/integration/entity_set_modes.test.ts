@@ -25,7 +25,7 @@ type World = ReturnType<typeof build>;
 function build(mode: Mode) {
 	const ecs = ECS.create({
 		deterministic: true,
-		memory: { entities: 1024 },
+		memory: { entities: 1024, maxBytes: 4 << 20 },
 		plugins: [observers(), snapshots()]
 	});
 	const P = ecs.registerComponent({ x: "i32", y: "i32" }, { name: "P" });

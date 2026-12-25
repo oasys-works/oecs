@@ -24,7 +24,7 @@ function baseWorld(lib, memory) {
 	const ecs = lib.ECS.create({
 		deterministic: true,
 		fixedTimestep: STEP,
-		memory: { entities: 16384, columnCapacity: 16, ...memory },
+		memory: { entities: 16384, columnCapacity: 16, maxBytes: 16 << 20, ...memory },
 		plugins: [lib.relations(), lib.observers(), lib.events(), lib.snapshots()]
 	});
 	return {

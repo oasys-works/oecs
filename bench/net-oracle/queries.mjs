@@ -46,7 +46,7 @@ class World {
 		this.lib = lib;
 		this.facts = new Facts({ bare });
 		this.ecs = lib.ECS.create({
-			memory: { entities: 8192, columnCapacity: 16, ...memory },
+			memory: { entities: 8192, columnCapacity: 16, maxBytes: 16 << 20, ...memory },
 			plugins: [lib.relations(), ...plugins]
 		});
 		this.def = {};

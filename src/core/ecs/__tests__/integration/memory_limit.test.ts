@@ -4,6 +4,7 @@ import {
 	ECS_ERROR,
 	ECSError,
 	getEntityIndex,
+	SCHEDULE,
 	type ECSMemoryOptions,
 	type InPlaceBufferAllocator
 } from "../../../../index";
@@ -578,26 +579,6 @@ describe("SAFE-88 the largest limit", () => {
 		}
 	});
 
-	it.each(["heap", "shared"] as const)("a limit from entities is lowered: %s", (backing) => {
-		for (const bytesPerEntity of [683, 1000, 1e6]) {
-			const plan = resolveECSMemory({ entities: 1 << 20, bytesPerEntity, backing });
-			expect(plan.capBytes).toBe(LARGEST);
-			expect(plan.derivation.join("\n")).toMatch(/lowered/);
-		}
-		const { capBytes, derivation } = resolveECSMemory({
-			entities: 1 << 20,
-			bytesPerEntity: 600,
-			backing
-		});
-		expect(capBytes).toBe(2 ** 20 * (600 * 3 + 12));
-		expect(derivation.join("\n")).not.toMatch(/lowered/);
-	});
-
-	it("maxBytes beside a large bytesPerEntity is the limit", () => {
-		const options = { entities: 1 << 20, bytesPerEntity: 1000, maxBytes: 64 * MIB };
-		expect(resolveECSMemory(options).capBytes).toBe(64 * MIB);
-	});
-
 	/** A world that believes it has used almost all that a store can address. */
 	function almostFull(maxBytes?: number) {
 		const onWarn = vi.fn();
@@ -750,6 +731,13 @@ describe("a world without maxBytes has no limit of our choice", () => {
 		expect(err.message).toContain("256.0 MiB");
 	});
 
+	it("takes less when the runtime refuses, with an entity count too", () => {
+		refuseAbove(300 * MIB);
+		const { capBytes, derivation } = resolveECSMemory({ entities: 1000 });
+		expect(capBytes).toBe(256 * MIB);
+		expect(derivation.join("\n")).toContain("the runtime refused to reserve more");
+	});
+
 	it("control: the size that the developer gives is never changed", () => {
 		refuseAbove(300 * MIB);
 		expect(() => build({ maxBytes: 400 * MIB })).toThrow(RangeError);
@@ -760,5 +748,120 @@ describe("a world without maxBytes has no limit of our choice", () => {
 		const asked = refuseAbove(MIB);
 		expect(() => build({})).toThrow(RangeError);
 		expect(asked.length).toBeLessThan(20);
+	});
+});
+
+describe("GOOD-4: memory.entities sets no byte limit", () => {
+	const wide = (ecs: ECS, parts: number) =>
+		Array.from({ length: parts }, (_, i) =>
+			ecs.registerComponent({ x: "f32", y: "f32", z: "f32" }, { name: `C${i}` })
+		);
+
+	it.each([
+		["heap", 10_000, 12],
+		["heap", 100_000, 8],
+		["shared", 100_000, 8]
+	] as const)(
+		"a %s world takes the %i entities that it was made for",
+		(backing, entities, parts) => {
+			const ecs = ECS.create({ memory: { entities, backing } });
+			const defs = wide(ecs, parts);
+			const template = ecs.template(...defs.map((def) => def({ x: 1, y: 2, z: 3 })));
+			for (let i = 0; i < entities; i++) ecs.spawn(template);
+			expect(ecs.query(...defs).entityCount).toBe(entities);
+		}
+	);
+
+	it.each(["heap", "shared"] as const)("a %s world takes many combinations", (backing) => {
+		const ecs = ECS.create({ memory: { entities: 50_000, backing } });
+		const defs = wide(ecs, 100);
+		for (const def of defs) ecs.spawnBundle(def({ x: 1 }));
+		expect(ecs.query(defs[99]).entityCount).toBe(1);
+	});
+
+	describe("rows for each combination", () => {
+		const Wide = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`f${i}`, "f64"]));
+		const start = (memory: ECSMemoryOptions) => {
+			const ecs = ECS.create({ memory });
+			const Data = ecs.registerComponent(Wide as Record<string, "f64">, { name: "Data" });
+			const tags = Array.from({ length: 10 }, (_, i) => ecs.registerTag({ name: `T${i}` }));
+			const bundle = (k: number) =>
+				[Data({ f0: k }), ...tags.filter((_, i) => k & (1 << i))] as const;
+			const rows = () =>
+				[...ecs.columnStore.archetypes.values()]
+					.filter((arch) => arch.columnsInOrder.length > 0)
+					.map((arch) => arch.rowCapacity)
+					.sort((x, y) => y - x);
+			return { ecs, bundle, rows, Data };
+		};
+
+		it.each([{}, { archetypes: 1 }])("one entity in each of many combinations: %o", (more) => {
+			const { ecs, bundle, Data } = start({ entities: 1 << 20, ...more });
+			for (let k = 0; k < 1000; k++) ecs.spawnBundle(...bundle(k));
+			expect(ecs.query(Data).entityCount).toBe(1000);
+		});
+
+		it("the first ones that outgrow their rows get their whole share at once", () => {
+			const { ecs, bundle, rows } = start({ entities: 32_000, archetypes: 2 });
+			for (let k = 0; k < 4; k++) {
+				const template = ecs.template(...bundle(k));
+				for (let i = 0; i < 1025; i++) ecs.spawn(template);
+			}
+			ecs.spawnBundle(...bundle(4));
+			expect(rows()).toEqual([16_384, 16_384, 2048, 2048, 1024]);
+		});
+
+		it("and so do the ones that outgrow them in one flush", () => {
+			const { ecs, bundle, rows } = start({ entities: 32_000, archetypes: 2 });
+			for (const k of [0, 1, 3, 7]) ecs.spawnMany(ecs.template(...bundle(k)), 1024);
+			ecs.addSystems(
+				SCHEDULE.UPDATE,
+				ecs.registerSystem({
+					name: "spawner",
+					reads: [],
+					writes: [],
+					exclusive: true,
+					fn(ctx) {
+						for (const k of [7, 3, 1, 0]) ctx.commands.spawn(...bundle(k));
+					}
+				})
+			);
+			ecs.startup();
+			ecs.update(1 / 60);
+			expect(rows()).toEqual([16_384, 16_384, 2048, 2048]);
+		});
+
+		it("control: columnCapacity is the first room of every combination", () => {
+			const { ecs, bundle, rows } = start({ entities: 32_000, columnCapacity: 4096 });
+			for (let k = 0; k < 3; k++) ecs.spawnBundle(...bundle(k));
+			expect(rows()).toEqual([4096, 4096, 4096]);
+		});
+	});
+
+	it.each(["heap", "shared"] as const)("has the limit of a %s world without it", (backing) => {
+		for (const entities of [1, 1000, 1 << 20]) {
+			const plan = resolveECSMemory({ entities, backing });
+			expect(plan.capBytes).toBe(LARGEST);
+			expect(plan.derivation.join("\n")).toContain("the most that a world can use");
+		}
+	});
+
+	it.each(["heap", "shared"] as const)(
+		"control: maxBytes beside it is the limit, %s",
+		(backing) => {
+			const plan = resolveECSMemory({ entities: 1 << 20, maxBytes: 64 * MIB, backing });
+			expect(plan.capBytes).toBe(64 * MIB);
+			expect(plan.derivation.join("\n")).toContain("64.0 MiB");
+		}
+	);
+
+	it("refuses bytesPerEntity, which only shaped that limit, and names maxBytes", () => {
+		for (const more of [{}, { entities: 100 }, { entities: 100, maxBytes: MIB }]) {
+			const options: ECSMemoryOptions = Object.assign({ bytesPerEntity: 64 }, more);
+			const err = errorOf(() => ECS.create({ memory: options }));
+			expect(err.category).toBe(ECS_ERROR.INVALID_MEMORY_OPTIONS);
+			expect(err.message).toContain("memory.bytesPerEntity");
+			expect(err.message).toContain("memory.maxBytes");
+		}
 	});
 });

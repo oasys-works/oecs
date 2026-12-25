@@ -178,7 +178,7 @@ import {
 	type StoreRegionSpec,
 	type ColumnStore
 } from "../store";
-import type { ECSMemoryCapContext } from "./ecs_memory";
+import type { ColumnShare, ECSMemoryCapContext } from "./ecs_memory";
 import { DEV } from "../../dev_flag";
 
 // Local copies of the entity-id constants and `UNASSIGNED`. The by-id paths
@@ -256,6 +256,9 @@ export type TemplateOverrides<Defs extends readonly ComponentDef[]> = {
 
 export interface StoreOptions {
 	initialCapacity?: number;
+	/** Rows for the first archetypes that outgrow `initialCapacity`. Default none,
+	 * so each one doubles. */
+	columnShare?: ColumnShare | null;
 	/** Pluggable SAB buffer source. When provided, `createColumnStore`,
 	 * `extendColumnStore`, and `growColumnStore` route through it. Default is
 	 * `growableSabAllocator`. Typed `InPlaceBufferAllocator`: a live
@@ -266,7 +269,7 @@ export interface StoreOptions {
 	bufferAllocator?: InPlaceBufferAllocator;
 	/** Sizing intent the world was constructed with, used to phrase
 	 * allocator-cap and entity-index-overflow errors in the caller's own
-	 * terms (a multiple of the declared budget) instead of raw bytes. Wired by
+	 * terms instead of raw bytes. Wired by
 	 * `ECS` from `resolveECSMemory`. Absent for bare test Stores. */
 	capContext?: ECSMemoryCapContext;
 	/** Fired after every SAB resize (extend or grow). The new SAB has
@@ -843,6 +846,22 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * new archetype. It sat under the row-grain banner, which owns the change
 	 * detection state, and it sizes the backing instead. */
 	private readonly _initialCapacity: number;
+	private readonly _columnShare: ColumnShare | null;
+
+	private _grownCapacity(
+		capacity: number,
+		rows: number,
+		grown: readonly ArchetypeGrowSpec[] = []
+	): number {
+		const doubled = doubledCapacity(capacity, rows);
+		const share = this._columnShare;
+		if (share === null || rows <= capacity || doubled >= share.rows) return doubled;
+		let given = 0;
+		for (const arch of this._columnStore.archetypes.values())
+			if (arch.rowCapacity >= share.rows && arch.columnsInOrder.length > 0) given++;
+		for (const spec of grown) if (spec.newRowCapacity >= share.rows) given++;
+		return given < share.archetypes ? share.rows : doubled;
+	}
 
 	/** Installed on every SAB-backed Archetype so the Archetype can
 	 * request a SAB grow when an insertion would exceed its column
@@ -861,11 +880,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			);
 		}
 		const oldCapacity = storeArch.rowCapacity;
-		const required = arch.length + additional;
-		// Double until the new capacity covers `required`. Doubling keeps the
+		// Double until the new capacity covers the rows. Doubling keeps the
 		// amortised cost of N inserts O(N).
-		let newCapacity = oldCapacity > 0 ? oldCapacity : 1;
-		while (newCapacity < required) newCapacity = newCapacity * 2;
+		const newCapacity = this._grownCapacity(oldCapacity, arch.length + additional);
 
 		const growSpecs: ArchetypeGrowSpec[] = [];
 		const archs = this._archGraph.archetypes;
@@ -1015,8 +1032,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	/** Build the intent-aware fatal for an allocator cap hit. The
 	 * allocator can only name raw bytes. The Store knows what the caller
 	 * declared (`capContext`) and how many entities are live, so the error
-	 * names the live count as a multiple of the declared budget instead
-	 * of leaving the caller to reverse-engineer byte counts. Fatality is
+	 * names the live count beside the declared one instead of leaving the
+	 * caller to reverse-engineer byte counts. Fatality is
 	 * unchanged (no grow-beyond-cap fallback). */
 	private _capExceededError(cause: StoreCapExceededError | StoreLayoutOverflowError): ECSError {
 		const ctx = this._capContext;
@@ -1030,15 +1047,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		let intent: string;
 		if (ctx === undefined) {
 			intent = ` The ECS holds ${live} live entities (no sizing intent declared).`;
-		} else if (ctx.budgetEntities !== null) {
-			const ratio = (live / ctx.budgetEntities).toFixed(1);
-			intent =
-				` Declared ${ctx.intentLabel}. The ECS holds ${live} live entities ` +
-				`(${ratio}× the budget), so either entity creation ran away upstream ` +
-				`or the budget is under-declared. Raise the budget only if a ` +
-				`${live}-entity ECS is intended.`;
 		} else {
-			intent = ` Declared ${ctx.intentLabel}. The ECS holds ${live} live entities.`;
+			const count = ctx.budgetEntities;
+			const declared = count === null ? "" : `, and memory.entities is ${count}`;
+			intent = ` Declared ${ctx.intentLabel}. The ECS holds ${live} live entities${declared}.`;
 		}
 		return new ECSError(
 			ECS_ERROR.STORE_CAP_EXCEEDED,
@@ -1068,6 +1080,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	constructor(arg?: number | StoreOptions) {
 		const opts: StoreOptions = typeof arg === "number" ? { initialCapacity: arg } : (arg ?? {});
 		this._initialCapacity = opts.initialCapacity ?? DEFAULT_COLUMN_CAPACITY;
+		this._columnShare = opts.columnShare ?? null;
 		// Default to `growableSabAllocator`. Existing
 		// TypedArray column views survive `.grow()` in-place, the engine's
 		// hot extend path skips the realloc-and-republish work that
@@ -1766,7 +1779,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (!arch.hasColumns || arch.length + rows <= rowCapacity) continue;
 			grown.push({
 				archetypeId: arch.id as number,
-				newRowCapacity: doubledCapacity(rowCapacity, arch.length + rows),
+				newRowCapacity: this._grownCapacity(rowCapacity, arch.length + rows, grown),
 				rowCount: arch.length
 			});
 		}

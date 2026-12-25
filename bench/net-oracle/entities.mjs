@@ -66,7 +66,8 @@ export class World {
 
 	memory() {
 		const { capacity, shared } = this.spec;
-		return { entities: 4096, columnCapacity: capacity, ...(shared ? { backing: "shared" } : {}) };
+		const backing = shared ? "shared" : "heap";
+		return { entities: 4096, columnCapacity: capacity, maxBytes: 16 << 20, backing };
 	}
 
 	plugins() {
@@ -926,7 +927,7 @@ function runLife(lib, { seed, spawns, commands }, stats) {
 	const make = () => {
 		const ecs = lib.ECS.create({
 			deterministic: true,
-			memory: { entities: 64, ...(seed % 3 === 0 ? { backing: "shared" } : {}) },
+			memory: { entities: 64, maxBytes: 16 << 20, backing: seed % 3 === 0 ? "shared" : "heap" },
 			plugins: [lib.snapshots()]
 		});
 		const P = ecs.registerComponent({ x: "i32" }, { name: "P" });

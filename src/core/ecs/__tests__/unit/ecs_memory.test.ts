@@ -10,11 +10,7 @@ import { describe, it, expect } from "vitest";
 import { ECS } from "../../ecs";
 import { Store } from "../../store";
 import type { EntityID } from "../../entity";
-import {
-	resolveECSMemory,
-	BUDGET_GROWTH_HEADROOM,
-	BUDGET_DEFAULT_BYTES_PER_ENTITY
-} from "../../ecs_memory";
+import { resolveECSMemory } from "../../ecs_memory";
 import { DEFAULT_COLUMN_CAPACITY } from "../../utils/constants";
 import { ECSError, ECS_ERROR } from "../../utils/error";
 import {
@@ -60,33 +56,30 @@ describe("resolveECSMemory, axis A: how big", () => {
 		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 	});
 
-	it("entities: derives columns, entity index, and cap", () => {
+	it("entities: derives columns and entity index, and no cap", () => {
 		const entities = 10_000;
 		const plan = resolveECSMemory({ entities });
 		expect(plan.sizing).toBe("entities");
 		// pow2(10_000 / 8 archetypes) = pow2(1250) = 2048
-		expect(plan.columnCapacity).toBe(2048);
+		expect(plan.columnCapacity).toBe(DEFAULT_COLUMN_CAPACITY);
+		expect(plan.columnShare).toEqual({ rows: 2048, archetypes: 8 });
 		// pow2(2 × 10_000) = 32768
 		expect(plan.entityIndexCapacity).toBe(32_768);
-		// index + columns lands under the 4 MiB floor for this count
-		const raw =
-			32_768 * ENTITY_INDEX_BYTES_PER_SLOT +
-			entities * BUDGET_DEFAULT_BYTES_PER_ENTITY * BUDGET_GROWTH_HEADROOM;
-		expect(raw).toBeLessThan(4 * MiB);
-		expect(plan.capBytes).toBe(4 * MiB);
+		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 		expect(plan.budgetEntities).toBe(entities);
-		expect(plan.intentLabel).toContain("10000 entities");
 		expect(plan.derivation.length).toBeGreaterThan(0);
 	});
 
-	it("entities: a large count sizes the cap above the floor", () => {
-		const entities = 500_000;
-		const plan = resolveECSMemory({ entities, bytesPerEntity: 64 });
-		const indexBytes = plan.entityIndexCapacity * ENTITY_INDEX_BYTES_PER_SLOT;
-		const columnBytes = entities * 64 * BUDGET_GROWTH_HEADROOM;
-		expect(plan.capBytes).toBeGreaterThanOrEqual(indexBytes + columnBytes);
-		// 64 KiB page-aligned
-		expect((plan.capBytes as number) % (64 * 1024)).toBe(0);
+	it("entities: a small share is the first capacity of every archetype", () => {
+		for (const [entities, rows] of [
+			[1, 64],
+			[1000, 128],
+			[8192, 1024]
+		]) {
+			const plan = resolveECSMemory({ entities });
+			expect(plan.columnCapacity).toBe(rows);
+			expect(plan.columnShare).toBe(null);
+		}
 	});
 
 	it("entities: rejects a count beyond the EntityID index space", () => {
@@ -114,7 +107,7 @@ describe("resolveECSMemory, axis A: how big", () => {
 		expect(plan.sizing).toBe("entities+maxBytes");
 		expect(plan.capBytes).toBe(64 * MiB);
 		// pow2(50_000 / 4) = 16384, and pow2(2 × 50_000) = 131072
-		expect(plan.columnCapacity).toBe(16_384);
+		expect(plan.columnShare).toEqual({ rows: 16_384, archetypes: 4 });
 		expect(plan.entityIndexCapacity).toBe(131_072);
 		// Sized backwards from a 64 MiB cap the index would have taken the full
 		// EntityID space, eight times what the count needs.
@@ -123,7 +116,6 @@ describe("resolveECSMemory, axis A: how big", () => {
 
 	it("rejects a shaping number given without an entity count", () => {
 		expectInvalid(() => resolveECSMemory({ archetypes: 4 }), "memory.entities");
-		expectInvalid(() => resolveECSMemory({ bytesPerEntity: 32 }), "memory.entities");
 	});
 
 	it("rejects a non-positive maxBytes", () => {
@@ -258,6 +250,7 @@ describe("resolveECSMemory, the axes are independent", () => {
 		];
 		for (const plan of plans) {
 			expect(plan.columnCapacity).toBe(plans[0].columnCapacity);
+			expect(plan.columnShare).toEqual(plans[0].columnShare);
 			expect(plan.entityIndexCapacity).toBe(plans[0].entityIndexCapacity);
 			expect(plan.budgetEntities).toBe(entities);
 		}
@@ -269,6 +262,7 @@ describe("resolveECSMemory, the axes are independent", () => {
 		for (const backing of ["heap", "shared"] as const) {
 			const plan = resolveECSMemory({ entities: 10_000, columnCapacity: 512, backing });
 			expect(plan.columnCapacity).toBe(512);
+			expect(plan.columnShare).toBe(null);
 			expect(plan.entityIndexCapacity).toBe(32_768);
 		}
 	});
@@ -320,7 +314,7 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 		);
 	});
 
-	it("cap hit stays fatal and names the declared intent and budget ratio", () => {
+	it("cap hit stays fatal and names the declared intent and both counts", () => {
 		const cap = 1 * MiB;
 		const store = new Store({
 			initialCapacity: 4,
@@ -328,7 +322,7 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 			bufferAllocator: growableSabAllocator(cap),
 			capContext: {
 				capBytes: cap,
-				intentLabel: "budget of 1000 entities",
+				intentLabel: "explicit cap of 1.0 MiB",
 				budgetEntities: 1000
 			}
 		});
@@ -348,8 +342,8 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 		expect(thrown).toBeInstanceOf(ECSError);
 		const err = thrown as ECSError;
 		expect(err.category).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
-		expect(err.message).toContain("budget of 1000 entities");
-		expect(err.message).toContain("× the budget");
+		expect(err.message).toContain("explicit cap of 1.0 MiB");
+		expect(err.message).toMatch(/holds \d+ live entities, and memory\.entities is 1000\./);
 		expect(err.message).toContain("hard ceiling");
 	});
 

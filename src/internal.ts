@@ -13,14 +13,8 @@
 
 // ECS memory sizing internals, `resolveECSMemory` inspects what an
 // `ECSOptions.memory` intent resolves to without constructing an ECS. The
-// constants document the budget arm's derivation inputs.
-export {
-	resolveECSMemory,
-	WASM_STORE_BASE_BYTES,
-	BUDGET_GROWTH_HEADROOM,
-	BUDGET_DEFAULT_BYTES_PER_ENTITY,
-	BUDGET_DEFAULT_ARCHETYPES
-} from "./core/ecs";
+// constant documents an input of the derivation from an entity count.
+export { resolveECSMemory, WASM_STORE_BASE_BYTES, BUDGET_DEFAULT_ARCHETYPES } from "./core/ecs";
 export type { ResolvedECSMemory, ECSMemoryCapContext } from "./core/ecs";
 
 // Access check, dev-mode validation singleton.

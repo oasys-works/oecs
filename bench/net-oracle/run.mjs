@@ -208,7 +208,7 @@
  *                  `--seed` and `--soak` work as they do for the random queries.
  *   --entities=0   omit the random entity histories from the suite and from the soak
  *   --limits       run the random limits alone. `--family=name[,name]` picks from refused,
- *                  exact, loads, mixed, given, grown, fits, crowd, worn, huge, derived,
+ *                  exact, loads, mixed, given, grown, fits, crowd, worn, huge, counted,
  *                  defaults, brink, zero, aimed, alike and moved. `--seed` and `--soak` work as
  *                  they do for the random queries.
  *   --limits=0     omit the random limits from the suite and from the soak

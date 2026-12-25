@@ -13,7 +13,7 @@ import { snapshots } from "../../../../plugins/snapshots";
 function build() {
 	const ecs = ECS.create({
 		deterministic: true,
-		memory: { entities: 1, columnCapacity: 4 },
+		memory: { entities: 1, columnCapacity: 4, maxBytes: 4 << 20 },
 		plugins: [snapshots()]
 	});
 	const P = ecs.registerComponent({ x: "i32" }, { name: "P" });

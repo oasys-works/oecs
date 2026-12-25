@@ -21,7 +21,7 @@ import { getEntityGeneration, MAX_ENTITY_ID, MAX_LIVE_GENERATION } from "../../e
 function build() {
 	const ecs = ECS.create({
 		deterministic: true,
-		memory: { entities: 1, columnCapacity: 4 },
+		memory: { entities: 1, columnCapacity: 4, maxBytes: 4 << 20 },
 		plugins: [relations(), snapshots(), observers()]
 	});
 	const P = ecs.registerComponent({ x: "i32" }, { name: "P" });
@@ -77,7 +77,7 @@ describe("SAFE-18 zero names no entity", () => {
 	it.each(["f64", "f32", "i32", "u32"] as const)(
 		"an entity field of type %s left out names no entity, and a set one does",
 		(type) => {
-			const ecs = ECS.create({ memory: { entities: 1 } });
+			const ecs = ECS.create({ memory: { entities: 1, maxBytes: 4 << 20 } });
 			const Link = ecs.registerComponent({ target: type });
 			const first = ecs.spawn();
 			const empty = ecs.getField(ecs.spawnBundle(Link()), Link, "target") as EntityID;
@@ -187,7 +187,7 @@ describe("SAFE-18 a command log from the version before", () => {
 	};
 
 	it("control: a log of this version replays", () => {
-		const first = ECS.create({ memory: { entities: 1 } }).spawn();
+		const first = ECS.create({ memory: { entities: 1, maxBytes: 4 << 20 } }).spawn();
 		expect(replay(first)).toBe(5);
 	});
 

@@ -410,6 +410,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// layering stays one-way.
 		this._store = new Store({
 			initialCapacity: memory.columnCapacity,
+			columnShare: memory.columnShare,
 			bufferAllocator: memory.allocator,
 			entityIndexCapacity: memory.entityIndexCapacity,
 			capContext: {
