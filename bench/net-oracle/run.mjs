@@ -118,7 +118,7 @@
  *      and the count of the rewrites. The sequential body must not run there, which
  *      says the pool took each pass.
  *
- * `surface.mjs` holds 21 more probes. They cover the parts of the API that a net
+ * `surface.mjs` holds more probes. They cover the parts of the API that a net
  * which must keep its meaning cannot reach. Those parts are a cycle in a
  * relation, a named error, a replay into a second world, the batch paths, the
  * combinators for a run condition, the explicit removal of a relation, the
@@ -146,7 +146,9 @@
  *   node bench/net-oracle/run.mjs --changes            # each writer against each reader of changes
  *   node bench/net-oracle/run.mjs --limits             # entity histories with too little memory
  *   node bench/net-oracle/run.mjs --pools              # random lives of a pool, and late kernels
- *   node bench/net-oracle/run.mjs --systems            # systems that come, go and change worlds
+ *   node bench/net-oracle/run.mjs --systems            # random systems, their order and their hooks
+ *   node bench/net-oracle/run.mjs --observers          # observers that come and go in a callback
+ *   node bench/net-oracle/run.mjs --events             # each reader against each event
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -217,9 +219,19 @@
  *                  gone, races, late, late-wasm, late-tight and late-crowd. `--seed` and
  *                  `--soak` work as they do above.
  *   --pools=0      omit the random pools from the suite and from the soak
- *   --systems      run the random systems alone. Their one family is lives. `--seed` and
- *                  `--soak` work as they do above.
+ *   --systems      run the random systems alone. `--family=name[,name]` picks from lives,
+ *                  order, lists, configs, inside, due, ends, breaks and mixed. `--seed` and `--soak`
+ *                  work as they do above.
  *   --systems=0    omit the random systems from the suite and from the soak
+ *   --observers    run the random observers alone. `--family=name[,name]` picks from calm,
+ *                  flush, dense, sparse, objects, throws, broken and mixed. `--seed` and
+ *                  `--soak` work as they do above.
+ *   --observers=0  omit the random observers from the suite and from the soak
+ *   --events       run the random events alone. `--family=name[,name]` picks from frames,
+ *                  refusals, names, fields, inherited, length, proto, before, skips, peeks, steps,
+ *                  waits, pauses, births, effects, watchers, joins, early, restarts, throws, saves,
+ *                  worlds, hash and mixed. `--seed` and `--soak` work as they do above.
+ *   --events=0     omit the random events from the suite and from the soak
  *   --quiet        less per-case detail. The random layers then stop at the first
  *                  difference, and make no smaller case of it
  *
@@ -251,6 +263,8 @@ import {
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { EVENT_FAMILIES, describeEventFailure, eventArms } from "./events.mjs";
+import { OBSERVER_FAMILIES, describeObserverFailure, observerArms } from "./observers.mjs";
 import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
 import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
@@ -574,29 +588,42 @@ function runLimitArms(lib) {
 }
 const WITH_LIMITS = flag("limits", "1") !== "0";
 
-/** The histories of `systems.mjs`, with two worlds and the systems of both. */
-function runSystemArms(lib) {
-	const one = argv.includes("--systems") && argv.some((a) => a.startsWith("--seed="));
-	const { cases, failures } = systemArms(lib, {
-		families: pickedFamilies(SYSTEM_FAMILIES),
-		seed: one ? OPT.seed : null,
-		soak: OPT.soak,
-		quick: OPT.quiet,
-		dev: !OPT.prod,
-		onFamily: (family, stats, failure, ms) => {
-			console.log(
-				`  ${`${family} of systems`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
-					`${stats.cases} seeds, ${stats.ops} steps, ${(ms / 1000).toFixed(1)}s`
-			);
+/** A run of one layer that `layer.mjs` drives. */
+function randomLayer(name, families, arms, describe) {
+	return (lib) => {
+		const one = argv.includes(`--${name}`) && argv.some((a) => a.startsWith("--seed="));
+		const { cases, failures } = arms(lib, {
+			families: pickedFamilies(families),
+			seed: one ? OPT.seed : null,
+			soak: OPT.soak,
+			quick: OPT.quiet,
+			dev: !OPT.prod,
+			onFamily: (family, stats, failure, ms) => {
+				console.log(
+					`  ${`${family} ${name}`.padEnd(26)} ${failure === null ? "ok" : "DIFFERENT"}, ` +
+						`${stats.cases} seeds, ${stats.ops} steps, ${(ms / 1000).toFixed(1)}s`
+				);
+			}
+		});
+		if (failures.length > 0) {
+			const texts = failures.map((failure) => describe(failure, { prod: OPT.prod }));
+			throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
 		}
-	});
-	if (failures.length > 0) {
-		const texts = failures.map((failure) => describeSystemFailure(failure, { prod: OPT.prod }));
-		throw Object.assign(new Divergence(texts.join("\n\n  ")), { repeats: true });
-	}
-	return { cases };
+		return { cases };
+	};
 }
+const runSystemArms = randomLayer("systems", SYSTEM_FAMILIES, systemArms, describeSystemFailure);
+const runObserverArms = randomLayer(
+	"observers",
+	OBSERVER_FAMILIES,
+	observerArms,
+	describeObserverFailure
+);
+const runEvents = randomLayer("events", EVENT_FAMILIES, eventArms, describeEventFailure);
+const runEventArms = async (lib) => runEvents(withSolid(lib, await loadSolid()));
 const WITH_SYSTEMS = flag("systems", "1") !== "0";
+const WITH_OBSERVERS = flag("observers", "1") !== "0";
+const WITH_EVENTS = flag("events", "1") !== "0";
 
 /** The lives and the late kernels of `pools.mjs`. */
 async function runPoolArms(lib) {
@@ -675,6 +702,12 @@ try {
 	} else if (argv.includes("--systems")) {
 		console.log(`net-oracle systems (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = runSystemArms(lib).cases;
+	} else if (argv.includes("--observers")) {
+		console.log(`net-oracle observers (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runObserverArms(lib).cases;
+	} else if (argv.includes("--events")) {
+		console.log(`net-oracle events (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runEventArms(lib)).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -826,6 +859,8 @@ try {
 		if (WITH_LIMITS) cases += runLimitArms(lib).cases;
 		if (WITH_POOLS) cases += (await runPoolArms(lib)).cases;
 		if (WITH_SYSTEMS) cases += runSystemArms(lib).cases;
+		if (WITH_OBSERVERS) cases += runObserverArms(lib).cases;
+		if (WITH_EVENTS) cases += (await runEventArms(lib)).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -1133,8 +1168,16 @@ try {
 			cases += (await runPoolArms(lib)).cases;
 		}
 		if (WITH_SYSTEMS) {
-			console.log(`\n[12] random systems, in two worlds`);
+			console.log(`\n[12] random systems, their order and their hooks`);
 			cases += runSystemArms(lib).cases;
+		}
+		if (WITH_OBSERVERS) {
+			console.log(`\n[13] random observers, that come and go in a callback`);
+			cases += runObserverArms(lib).cases;
+		}
+		if (WITH_EVENTS) {
+			console.log(`\n[14] random events, each reader against each event`);
+			cases += (await runEventArms(lib)).cases;
 		}
 	}
 

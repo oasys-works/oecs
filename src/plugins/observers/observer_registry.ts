@@ -67,6 +67,7 @@ import {
 	type SystemAccessDeclaration,
 	type SystemDescriptor
 } from "../../core/ecs/system";
+import type { EventPosition } from "../../core/ecs/event";
 import type {
 	ArchetypeObserverFn,
 	ObserverConfig,
@@ -98,6 +99,8 @@ interface ObserverEntry {
 	/** The observed component's handle, carried so per-entity onSet can
 	 *  call `hasComponent(eid, def)` without re-minting a def from `cid`. */
 	readonly def: ComponentHandle;
+	/** The caller's object, the `this` of each callback. */
+	readonly config: ObserverConfig;
 	readonly onAdd: ObserverFn | undefined;
 	readonly onRemove: RemoveObserverFn | undefined;
 	readonly onDisable: ObserverFn | undefined;
@@ -129,6 +132,8 @@ let nextObserverId = 0;
 interface SparseSetEntry {
 	readonly id: number;
 	readonly sid: number;
+	/** See `ObserverEntry.config`. */
+	readonly config: ObserverConfig;
 	readonly onSet: ObserverFn;
 	readonly descriptor: SystemDescriptor;
 	/** See `ObserverEntry.lastRunTick`. */
@@ -142,14 +147,19 @@ interface SparseSetEntry {
  * WeakMap). The `fn` is never called, observers dispatch through their own
  * callbacks. */
 function synthDescriptor(name: string, access: Partial<SystemAccessDeclaration>): SystemDescriptor {
-	const merged: SystemDescriptor = {
-		..._INTERNAL_EMPTY_ACCESS,
-		...access,
+	// By name, because a spread drops an inherited member.
+	const merged: Record<string, unknown> = {};
+	for (const term of Object.keys(_INTERNAL_EMPTY_ACCESS) as (keyof SystemAccessDeclaration)[]) {
+		const value = access[term] ?? _INTERNAL_EMPTY_ACCESS[term];
+		merged[term] = Array.isArray(value) ? [...value] : value;
+	}
+	return Object.freeze({
+		...(merged as unknown as SystemAccessDeclaration),
+		exclusive: (access as Partial<SystemDescriptor>).exclusive,
 		id: asSystemId(nextObserverId++),
 		name,
 		fn: noopSystem
-	};
-	return Object.freeze(merged);
+	});
 }
 
 function noopSystem(): void {
@@ -227,8 +237,8 @@ export class ObserverRegistry implements ObserverHooks {
 	/** ComponentID → its observers (structural + onSet). */
 	private readonly _byCid = new Map<number, ObserverEntry[]>();
 	/** The entity-level onSet observers on sparse components, in registration
-	 * order. */
-	private readonly _sparseEntries: SparseSetEntry[] = [];
+	 * order. A change replaces the array, because a dispatch can be walking it. */
+	private _sparseEntries: readonly SparseSetEntry[] = [];
 	/** Per-`dispatchSet` cache of each sparse component's drain, so two
 	 * observers on one sparse component fire over one snapshot. */
 	private readonly _sparseDrainCache = new Map<number, EntityID[]>();
@@ -280,6 +290,19 @@ export class ObserverRegistry implements ObserverHooks {
 		};
 	}
 
+	/** The position of each observer. The key names its component and itself. */
+	eventPositions(): EventPosition[] {
+		const position = (entry: ObserverEntry | SparseSetEntry, component: string): EventPosition => ({
+			key: `${component} ${entry.descriptor.name}`,
+			tick: entry.lastRunTick,
+			put: (tick) => void (entry.lastRunTick = tick)
+		});
+		return [
+			...this._entries.map((entry) => position(entry, `dense ${entry.cid}`)),
+			...this._sparseEntries.map((entry) => position(entry, `sparse ${entry.sid}`))
+		];
+	}
+
 	/** Take every write up to `tick` as reported. */
 	skipTo(tick: number): void {
 		for (const entry of this._entries) entry.lastSetTick = tick;
@@ -313,10 +336,11 @@ export class ObserverRegistry implements ObserverHooks {
 				"observe(): the definition is not a registered component. Observe a dense or a sparse component"
 			);
 		}
-		const granularity = config.granularity ?? "archetype";
-		const isEntitySet = config.onSet !== undefined && granularity === "entity";
-		const isArchSet = config.onSet !== undefined && granularity !== "entity";
-		if (DEV && config.onSet === undefined && config.granularity !== undefined) {
+		// Each member once: it can be a getter.
+		const { onAdd, onRemove, onDisable, onEnable, onSet, granularity } = config;
+		const isEntitySet = onSet !== undefined && granularity === "entity";
+		const isArchSet = onSet !== undefined && granularity !== "entity";
+		if (DEV && onSet === undefined && granularity !== undefined) {
 			throw new ECSError(
 				ECS_ERROR.OBSERVER_INVALID_CONFIG,
 				"observe(): `granularity` is meaningless without `onSet`"
@@ -324,11 +348,11 @@ export class ObserverRegistry implements ObserverHooks {
 		}
 		if (
 			DEV &&
-			config.onAdd === undefined &&
-			config.onRemove === undefined &&
-			config.onDisable === undefined &&
-			config.onEnable === undefined &&
-			config.onSet === undefined
+			onAdd === undefined &&
+			onRemove === undefined &&
+			onDisable === undefined &&
+			onEnable === undefined &&
+			onSet === undefined
 		) {
 			throw new ECSError(
 				ECS_ERROR.OBSERVER_INVALID_CONFIG,
@@ -336,10 +360,9 @@ export class ObserverRegistry implements ObserverHooks {
 			);
 		}
 
-		const access = config.access ?? {};
 		const descriptor = synthDescriptor(
 			config.name ?? `observer(${componentDebugName(def) ?? cid})`,
-			access
+			config.access ?? {}
 		);
 		const entry: ObserverEntry = {
 			// Share one identity space with the descriptor (used only for the
@@ -347,15 +370,16 @@ export class ObserverRegistry implements ObserverHooks {
 			id: descriptor.id as unknown as number,
 			cid,
 			def,
-			onAdd: config.onAdd,
-			onRemove: config.onRemove,
-			onDisable: config.onDisable,
-			onEnable: config.onEnable,
-			onSetEntity: isEntitySet ? (config.onSet as ObserverFn) : undefined,
-			onSetArch: isArchSet ? (config.onSet as ArchetypeObserverFn) : undefined,
+			config,
+			onAdd,
+			onRemove,
+			onDisable,
+			onEnable,
+			onSetEntity: isEntitySet ? (onSet as ObserverFn) : undefined,
+			onSetArch: isArchSet ? (onSet as ArchetypeObserverFn) : undefined,
 			descriptor,
-			writes: idSet(access.writes),
-			reads: idSet(access.reads),
+			writes: idSet(descriptor.writes),
+			reads: idSet(descriptor.reads),
 			yieldExisting: config.yieldExisting ?? false,
 			lastSetTick: 0,
 			lastRunTick: 0,
@@ -370,11 +394,14 @@ export class ObserverRegistry implements ObserverHooks {
 		}
 		bucket.push(entry);
 		this._topo = null;
-		this._reconfigureComponent(cid);
-
-		if (entry.yieldExisting && entry.onAdd !== undefined) this._yieldExisting(entry);
-
 		const dispose = (): void => this._dispose(entry);
+		try {
+			this._reconfigureComponent(cid);
+			if (entry.yieldExisting && entry.onAdd !== undefined) this._yieldExisting(entry);
+		} catch (error) {
+			dispose();
+			throw error;
+		}
 		return { dispose, [DISPOSE]: dispose };
 	}
 
@@ -383,13 +410,14 @@ export class ObserverRegistry implements ObserverHooks {
 	 * is no flush boundary to fire a structural observer at, and no archetype
 	 * column for the archetype grain. */
 	private _registerSparse(sid: number, config: ObserverConfig): ObserverHandle {
+		const { onAdd, onRemove, onDisable, onEnable, onSet, granularity } = config;
 		if (
-			config.onSet === undefined ||
-			config.granularity !== "entity" ||
-			config.onAdd !== undefined ||
-			config.onRemove !== undefined ||
-			config.onDisable !== undefined ||
-			config.onEnable !== undefined
+			onSet === undefined ||
+			granularity !== "entity" ||
+			onAdd !== undefined ||
+			onRemove !== undefined ||
+			onDisable !== undefined ||
+			onEnable !== undefined
 		) {
 			throw new ECSError(
 				ECS_ERROR.OBSERVER_INVALID_CONFIG,
@@ -403,23 +431,28 @@ export class ObserverRegistry implements ObserverHooks {
 		const entry: SparseSetEntry = {
 			id: descriptor.id as unknown as number,
 			sid,
-			onSet: config.onSet as ObserverFn,
+			config,
+			onSet: onSet as ObserverFn,
 			descriptor,
 			lastRunTick: 0,
 			disposed: false
 		};
-		this._sparseEntries.push(entry);
-		this._store.configureSparseObservation(OBSERVERS_CONSUMER, sid, true);
+		this._sparseEntries = [...this._sparseEntries, entry];
 		const dispose = (): void => {
 			if (entry.disposed) return;
 			entry.disposed = true;
-			const i = this._sparseEntries.indexOf(entry);
-			if (i >= 0) this._sparseEntries.splice(i, 1);
+			this._sparseEntries = this._sparseEntries.filter((other) => other !== entry);
 			let left = false;
 			for (let k = 0; k < this._sparseEntries.length; k++)
 				if (this._sparseEntries[k].sid === sid) left = true;
 			if (!left) this._store.configureSparseObservation(OBSERVERS_CONSUMER, sid, false);
 		};
+		try {
+			this._store.configureSparseObservation(OBSERVERS_CONSUMER, sid, true);
+		} catch (error) {
+			dispose();
+			throw error;
+		}
 		return { dispose, [DISPOSE]: dispose };
 	}
 
@@ -570,16 +603,17 @@ export class ObserverRegistry implements ObserverHooks {
 	 * fire `fn` per entity under the observer's access scope. */
 	private _fireEach(obs: ObserverEntry, fn: ObserverFn, eids: number[], op: ObserverOp): void {
 		this._fired = true;
+		const config = obs.config;
 		this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			const trace = DEV ? this._store.trace : null;
 			let i = 0;
-			while (i < eids.length) {
+			while (i < eids.length && !obs.disposed) {
 				try {
-					while (i < eids.length) {
+					while (i < eids.length && !obs.disposed) {
 						const eid = eids[i++];
-						fn(unsafeCast<EntityID>(eid), this._ctx);
+						fn.call(config, unsafeCast<EntityID>(eid), this._ctx);
 						if (DEV) trace?.observerFired(op, obs.cid, eid, obs.descriptor);
 					}
 				} catch (error) {
@@ -626,16 +660,18 @@ export class ObserverRegistry implements ObserverHooks {
 		const prev = DEV ? accessCheck.current() : null;
 		// Canonical across observers: topo order (same as structural).
 		const order = this._getTopo();
+		// Taken before the first callback, so an observer that one adds waits.
+		const sparse = this._sparseEntries;
 		const drained = this._setDrainCache;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
+			if (obs.disposed) continue;
 			if (obs.onSetEntity !== undefined) this._dispatchSetEntity(obs, drained, run);
 			else if (obs.onSetArch !== undefined) this._dispatchSetArch(obs);
 		}
 		// The store owns and reuses the result objects. Only the cache resets.
 		drained.clear();
 		// The sparse observers, after the dense ones, in registration order.
-		const sparse = this._sparseEntries;
 		if (sparse.length !== 0) {
 			const cache = this._sparseDrainCache;
 			for (let i = 0; i < sparse.length; i++) {
@@ -664,6 +700,7 @@ export class ObserverRegistry implements ObserverHooks {
 		}
 		if (eids.length === 0) return;
 		const fn = obs.onSet;
+		const config = obs.config;
 		const callerTick = this._ctx.lastRunTick;
 		const faults = this._faultCount;
 		this._ctx.lastRunTick = obs.lastRunTick;
@@ -671,13 +708,13 @@ export class ObserverRegistry implements ObserverHooks {
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			let i = 0;
-			while (i < eids.length) {
+			while (i < eids.length && !obs.disposed) {
 				try {
-					while (i < eids.length) {
+					while (i < eids.length && !obs.disposed) {
 						const eid = eids[i++];
 						if (!this._store.reportsSparseSet(obs.sid, eid)) continue;
 						ran = true;
-						fn(eid, this._ctx);
+						fn.call(config, eid, this._ctx);
 						if (DEV) this._store.trace?.observerFired("set", obs.sid, eid, obs.descriptor);
 					}
 				} catch (error) {
@@ -713,6 +750,7 @@ export class ObserverRegistry implements ObserverHooks {
 		const m = listed.length;
 		if (n === 0 && m === 0) return;
 		const fn = obs.onSetEntity!;
+		const config = obs.config;
 		const callerTick = this._ctx.lastRunTick;
 		const faults = this._faultCount;
 		this._ctx.lastRunTick = obs.lastRunTick;
@@ -725,9 +763,9 @@ export class ObserverRegistry implements ObserverHooks {
 			// checked at its turn.
 			let i = 0;
 			let j = 0;
-			while (i < n || j < m) {
+			while ((i < n || j < m) && !obs.disposed) {
 				try {
-					while (i < n || j < m) {
+					while ((i < n || j < m) && !obs.disposed) {
 						let eid: EntityID;
 						if (
 							j >= m ||
@@ -740,7 +778,7 @@ export class ObserverRegistry implements ObserverHooks {
 						}
 						if (!this._store.reportsSet(obs.cid, eid)) continue;
 						ran = true;
-						fn(eid, this._ctx);
+						fn.call(config, eid, this._ctx);
 						if (DEV) this._store.trace?.observerFired("set", obs.cid, eid, obs.descriptor);
 					}
 				} catch (error) {
@@ -764,9 +802,10 @@ export class ObserverRegistry implements ObserverHooks {
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			this._store.forEachChangedArchetype(obs.cid, baseline, (arch) => {
+				if (obs.disposed) return;
 				ran = true;
 				try {
-					fn(arch, this._ctx);
+					fn.call(obs.config, arch, this._ctx);
 				} catch (error) {
 					this._addFault(error);
 				}
@@ -810,7 +849,8 @@ export class ObserverRegistry implements ObserverHooks {
 		let ok = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
-			for (let i = 0; i < eids.length; i++) fn(unsafeCast<EntityID>(eids[i]), this._ctx);
+			for (let i = 0; i < eids.length; i++)
+				fn.call(obs.config, unsafeCast<EntityID>(eids[i]), this._ctx);
 			ok = true;
 		} finally {
 			this._closeRun(obs, ok);

@@ -307,7 +307,7 @@ export function createParallelPlan(
 		anyOf: anyOfWords(query),
 		specs,
 		minRows: parallel.minRows ?? DEFAULT_PARALLEL_MIN_ROWS,
-		writes,
+		writes: [...writes],
 		kernel: parallel.kernel
 	};
 }

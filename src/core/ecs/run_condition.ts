@@ -10,20 +10,22 @@
  *
  * Two hard rules make conditions safe under deterministic lockstep:
  *
- *  1. **Deterministic.** `evaluate` must be a pure function of world state, no
- *     wall-clock, no RNG, no external I/O, so a `stateHash` replay reproduces
- *     the same skip decisions on every peer. The built-ins below are all pure:
+ *  1. **Deterministic.** `evaluate` must be a pure function of world state and
+ *     of the waiting events, no wall-clock, no RNG, no external I/O, so a
+ *     `stateHash` replay reproduces the same skip decisions on every peer.
+ *     `stateHash` leaves events out, so a replay of a condition that reads them
+ *     needs the host to emit its events again. The built-ins below are all pure:
  *     `runEveryNTicks` keys off the deterministic ECS tick (not a private
  *     eval-counter, which would be replication state the digest must carry).
  *
  *  2. **Read-only.** The predicate receives a `ConditionContext`, the read-only
- *     subset of `SystemContext` (`ecsTick` + resource reads), never the
+ *     subset of `SystemContext` (`ecsTick`, resource and event reads), never the
  *     mutation surface. A condition expresses a component read by capturing a
  *     `Query` in the closure (e.g. `runIfAnyMatch`). The query's component defs
  *     are declared on `reads`, so `accessCheck` and a future parallel scheduler
- *     see them as read edges. The only access a condition can perform *through* the
- *     context is a resource read, which `accessCheck.enterCondition` validates
- *     against the declared `resourceReads` in `DEV`.
+ *     see them as read edges. *Through* the context, a condition reads
+ *     resources, which `accessCheck.enterCondition` validates against the
+ *     declared `resourceReads` in `DEV`, and events, which nobody declares.
  *
  * Attach a condition to a single system via `SystemEntry.runIf`, or to a whole
  * group via `configureSet(set, { runIf })`. A set member's effective gate is
@@ -31,6 +33,7 @@
  ***/
 
 import type { ComponentDef } from "./component";
+import type { EventKey, EventReader, EventShape } from "./event";
 import type { ResourceKey } from "./resource";
 import type { AccessDomain } from "./access_domain_types";
 import type { Query } from "./query";
@@ -39,7 +42,7 @@ import { ECSError, ECS_ERROR } from "./utils/error";
 
 /**
  * The read-only slice of `SystemContext` a run condition is handed. Deliberately
- * narrow, a condition can read the ECS tick and resources, but has no path to
+ * narrow, a condition can read the ECS tick, resources and events, but has no path to
  * mutate the world or read component columns directly (component reads go
  * through a captured `Query`). `SystemContext` structurally satisfies this, so
  * the schedule passes the live context unchanged.
@@ -51,6 +54,9 @@ export interface ConditionContext {
 	getResource<T>(key: ResourceKey<T>): T;
 	/** Membership probe for a resource, unchecked, mirrors `hasComponent`. */
 	hasResource<T>(key: ResourceKey<T>): boolean;
+	/** The events that the gated system would get now. It uses none of them up. A
+	 * condition of a set reads for each member of the set. */
+	readEvents<S extends EventShape<S>>(key: EventKey<S>): EventReader<S>;
 }
 
 /**

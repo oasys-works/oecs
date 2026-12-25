@@ -20,9 +20,9 @@ import { dispatchTrace } from "../../core/ecs/dispatch_trace";
 import { DEV } from "../../dev_flag";
 import type { EventRegistry } from "./event_registry";
 
-/** Event channels and signals. Emit during one `update()`, visible to every
- * later system in that call, cleared before the next. System-side reads and
- * emits go through `ctx`. This facade is the host-side surface. */
+/** Event channels and signals. Each reader gets an event once, and the event
+ * waits for one whole `update()`. System-side reads and emits go through `ctx`.
+ * This facade is the host-side surface, and all its callers are one reader. */
 export class ECSEvents {
 	private readonly _registry: EventRegistry;
 	/** @internal constructed by the events plugin. */
@@ -51,6 +51,9 @@ export class ECSEvents {
 		this._registry.registerByKey<EmptyEventSchema>(key, []);
 	}
 
+	/** Emit an event. Every reader gets it once, in its next run. It waits for one
+	 * whole update, and then it is gone. For the fixed loop it waits until the
+	 * next step. */
 	public emit(key: SignalKey): void;
 	public emit<S extends EventShape<S>>(key: EventKey<S>, values: NoInfer<S>): void;
 	// Erased implementation position spells `<any>`, not the bare/`unknown`
@@ -68,11 +71,13 @@ export class ECSEvents {
 		}
 	}
 
+	/** Read the events after the last read of the host on this channel. A second
+	 * read before the next update gets the same ones and what came after it. */
 	public read<S extends EventShape<S>>(key: EventKey<S>): EventReader<S> {
 		if (DEV && dispatchTrace.isActive()) {
 			dispatchTrace.recordEventRead(key.description ?? "");
 		}
 		const def = this._registry.defByKey(key);
-		return this._registry.reader(def) as EventReader<S>;
+		return this._registry.hostReader(def) as EventReader<S>;
 	}
 }

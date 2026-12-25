@@ -55,12 +55,15 @@ describe("Event memory", () => {
 		const before = await heapAfterGc();
 		emit(300_000);
 		world.update(0);
+		// The events are gone when the update after that starts.
+		world.update(0);
 		expect((await heapAfterGc()) - before).toBeLessThan(2_000_000);
 	});
 
-	it("shows a reader only the events of the current frame, however it reads the column", () => {
+	it("shows a reader only the events since its previous run, however it reads the column", () => {
 		const { world, Hit, emit } = setup();
 		emit(50);
+		expect(world.events.read(Hit).length).toBe(50);
 		world.update(0);
 		const hits = world.events.read(Hit);
 		expect([hits.length, hits.amount.length]).toEqual([0, 0]);

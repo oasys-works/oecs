@@ -1058,6 +1058,82 @@ export function makeSuite(lib, filter = "") {
 		);
 	}
 
+	// ────────────────────────────────────────────────────────────────────────
+	// 13. Events. Each reader runs after its emitter, in the same update.
+	// ────────────────────────────────────────────────────────────────────────
+	if ("event/".includes(filter) || filter.startsWith("event/")) {
+		const eventWorld = (fill) => {
+			const ecs = makeWorld(PRESIZED);
+			const Hit = lib.eventKey("Hit");
+			ecs.events.register(Hit, ["target", "amount"]);
+			const on = (fn) =>
+				ecs.addSystems(
+					SCHEDULE.UPDATE,
+					ecs.registerSystem({ exclusive: true, reads: [], writes: [], fn })
+				);
+			fill({ ecs, Hit, on });
+			ecs.startup();
+			return ecs;
+		};
+		const sum = (hits) => {
+			const { amount, length } = hits;
+			let total = 0;
+			for (let i = 0; i < length; i++) total += amount[i];
+			sink = total;
+		};
+		const emitting = (Hit, n) => (ctx) => {
+			for (let i = 0; i < n; i++) ctx.emit(Hit, { target: i, amount: 3 });
+		};
+		{
+			const ecs = eventWorld(({ Hit, on }) => on(emitting(Hit, 1000)));
+			const run = () => {
+				for (let r = 0; r < 10; r++) ecs.update(0.016);
+			};
+			add("event/emit_1000", run, { iters: 10_000 });
+		}
+		{
+			const ecs = eventWorld(({ Hit, on }) => {
+				on(emitting(Hit, 100));
+				for (let s = 0; s < 50; s++) on((ctx) => sum(ctx.readEvents(Hit)));
+			});
+			const run = () => {
+				for (let r = 0; r < 20; r++) ecs.update(0.016);
+			};
+			add("event/read_100_in_50_systems", run, { iters: 1000 });
+		}
+		{
+			const ecs = eventWorld(({ Hit, on }) => {
+				on(emitting(Hit, 1));
+				on((ctx) => {
+					for (let r = 0; r < 1000; r++) sum(ctx.readEvents(Hit));
+				});
+			});
+			const run = () => {
+				for (let r = 0; r < 10; r++) ecs.update(0.016);
+			};
+			add("event/read_1", run, { iters: 10_000 });
+		}
+		{
+			let last = -1;
+			const ecs = eventWorld(({ ecs, Hit, on }) => {
+				const P = ecs.registerComponent({ x: "i32" });
+				ecs.observe(P, {
+					access: { exclusive: true },
+					onAdd: (_e, ctx) => sum(ctx.readEvents(Hit))
+				});
+				on(emitting(Hit, 10));
+				on((ctx) => {
+					if (last !== -1) ctx.commands.despawn(last);
+					last = ctx.commands.spawn(P({ x: 1 }));
+				});
+			});
+			const run = () => {
+				for (let r = 0; r < 200; r++) ecs.update(0.016);
+			};
+			add("event/observer_round", run, { iters: 200 });
+		}
+	}
+
 	return cases;
 }
 

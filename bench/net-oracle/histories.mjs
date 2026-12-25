@@ -409,7 +409,8 @@ export function frameHistory(lib, seed, { ticks = 60 } = {}) {
 		same(where, "the entity count", faulty.ecs.entityCount, control.ecs.entityCount);
 		if (fault === null) {
 			const want = PHASES.map(() => tick);
-			same(where, "the events of the frame", faulty.notes, want);
+			// A frame that threw leaves no events, so the last good run was one good frame ago.
+			same(where, "the events since the last run of the reader", faulty.notes, want);
 		}
 	}
 	return { faults, ticks: fixedRuns };

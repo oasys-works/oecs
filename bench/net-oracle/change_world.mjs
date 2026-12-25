@@ -246,6 +246,11 @@ export class World {
 		const entry = { system: ecs.registerSystem(config), runIf };
 		if (spec.sets.length > 0) entry.set = spec.sets.map((s) => this.sets[s]);
 		ecs.addSystems(phase, entry);
+		if (spec.renames) {
+			// The caller uses its list again for something else.
+			writes.splice(0, writes.length, this.def[spec.writes[0] === "A" ? "B" : "A"]);
+			this.met("a list that the caller changed");
+		}
 	}
 
 	// ── sets ────────────────────────────────────────────────────────────────

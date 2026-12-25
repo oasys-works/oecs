@@ -4,10 +4,12 @@
  *
  * The channel storage and the registry live in the events plugin. This file
  * holds what the core spells: `ctx.emit` and `ctx.readEvents` take an
- * `EventKey`, and `ECS.update` clears the channels at the tick tail.
+ * `EventKey`, and `ECS.update` tells the registry when an update and a fixed
+ * step start and end.
  *
- * Events are fire-and-forget messages that systems emit within a frame
- * and other systems can read during the same frame.
+ * Events are fire-and-forget messages. A reader gets every event after its
+ * previous run, once, in the order of emission. An event waits for one whole
+ * update, and then it is gone. For the fixed loop it waits for one whole step.
  *
  * Events use SoA (Structure of Arrays) layout matching the component
  * pattern: each field is a separate number[] column, and a shared reader
@@ -71,7 +73,15 @@ export type EventSchema = Readonly<Record<string, number>>;
  * requiring an index signature, so `interface`-declared schemas (which lack
  * the implicit index signature type literals get) are accepted too.
  */
-export type EventShape<S> = { readonly [K in keyof S]: number };
+export type EventShape<S> = {
+	readonly [K in keyof S]: K extends ReservedEventField ? ReservedEventFieldError : number;
+};
+
+/** The names a field can't have. The reader keeps its count in `length`, and
+ * `__proto__` in an object literal sets no property. */
+export const RESERVED_EVENT_FIELDS = ["length", "__proto__"] as const;
+type ReservedEventField = (typeof RESERVED_EVENT_FIELDS)[number];
+type ReservedEventFieldError = "ERROR, an event field cannot have this name";
 
 /** Schema of a signal, a zero-field event. */
 export type EmptyEventSchema = Readonly<Record<never, number>>;
@@ -112,9 +122,8 @@ type ReadField<V> = V extends EntityID ? StoredEntity : V;
  * `Store.events` is public, so this is the whole crossing surface. The
  * plugin's class implements it, and the compiler holds the two in step.
  *
- * `SystemContext` resolves a key and emits or reads through this. `ECS.update`
- * clears the channels at the tick tail, and a `DEV` build samples the buffered
- * count either side of the observer drain. */
+ * `SystemContext` resolves a key and emits or reads through this. The world
+ * calls the rest around its updates, its steps and its saves. */
 export interface EventHooks {
 	/** Register a channel and take its def. The key form is what a caller
 	 * uses, and this is the anonymous one the key form builds on. */
@@ -129,11 +138,87 @@ export interface EventHooks {
 	hasKey(key: symbol): boolean;
 	emit(def: EventDef<any>, values: Record<string, number>): void;
 	emitSignal(def: EventDef<EmptyEventSchema>): void;
-	reader<S extends EventShape<S>>(def: EventDef<S>): EventReader<S>;
-	/** Drop every channel emitted to this tick. Runs once per `update()`. */
+	/** The events after the change tick `since` that still wait for the caller. */
+	reader<S extends EventShape<S>>(def: EventDef<S>, since?: number): EventReader<S>;
+	/** `DEV` only. Warn once when events after `since` are gone. */
+	checkMissed(def: EventDef<any>, since: number, system: EventReaderName): void;
+	/** `steps`: the world has a system in the fixed loop. */
+	beginUpdate(dt: number, steps: boolean): void;
+	beginStep(): void;
+	/** Not called after a step that threw. */
+	endStep(): void;
+	/** `whole`: the update did not throw. */
+	endUpdate(whole: boolean): void;
+	/** Drop the events after the change tick `tick` that no update followed. */
+	dropAfter(tick: number): void;
+	/** Drop every event. */
 	clear(): void;
-	/** `DEV` only. Events buffered across the dirty channels right now. */
+	/** The events that wait right now. */
 	devBufferedCount(): number;
+	capture(systems: readonly EventPosition[], observers: readonly EventPosition[]): SavedEvents;
+	/** Take the events and the positions of `saved`, and drop those from before.
+	 * False when `saved` holds events for a world of another shape. */
+	restore(
+		saved: SavedEvents | null,
+		systems: readonly EventPosition[],
+		observers: readonly EventPosition[]
+	): boolean;
+}
+
+/** The part of a `SystemDescriptor` that a warning names. */
+export interface EventReaderName {
+	readonly id: number;
+	readonly name?: string;
+}
+
+/** How far a system or an observer has read, and what finds it in a save. */
+export interface EventPosition {
+	readonly key: string;
+	/** The change tick at the end of the previous run, 0 before the first. */
+	readonly tick: number;
+	readonly put: (tick: number) => void;
+}
+
+/** Events in the order of emission. `ticks[i]` is the tick of the rows from
+ * `starts[i]` to the next start. */
+export interface SavedEventRows {
+	readonly columns: readonly (readonly number[])[];
+	readonly ticks: readonly number[];
+	readonly starts: readonly number[];
+	readonly count: number;
+}
+
+export interface SavedEventChannel {
+	readonly name: string;
+	readonly fields: readonly string[];
+	/** What only the fixed loop still gets, the previous update, and this one. */
+	readonly rows: readonly SavedEventRows[];
+	/** Where the host reads on, and where its running stretch began to read, as
+	 * places in the last two of `rows`. */
+	readonly hostRead: number | null;
+	readonly hostStart: number | null;
+}
+
+/** What a save holds of the events. A tick is saved as a rank: how many of the
+ * ticks of the waiting events are not above it. */
+export interface SavedEvents {
+	/** How many ticks the waiting events have, 0 when none waits. */
+	readonly ranks: number;
+	readonly whole: boolean;
+	/** The start of the last whole step, and of the one before it. */
+	readonly lastStep: number;
+	readonly floor: number;
+	/** `null` outside a pause. */
+	readonly pausedAfter: number | null;
+	readonly channels: readonly SavedEventChannel[];
+	readonly systems: readonly SavedEventPosition[];
+	readonly observers: readonly SavedEventPosition[];
+}
+
+export interface SavedEventPosition {
+	readonly key: string;
+	/** `null` before the first run. */
+	readonly rank: number | null;
 }
 
 // =======================================================
@@ -178,7 +263,9 @@ export type EventFieldsCover<
 	S extends EventShape<S>,
 	F extends readonly (keyof S & string)[]
 > = string extends keyof S
-	? unknown
+	? Extract<F[number], ReservedEventField> extends never
+		? unknown
+		: readonly [ReservedEventFieldError]
 	: Exclude<keyof S & string, F[number]> extends never
 		? unknown
 		: readonly [`ERROR, missing event field: ${Exclude<keyof S & string, F[number]>}`];

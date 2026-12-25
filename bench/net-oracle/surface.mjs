@@ -134,6 +134,9 @@ function throwsNaming(lib, what, name, category, needles, fn) {
 	return err;
 }
 
+/** The length of the events section, which is the last one of a save. Version 5 brought it. */
+const eventsLength = (view) => (view.getUint32(4, true) >= 5 ? view.getUint32(28, true) : 0);
+
 /**
  * Every fact that a refused restore promises about its error.
  *
@@ -955,7 +958,7 @@ export function resourceAndEventEdges(lib) {
 		emit = n;
 		ecs.update(1);
 	}
-	// A channel clears itself at the end of each update. Therefore a tick with no emit
+	// The reader runs in each update, after the emitter. Therefore a tick with no emit
 	// must read nothing, and a tick that emits must read that tick alone.
 	eqList(what, "the rows of the event channel per tick", seen, [
 		"",
@@ -2629,7 +2632,8 @@ export function pluginStorage(lib) {
 			const damaged = bytes.slice();
 			const view = new DataView(damaged.buffer);
 			const storageLen = view.getUint32(20, true);
-			const storageAt = damaged.length - view.getUint32(24, true) - storageLen;
+			const tail = view.getUint32(24, true) + eventsLength(view);
+			const storageAt = damaged.length - tail - storageLen;
 			const nameLen = view.getUint32(storageAt + 4, true);
 			view.setInt32(storageAt + 4 + 4 + nameLen + 4, 99, true);
 			const dst = scene(["probe.Kin"]);
@@ -2640,16 +2644,17 @@ export function pluginStorage(lib) {
 			]);
 			eq(what, "the record after the store refused", dst.stores[0].get(dst.es[0], "v"), 555);
 		}
-		// A legacy frame: the five-word header, no storage section and no visit order.
+		// A legacy frame: the five-word header, no storage section, no visit order and no events.
 		{
 			const plain = scene([]);
-			const v4 = plain.w.snapshots.capture();
-			const view = new DataView(v4.buffer, v4.byteOffset);
-			const tailLen = view.getUint32(20, true) + view.getUint32(24, true);
+			const now = plain.w.snapshots.capture();
+			const view = new DataView(now.buffer, now.byteOffset);
+			const tailLen = view.getUint32(20, true) + view.getUint32(24, true) + eventsLength(view);
 			const clockLen = 12;
-			const body = v4.subarray(28, v4.length - tailLen - clockLen);
+			const headLen = view.getUint32(4, true) >= 5 ? 32 : 28;
+			const body = now.subarray(headLen, now.length - tailLen - clockLen);
 			const v1 = new Uint8Array(20 + body.length);
-			v1.set(v4.subarray(0, 20));
+			v1.set(now.subarray(0, 20));
 			const head = new DataView(v1.buffer);
 			head.setUint32(4, 1, true);
 			head.setUint32(16, view.getUint32(16, true) - clockLen, true);

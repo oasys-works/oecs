@@ -48,6 +48,7 @@ import {
 	type StorageSection
 } from "./resume";
 import { readSavedRows, type SavedRows } from "./dense_rows";
+import { parseSavedEvents, serializeSavedEvents } from "./saved_events";
 import { parseVisitOrder, serializeVisitOrder, type VisitOrder } from "./visit_order";
 
 /** A `snapshotSparse` buffer that passed its checks, split into its parts. */
@@ -199,10 +200,10 @@ export class SnapshotService implements SnapshotHooks {
 	}
 
 	/** Capture the full live world to one self-contained byte buffer that
-	 * `restore` can load back into a live, ticking world. Five
+	 * `restore` can load back into a live, ticking world. Six
 	 * sections (see `resume.ts`): the dense SAB column bytes, the sparse and
 	 * relation bytes, the host-side bookkeeping the SAB omits, the plugin
-	 * stores, and the visit order. */
+	 * stores, the visit order, and the waiting events. */
 	public snapshot(): Uint8Array {
 		// Keep the dense descriptors self-consistent for any bare dense reader.
 		// The restore below reconstructs from the host state and a region scan,
@@ -224,7 +225,10 @@ export class SnapshotService implements SnapshotHooks {
 			members: this._host.sparseStores().map((store) => store.indices),
 			sources: this._host.relationStores().map((rel) => rel.sourceOrder())
 		});
-		return frameWorldSnapshot(dense, sparse, host, serializeStorageSections(sections), order);
+		const saved = this._host.captureEvents();
+		const events = saved === null ? undefined : serializeSavedEvents(saved);
+		const storage = serializeStorageSections(sections);
+		return frameWorldSnapshot(dense, sparse, host, storage, order, events);
 	}
 
 	/** Match the storage entries to the live stores, in order and by name, and
@@ -312,6 +316,7 @@ export class SnapshotService implements SnapshotHooks {
 		const sparse = this._checkSparse(sections.sparse);
 		const order =
 			sections.order === null ? null : this._checkOrder(parseVisitOrder(sections.order), sparse);
+		const events = sections.events === null ? null : parseSavedEvents(sections.events);
 		const storageSections = this._matchStorageSections(sections.storage);
 
 		// One request takes all the memory, so a limit that throws here leaves the
@@ -338,6 +343,7 @@ export class SnapshotService implements SnapshotHooks {
 		this._host.invalidateCaches();
 
 		this._applySparse(sparse, order);
+		this._host.restoreEvents(events);
 
 		// Last, so each store reads the restored world.
 		for (let i = 0; i < storageSections.length; i++) {

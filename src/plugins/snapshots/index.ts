@@ -42,17 +42,19 @@ export interface SnapshotsPlugin {
 /** `ECSSnapshots` plus the capture and restore surface. */
 export class ECSSnapshotsFull extends ECSSnapshots {
 	/** Capture the full live world (the dense bytes, the sparse stores and
-	 * relations, and the host-side bookkeeping) to one self-contained byte
-	 * buffer that `restore` can mount back onto a live, ticking world. Version 1
-	 * captures no resource, no event and no change-detection baseline. */
+	 * relations, the host-side bookkeeping, and the waiting events with the
+	 * position of each reader) to one self-contained byte buffer that `restore`
+	 * can mount back onto a live, ticking world. It captures no resource and no
+	 * change-detection baseline. */
 	public capture(): Uint8Array {
 		return this._store.snapshot();
 	}
 
 	/** Load a `capture()` buffer into this live world and keep ticking. A refused
 	 * buffer changes nothing. The world must register the same components, in the
-	 * same order, and have the same `memory.entities`. Ids from before the restore
-	 * can name other entities after it, see `ecs.onRestore`. */
+	 * same order, and have the same `memory.entities`. If it has other systems or
+	 * other events, the saved events are dropped, and dev warns. Ids from before
+	 * the restore can name other entities after it, see `ecs.onRestore`. */
 	public restore(bytes: Uint8Array): void {
 		this._store.restore(bytes);
 	}

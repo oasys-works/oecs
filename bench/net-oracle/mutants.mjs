@@ -59,7 +59,7 @@
  * `--all` runs each case against each mutant, and names every case that catches it.
  * Without it a mutant stops at its first catch.
  * `--small` runs only the mutants that name a family in `by`, against that family
- * alone. It is a fast check of the random limits, the random pools and the random systems.
+ * alone. It is a fast check of the random limits, pools, systems, observers and events.
  * `--jobs=N` runs N mutants at a time. The default is half of the cores.
  * `--from=DIR` reads the engine from another directory with a `src/`. Use it when the
  * battery needs a fix that this tree does not have.
@@ -68,7 +68,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import url from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { buildLib } from "../build.mjs";
 import { buildSolid } from "./solid.mjs";
 
@@ -506,11 +506,11 @@ const MUTANTS = [
 
 	// ── the events, and the host write seam ─────────────────────────────────
 	{
-		id: "events-not-cleared-at-the-tick-tail",
-		what: "an event channel keeps its rows past the end of the update",
-		find: `      if (this._store.hasEvents) this._store.events.clear();
-      if (DEV) this._store.trace?.tickEnd(clock.nextTick);`,
-		to: `      if (DEV) this._store.trace?.tickEnd(clock.nextTick);`
+		id: "events-that-stay-in-their-channel",
+		what: "an event channel keeps the rows that each reader has had",
+		find: `before.cut(0);
+    this._before = this._now;`,
+		to: `this._before = this._now;`
 	},
 	// ── the probes of the API surface ───────────────────────────────────────
 	{
@@ -554,10 +554,8 @@ const MUTANTS = [
 		// is the only layer that sees this fault.
 		id: "restore-accepts-any-version",
 		what: "a restore of a world does not check the version of the snapshot",
-		find: `  const version = view.getUint32(4, true);
-  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
-		to: `  const version = view.getUint32(4, true);
-  if (false) {`
+		find: `if (version !== ECS_SNAPSHOT_VERSION &&`,
+		to: `if (false &&`
 	},
 	{
 		// The simulation removes one component at a time, through `ctx.commands` and
@@ -1077,8 +1075,8 @@ const MUTANTS = [
 	{
 		id: "the-restore-refuses-the-legacy-frame",
 		what: "a restore refuses a frame of version 1",
-		find: `  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
-		to: `  if (version !== ECS_SNAPSHOT_VERSION && version !== ORDERLESS_ECS_SNAPSHOT_VERSION && version !== CLOCKLESS_ECS_SNAPSHOT_VERSION) {`
+		find: ` && version !== LEGACY_ECS_SNAPSHOT_VERSION) {`,
+		to: `) {`
 	},
 	{
 		// Skips the store, so the match sees none of it. Only the explicit
@@ -1292,15 +1290,16 @@ const MUTANTS = [
 		id: "the-rollback-loses-the-queued-events",
 		what: "a rollback does not return the events that the host queued before the frame",
 		first: "transact",
-		find: `      for (const put of channels) put();`,
-		to: `      void channels;`
+		find: `for (const putBack of channels) putBack();`,
+		to: `void channels;`
 	},
 	{
 		id: "the-rollback-never-clears-the-events",
 		what: "an event that a rollback returned stays for the next frame as well",
 		first: "transact",
-		find: `      for (const id of dirty) this._dirtyChannels.push(id);`,
-		to: `      void dirty;`
+		find: `putBack();
+      this._listAll();`,
+		to: `putBack();`
 	},
 	{
 		id: "the-pool-hides-a-kernel-fault",
@@ -2103,7 +2102,7 @@ const MUTANTS = [
 		first: "changes",
 		what: "a Solid view with entity grain drops the entities of the dirty list",
 		find: `        if (this._isPublishable(listed[i])) this._publishOne(listed[i]);`,
-		to: `      }`
+		to: `        void listed;`
 	},
 	{
 		id: "a-view-keeps-a-disabled-entity",
@@ -2345,8 +2344,10 @@ const MUTANTS = [
 		id: "a-set-gives-all-members-one-answer",
 		first: "changes",
 		what: "a member that was held back gets the answer for the first member",
-		find: `        if (same < m) look = nodes[same].looks[at[same]];`,
-		to: `        if (m > 0) look = nodes[0].looks[at[0]];`
+		find: `let same = 0;
+        while (`,
+		to: `let same = 0;
+        while (m === 0 && `
 	},
 	{
 		id: "a-set-looks-again-for-each-member",
@@ -3419,6 +3420,1382 @@ const MUTANTS = [
       if (scheduled || named.has(system)) {`,
 		to: `      const scheduled = this._phaseBySystem.has(system);
       if (named.has(system)) {`
+	},
+	// the order of the systems, their conditions and their hooks
+	{
+		id: "a-before-that-is-ignored",
+		by: "systems:order",
+		what: "a system that is `before` another one can run after it",
+		find: `edges.get(source).push(target);`,
+		to: ``
+	},
+	{
+		id: "an-after-that-means-before",
+		by: "systems:order",
+		what: "`after` puts the system before its target",
+		find: `edges.get(target).push(source);`,
+		to: `edges.get(source).push(target);`
+	},
+	{
+		id: "a-set-with-no-order",
+		by: "systems:order",
+		what: "the order of `configureSet` reaches no member",
+		find: `if (ord === void 0) continue;`,
+		to: `continue;`
+	},
+	{
+		id: "a-tie-that-goes-to-the-last",
+		by: "systems:order",
+		what: "systems with no constraint run in the reverse order of their add",
+		find: `insertionOrder.get(a) - insertionOrder.get(b)`,
+		to: `insertionOrder.get(b) - insertionOrder.get(a)`
+	},
+	{
+		id: "an-order-that-comes-too-late",
+		by: "systems:order",
+		what: "an order of a set waits until the phase has another reason to sort",
+		find: `ord.after.add(t);
+      this._invalidatePlans();`,
+		to: `ord.after.add(t);`
+	},
+	{
+		id: "a-removal-that-drops-the-last",
+		by: "systems:order",
+		what: "`removeSystem` takes the last system of the phase, not the one it names",
+		find: `nodes[index] = nodes[last];`,
+		to: ``
+	},
+	{
+		id: "a-removal-that-keeps-the-plan",
+		by: "systems:order",
+		what: "a removed system stays in the sorted plan of its phase",
+		find: `    this._gatedSystems.delete(system);
+    this._invalidatePlans();`,
+		to: `    this._gatedSystems.delete(system);`
+	},
+	{
+		id: "a-fixed-loop-that-never-sleeps",
+		by: "systems:order",
+		what: "the fixed time still adds up after the last fixed system went",
+		find: `this._fixedSystemCount--;`,
+		to: `;`
+	},
+	{
+		id: "a-condition-of-a-set-that-nobody-reads",
+		by: "systems:order",
+		what: "a member runs when the condition of its set is false",
+		find: `if (node.looks[s] < 0) return false;`,
+		to: ``
+	},
+	{
+		id: "one-condition-of-many",
+		by: "systems:order",
+		what: "only the first condition of `runIf` counts",
+		find: `if (!ok) return false;`,
+		to: `return ok;`
+	},
+	{
+		id: "a-condition-that-ends-the-phase",
+		by: "systems:order",
+		what: "a false condition also stops the systems that come after",
+		find: `phaseRun))
+          continue;`,
+		to: `phaseRun))
+          break;`
+	},
+	{
+		id: "an-onadded-that-runs-again",
+		by: "systems:inside",
+		what: "`onAdded` runs two times",
+		find: `descriptor.onAdded.call(descriptor.self, this._ctx);`,
+		to: `descriptor.onAdded.call(descriptor.self, this._ctx);
+          descriptor.onAdded.call(descriptor.self, this._ctx);`
+	},
+	{
+		id: "an-onremoved-that-nobody-calls",
+		by: "systems:order",
+		what: "`removeSystem` does not call `onRemoved`",
+		find: `system.onRemoved?.call(system.self);`,
+		to: ``
+	},
+	{
+		id: "a-parallel-that-only-an-own-property-sets",
+		by: "systems:configs",
+		what: "a `parallel` that a config inherits is ignored",
+		find: `if (parallel === void 0) return void 0;`,
+		to: `if (parallel === void 0 || !Object.hasOwn(config, "parallel")) return void 0;`
+	},
+	{
+		id: "a-removed-system-that-comes-back",
+		by: "systems:lives",
+		devOnly: true,
+		what: "`addSystems` takes a system back that `removeSystem` took",
+		find: `if (this._systems.has(system)) continue;`,
+		to: `if (this._systems.has(system) || this._schedule.wasRemoved(system)) continue;`
+	},
+	{
+		id: "an-onadded-that-only-an-own-property-sets",
+		by: "systems:configs",
+		what: "an `onAdded` that a config inherits is ignored",
+		find: `onAdded: config.onAdded,`,
+		to: `onAdded: Object.hasOwn(config, "onAdded") ? config.onAdded : void 0,`
+	},
+	{
+		id: "a-backend-handle-that-only-an-own-property-sets",
+		by: "systems:configs",
+		what: "a `backendHandle` that a config inherits is ignored",
+		find: `backendHandle: config.backendHandle,`,
+		to: `backendHandle: Object.hasOwn(config, "backendHandle") ? config.backendHandle : void 0,`
+	},
+	{
+		id: "an-fn-with-no-this",
+		by: "systems:configs",
+		what: "`fn` of a config runs with no `this`",
+		find: `fn.call(self, ctx, deltaTime);`,
+		to: `fn(ctx, deltaTime);`
+	},
+	{
+		id: "an-onadded-with-no-this",
+		by: "systems:configs",
+		what: "`onAdded` runs with no `this`",
+		find: `descriptor.onAdded.call(descriptor.self, this._ctx);`,
+		to: `descriptor.onAdded.call(void 0, this._ctx);`
+	},
+	{
+		id: "an-onremoved-with-no-this",
+		by: "systems:configs",
+		what: "`onRemoved` runs with no `this` in `removeSystem`",
+		find: `system.onRemoved?.call(system.self);`,
+		to: `system.onRemoved?.call(void 0);`
+	},
+	{
+		id: "a-dispose-hook-with-no-this",
+		by: "systems:configs",
+		what: "`dispose` of a config runs with no `this`",
+		find: `descriptor.dispose?.call(descriptor.self)`,
+		to: `descriptor.dispose?.call(void 0)`
+	},
+	{
+		id: "an-onremoved-with-no-this-at-the-end",
+		by: "systems:configs",
+		what: "`onRemoved` runs with no `this` in `ecs.dispose()`",
+		find: `descriptor.onRemoved?.call(descriptor.self)`,
+		to: `descriptor.onRemoved?.call(void 0)`
+	},
+	{
+		id: "a-removed-system-that-still-runs",
+		by: "systems:due",
+		what: "a system that its running phase still has to run runs after `removeSystem`",
+		find: `if (due !== -1) running[due] = void 0;`,
+		to: ``
+	},
+	{
+		id: "a-disposed-world-that-still-runs",
+		by: "systems:due",
+		what: "the rest of a phase runs after `ecs.dispose()`",
+		find: `phase.running?.sorted.fill(void 0);`,
+		to: ``
+	},
+	{
+		id: "a-condition-that-removes-too-late",
+		by: "systems:due",
+		what: "a system runs after its own condition removed it",
+		find: `if (sorted[i] === void 0) continue;`,
+		to: ``
+	},
+	{
+		id: "a-hook-of-a-system-that-is-still-there",
+		by: "systems:ends",
+		what: "`onRemoved` runs before the system leaves the world, so it can run again",
+		find: `system.onRemoved?.call(system.self);`,
+		to: `this._systems.add(system);
+    system.onRemoved?.call(system.self);
+    this._systems.delete(system);`
+	},
+	{
+		id: "a-dispose-of-a-system-that-is-still-there",
+		by: "systems:ends",
+		what: "`ecs.dispose()` runs the hooks before the system leaves the world",
+		find: `this._systems.delete(descriptor);`,
+		to: ``
+	},
+	{
+		id: "a-dispose-that-ends-at-the-first-error",
+		by: "systems:breaks",
+		what: "`ecs.dispose()` runs no hook after one that threw",
+		find: `faults.push(error);`,
+		to: `faults.push(error);
+        throw error;`
+	},
+	{
+		id: "a-dispose-that-throws-the-last-error",
+		by: "systems:breaks",
+		what: "`ecs.dispose()` throws the last error of its hooks",
+		find: `if (faults.length > 0) throw faults[0];`,
+		to: `if (faults.length > 0) throw faults.at(-1);`
+	},
+	{
+		id: "a-dispose-that-hides-its-errors",
+		by: "systems:breaks",
+		what: "nobody gets the error of a hook in `ecs.dispose()`",
+		find: `if (faults.length > 0) throw faults[0];`,
+		to: ``
+	},
+	{
+		id: "a-schedule-that-stays-after-an-error",
+		by: "systems:breaks",
+		what: "`ecs.dispose()` leaves the schedule after a hook threw",
+		find: `this._schedule.clear();
+    if (faults.length > 0)`,
+		to: `if (faults.length === 0) this._schedule.clear();
+    if (faults.length > 0)`
+	},
+	{
+		id: "an-onremoved-that-an-error-skips",
+		by: "systems:breaks",
+		what: "`ecs.dispose()` runs no `onRemoved` after a hook threw",
+		find: `attempt(() => descriptor.onRemoved?.call(descriptor.self));`,
+		to: `if (faults.length === 0) attempt(() => descriptor.onRemoved?.call(descriptor.self));`
+	},
+	{
+		id: "a-world-that-an-error-keeps",
+		by: "systems:breaks",
+		what: "a world is not disposed after a hook threw in `ecs.dispose()`",
+		find: `if (faults.length > 0) throw faults[0];`,
+		to: `this._disposed = faults.length === 0;
+    if (faults.length > 0) throw faults[0];`
+	},
+	{
+		id: "a-removal-that-hides-its-error",
+		by: "systems:breaks",
+		what: "nobody gets the error of an `onRemoved` in `removeSystem`",
+		find: `system.onRemoved?.call(system.self);`,
+		to: `try {
+      system.onRemoved?.call(system.self);
+    } catch {
+    }`
+	},
+	{
+		id: "a-removal-that-an-error-undoes",
+		by: "systems:breaks",
+		what: "a system stays when its `onRemoved` throws in `removeSystem`",
+		find: `system.onRemoved?.call(system.self);`,
+		to: `try {
+      system.onRemoved?.call(system.self);
+    } catch (error) {
+      this._systems.add(system);
+      throw error;
+    }`
+	},
+	{
+		id: "a-runif-list-of-the-caller",
+		by: "systems:lists",
+		what: "an entry keeps the `runIf` array of the caller",
+		find: `toArray(entry.runIf)`,
+		to: `(Array.isArray(entry.runIf) ? entry.runIf : toArray(entry.runIf))`
+	},
+	{
+		id: "a-set-list-of-the-caller",
+		by: "systems:lists",
+		what: "an entry keeps the `set` array of the caller",
+		find: `toArray(entry.set)`,
+		to: `(Array.isArray(entry.set) ? entry.set : toArray(entry.set))`
+	},
+	{
+		id: "a-writes-list-of-the-caller",
+		by: "changes:lists",
+		what: "a system keeps the `writes` array of the caller",
+		find: `writes: copyList(config.writes),`,
+		to: `writes: config.writes,`
+	},
+	{
+		id: "a-writes-list-of-a-pool",
+		by: "changes:pool-lists",
+		what: "the plan of a pool keeps the `writes` array that it gets, and the system does too",
+		find: `    writes: [...writes],`,
+		to: `    writes,`
+	},
+	// the observers of a round
+	{
+		id: "a-disposed-observer-that-leaves-its-flag",
+		by: "observers:calm",
+		what: "a component stays tracked after its last observer went",
+		find: `this._reconfigureComponent(entry.cid);`,
+		to: ``
+	},
+	{
+		id: "an-observer-order-with-no-access",
+		by: "observers:calm",
+		what: "an observer that reads a component can come before the one that writes it",
+		find: `consumer.reads.has(w)`,
+		to: `false`
+	},
+	{
+		id: "a-tie-of-observers-by-age",
+		by: "observers:calm",
+		what: "the component of an observer does not count for a tie",
+		find: `a.cid - b.cid || `,
+		to: ``
+	},
+	{
+		id: "calls-in-the-order-of-the-commands",
+		by: "observers:flush",
+		what: "one observer gets its entities in the order of the commands",
+		find: `const config = obs.config;
+    this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);`,
+		to: `const config = obs.config;`
+	},
+	{
+		id: "a-yieldexisting-that-yields-nothing",
+		by: "observers:flush",
+		what: "`yieldExisting` gives no call",
+		find: `this._yieldExisting(entry)`,
+		to: `void 0`
+	},
+	{
+		id: "a-sparse-dispose-that-takes-its-sibling",
+		by: "observers:calm",
+		what: "the sparse component is untracked while another observer listens",
+		find: `[k].sid === sid) left = true`,
+		to: `[k].sid === sid) left = false`
+	},
+	{
+		id: "a-flag-of-the-last-observer",
+		by: "observers:calm",
+		what: "only the newest observer of a component decides whether it is tracked",
+		find: `if (e.onSetEntity !== void 0) trackDirty = true;`,
+		to: `trackDirty = e.onSetEntity !== void 0;`
+	},
+	{
+		id: "a-round-that-comes-again",
+		by: "observers:calm",
+		what: "an `onSet` round reports the entities of the round before it",
+		find: `drained.clear();`,
+		to: ``
+	},
+	{
+		id: "a-throw-that-ends-the-turn",
+		by: "observers:throws",
+		what: "a callback that throws takes the other calls of its observer away",
+		find: `fn.call(config, unsafeCast(eid), this._ctx);`,
+		to: `try {
+              fn.call(config, unsafeCast(eid), this._ctx);
+            } catch (error) {
+              i = eids.length;
+              throw error;
+            }`
+	},
+	{
+		id: "an-error-that-takes-the-place-of-the-first",
+		by: "observers:throws",
+		what: "the last error of a round is the one that the caller gets",
+		find: `this._fault ??= { error };`,
+		to: `this._fault = { error };`
+	},
+	{
+		id: "a-flush-that-keeps-its-commands",
+		by: "observers:throws",
+		what: "the commands that wait behind a callback that threw still land",
+		find: `this._drain();
+    } catch (error) {
+      this._recover();`,
+		to: `this._drain();
+    } catch (error) {`
+	},
+	{
+		id: "a-grain-that-only-an-own-property-sets",
+		by: "observers:objects",
+		what: "a `granularity` that a config inherits is ignored",
+		find: `const isEntitySet = onSet !== void 0 && granularity`,
+		to: `const isEntitySet = onSet !== void 0 && Object.hasOwn(config, "granularity") && granularity`
+	},
+	{
+		id: "a-yieldexisting-that-only-an-own-property-sets",
+		by: "observers:objects",
+		what: "a `yieldExisting` that a config inherits is ignored",
+		find: `config.yieldExisting ?? `,
+		to: `(Object.hasOwn(config, "yieldExisting") ? config.yieldExisting : void 0) ?? `
+	},
+	{
+		id: "a-disposed-observer-that-still-hears",
+		by: "observers:flush",
+		what: "a structural observer gets the rest of the round after its `dispose()`",
+		find: `while (i < eids.length && !obs.disposed) {
+            const eid = eids[i++];
+            fn.call(`,
+		to: `while (i < eids.length) {
+            const eid = eids[i++];
+            fn.call(`
+	},
+	{
+		id: "a-disposed-observer-that-still-hears-a-write",
+		by: "observers:dense",
+		what: "an entity observer gets the rest of the round after its `dispose()`",
+		find: `while ((i < n || j < m) && !obs.disposed) {
+            let eid;`,
+		to: `while (i < n || j < m) {
+            let eid;`
+	},
+	{
+		id: "a-disposed-observer-that-still-hears-an-archetype",
+		by: "observers:dense",
+		what: "an archetype observer gets the rest of the round after its `dispose()`",
+		find: `if (obs.disposed) return;`,
+		to: ``
+	},
+	{
+		id: "a-disposed-sparse-observer-that-still-hears",
+		by: "observers:sparse",
+		what: "a sparse observer gets the rest of the round after its `dispose()`",
+		find: `while (i < eids.length && !obs.disposed) {
+            const eid = eids[i++];
+            if (!this`,
+		to: `while (i < eids.length) {
+            const eid = eids[i++];
+            if (!this`
+	},
+	{
+		id: "a-sparse-dispose-that-moves-the-others",
+		by: "observers:sparse",
+		what: "a sparse `dispose()` takes an observer out of the list that the round walks",
+		find: `this._sparseEntries = this._sparseEntries.filter((other) => other !== entry);`,
+		to: `this._sparseEntries.splice(this._sparseEntries.indexOf(entry), 1);`
+	},
+	{
+		id: "a-sparse-observer-that-joins-the-round",
+		by: "observers:sparse",
+		what: "a sparse observer that a sparse callback makes hears the running round",
+		find: `this._sparseEntries = [...this._sparseEntries, entry];`,
+		to: `this._sparseEntries.push(entry);`
+	},
+	{
+		id: "a-sparse-list-that-is-taken-too-late",
+		by: "observers:mixed",
+		what: "a sparse observer that a dense callback makes hears the running round",
+		find: `if (sparse.length !== 0) {`,
+		to: `for (const entry of this._sparseEntries) if (!sparse.includes(entry)) sparse.push(entry);
+    if (sparse.length !== 0) {`
+	},
+	{
+		id: "an-observe-that-throws-and-stays",
+		by: "observers:broken",
+		what: "an `observe()` whose callback throws leaves its observer",
+		find: `this._yieldExisting(entry);
+    } catch (error) {
+      dispose();`,
+		to: `this._yieldExisting(entry);
+    } catch (error) {`
+	},
+	{
+		id: "a-sparse-observe-that-throws-and-stays",
+		by: "observers:broken",
+		what: "a sparse `observe()` that is refused leaves its observer",
+		find: `sid, true);
+    } catch (error) {
+      dispose();`,
+		to: `sid, true);
+    } catch (error) {`
+	},
+	{
+		id: "a-structural-callback-with-no-this",
+		by: "observers:objects",
+		what: "the structural callbacks run with no `this`",
+		find: `fn.call(config, unsafeCast(eid), this._ctx);`,
+		to: `fn(unsafeCast(eid), this._ctx);`
+	},
+	{
+		id: "an-onset-with-no-this",
+		by: "observers:objects",
+		what: "`onSet` with entity grain runs with no `this`",
+		find: `fn.call(config, eid, this._ctx);
+            if (DEV) this._store.trace?.observerFired("set", obs.cid,`,
+		to: `fn(eid, this._ctx);
+            if (DEV) this._store.trace?.observerFired("set", obs.cid,`
+	},
+	{
+		id: "a-sparse-onset-with-no-this",
+		by: "observers:objects",
+		what: "`onSet` of a sparse component runs with no `this`",
+		find: `fn.call(config, eid, this._ctx);
+            if (DEV) this._store.trace?.observerFired("set", obs.sid,`,
+		to: `fn(eid, this._ctx);
+            if (DEV) this._store.trace?.observerFired("set", obs.sid,`
+	},
+	{
+		id: "an-archetype-onset-with-no-this",
+		by: "observers:objects",
+		what: "`onSet` with archetype grain runs with no `this`",
+		find: `fn.call(obs.config, arch, this._ctx);`,
+		to: `fn(arch, this._ctx);`
+	},
+	{
+		id: "a-yieldexisting-with-no-this",
+		by: "observers:objects",
+		what: "the `onAdd` calls of `yieldExisting` run with no `this`",
+		find: `fn.call(obs.config, unsafeCast(eids[i]), this._ctx);`,
+		to: `fn(unsafeCast(eids[i]), this._ctx);`
+	},
+	{
+		id: "an-access-that-only-an-own-property-sets",
+		by: "observers:objects",
+		what: "an `access` list that an observer inherits is ignored",
+		find: `const value = access[term] ?? `,
+		to: `const value = (Object.hasOwn(access, term) ? access[term] : void 0) ?? `
+	},
+	// the events and their readers
+	{
+		id: "events-in-the-wrong-order",
+		by: "events:frames",
+		what: "a column holds the newest event first",
+		find: `cols[i].push(values[names[i]])`,
+		to: `cols[i].unshift(values[names[i]])`
+	},
+	{
+		id: "a-read-that-starts-at-the-first-event",
+		by: "events:frames",
+		what: "`ctx.readEvents` gives events that the reader already got",
+		find: `let since = this.lastRunTick;`,
+		to: `let since = 0;`
+	},
+	{
+		id: "a-late-emit-that-an-open-reader-misses",
+		by: "events:before",
+		what: "a joined copy is not renewed when somebody emits",
+		find: `_showLast() {`,
+		to: `_showLast() {
+    return;`
+	},
+	{
+		id: "a-joined-copy-that-is-used-again-too-early",
+		by: "events:frames",
+		what: "a joined copy goes to another start while a run still holds it",
+		find: `rows = this._spare.pop() ??`,
+		to: `rows = (open.length > 0 && open[0] !== before ? (open[0].cut(0), open.shift()) : this._spare.pop()) ??`
+	},
+	{
+		id: "a-joined-copy-with-another-start",
+		by: "events:frames",
+		what: "a reader gets the open copy of another start",
+		find: `if (open[i].first === start) return open[i].reader;`,
+		to: `if (open[i].first >= start) return open[i].reader;`
+	},
+	{
+		id: "a-joined-copy-that-stays-open",
+		by: "events:throws",
+		what: "an update starts and a joined copy keeps its rows",
+		find: `if (rows === this._before) rows.cut(rows.count);`,
+		to: `if (rows === this._before) ;`
+	},
+	{
+		id: "a-position-in-only-the-channels-that-a-run-read",
+		by: "events:before",
+		what: "a run that does not read a channel keeps its position there",
+		find: `ctx.lastRunTick = this._lastRunTicks[slots[i]];`,
+		to: `ctx.lastRunTick = this._lastRunTicks[slots[i]];
+      ctx.placesNow = (this.placesOf ??= new WeakMap()).get(desc) ?? /* @__PURE__ */ new Map();
+      this.placesOf.set(desc, ctx.placesNow);
+      ctx.placesTick = ctx.lastRunTick;
+      if (!Object.hasOwn(ctx, "readEvents")) {
+        const read = ctx.readEvents;
+        ctx.readEvents = function(key) {
+          const was = this.lastRunTick;
+          if (was === 0 || was !== this.placesTick || this.memberTick !== -1) return read.call(this, key);
+          const place = this.placesNow.get(key) ?? { run: 0, from: 0, to: 0 };
+          if (place.run !== was) Object.assign(place, { run: was, from: place.to });
+          place.to = this.changeTick;
+          this.placesNow.set(key, place);
+          this.lastRunTick = place.from;
+          try {
+            return read.call(this, key);
+          } finally {
+            this.lastRunTick = was;
+          }
+        };
+      }`
+	},
+	{
+		id: "an-event-that-nobody-ends",
+		by: "events:frames",
+		what: "an update starts and the events of the one before the last stay",
+		find: `if (before.count > 0) this._gone = before.lastTick;
+    before.cut(0);`,
+		to: `if (before.count > 0) this._gone = before.lastTick;`
+	},
+	{
+		id: "an-event-that-waits-for-everybody-as-for-a-step",
+		by: "events:waits",
+		what: "a reader outside the fixed loop gets an event that only a step still waits for",
+		find: `return this._from(Math.max(this._before.first, this._indexAfter(since)));`,
+		to: `return this._from(this._indexAfter(since));`
+	},
+	{
+		id: "a-host-that-reads-what-waits-for-a-step",
+		by: "events:steps",
+		what: "the host gets an event that only a step still waits for",
+		find: `return this._from(Math.max(this._before.first, this._hostStart));`,
+		to: `return this._from(this._hostStart);`
+	},
+	{
+		id: "an-event-that-an-update-forgets-to-list",
+		by: "events:frames",
+		what: "an update takes a channel with one event from its list",
+		find: `if (channel.count > 0) listed[kept++] = listed[i];`,
+		to: `if (channel.count > 1) listed[kept++] = listed[i];`
+	},
+	{
+		id: "a-host-that-gets-an-event-again",
+		by: "events:frames",
+		what: "the read of the host does not move its position",
+		find: `this._hostRead = this._now.first + this._now.count;
+    return`,
+		to: `return`
+	},
+	{
+		id: "a-second-host-read-that-gets-nothing",
+		by: "events:frames",
+		what: "a second read of the host in one stretch starts after the first",
+		find: `if (this._hostRun !== run) {`,
+		to: `{`
+	},
+	{
+		id: "a-host-stretch-that-spans-the-update",
+		by: "events:frames",
+		what: "an update starts no new stretch of the host",
+		find: `beginUpdate(dt, steps) {
+    this._hostRun++;`,
+		to: `beginUpdate(dt, steps) {`
+	},
+	{
+		id: "a-host-stretch-that-goes-on-after-the-update",
+		by: "events:frames",
+		what: "the end of an update starts no new stretch of the host",
+		find: `endUpdate(whole) {
+    this._hostRun++;`,
+		to: `endUpdate(whole) {`
+	},
+	{
+		id: "an-event-that-does-not-wait-for-a-step",
+		by: "events:waits",
+		what: "an update ends an event that no step got",
+		find: `const inBefore = before.upTo(step);`,
+		to: `const inBefore = before.count;`
+	},
+	{
+		id: "an-event-that-outlives-its-step",
+		by: "events:steps",
+		what: "a step gets an event from before the last whole step",
+		find: `this._floor = this._lastStep;
+    this._stepStart`,
+		to: `this._stepStart`
+	},
+	{
+		id: "a-step-that-starts-at-its-end",
+		by: "events:steps",
+		what: "an event from a step counts as from before that step",
+		find: `this._lastStep = this._stepStart;`,
+		to: `this._lastStep = this._host.changeTick;`
+	},
+	{
+		id: "a-step-that-does-not-count",
+		by: "events:steps",
+		what: "a whole step ends no event",
+		find: `this._lastStep = this._stepStart;`,
+		to: `;`
+	},
+	{
+		id: "a-step-that-a-throw-takes-back",
+		by: "events:throws",
+		what: "a step that ended does not count when its update throws later",
+		find: `if (!whole) this.dropAfter(0);`,
+		to: `if (!whole) {
+      this.dropAfter(0);
+      this._lastStep = this._floor;
+    }`
+	},
+	{
+		id: "an-older-event-that-a-step-does-not-end",
+		by: "events:worlds",
+		devOnly: true,
+		what: "the events that waited for more than one update stay after a whole step",
+		find: `older.count > 0 && older.lastTick <= step`,
+		to: `false`
+	},
+	{
+		id: "a-world-with-no-steps-that-waits-for-one",
+		by: "events:joins",
+		what: "an event waits for a step in a world with no system in the fixed loop",
+		find: `events2.beginUpdate(dt, this._schedule.hasFixedSystems())`,
+		to: `events2.beginUpdate(dt, true)`
+	},
+	{
+		id: "a-world-with-steps-that-waits-for-none",
+		by: "events:waits",
+		what: "no event waits for a step",
+		find: `events2.beginUpdate(dt, this._schedule.hasFixedSystems())`,
+		to: `events2.beginUpdate(dt, false)`
+	},
+	{
+		id: "a-pause-that-is-none",
+		by: "events:pauses",
+		what: "an event from a pause waits for a step",
+		find: `Math.max(inBefore, before.upTo(pause))`,
+		to: `before.count`
+	},
+	{
+		id: "a-pause-that-starts-again-in-each-update",
+		by: "events:pauses",
+		what: "each update with `dt` 0 moves the start of the pause",
+		find: `else if (this._pausedAfter === Infinity) this._pausedAfter`,
+		to: `else this._pausedAfter`
+	},
+	{
+		id: "a-pause-that-never-ends",
+		by: "events:pauses",
+		what: "an update with `dt` above 0 does not end the pause",
+		find: `if (dt > 0) this._pausedAfter = Infinity;`,
+		to: `if (false) ;`
+	},
+	{
+		id: "a-pause-that-ends-before-the-walk",
+		by: "events:pauses",
+		what: "the end of the pause also keeps the events that rule 6 has ended",
+		find: `const channels = this._channels;
+    const listed = this._listed;
+    let kept = 0;`,
+		to: `if (dt > 0) this._pausedAfter = Infinity;
+    const channels = this._channels;
+    const listed = this._listed;
+    let kept = 0;`
+	},
+	{
+		id: "a-startup-that-drops-the-events-of-ended-phases",
+		by: "events:restarts",
+		what: "`startup()` throws and drops the events of the phases that ended",
+		find: `events2.dropAfter(keptTick)`,
+		to: `events2.dropAfter(0)`
+	},
+	{
+		id: "a-startup-that-keeps-the-events-of-a-thrown-phase",
+		by: "events:restarts",
+		what: "`startup()` throws and keeps the events of the phase that threw",
+		find: `if (events2 !== null) events2.dropAfter(keptTick);`,
+		to: `;`
+	},
+	{
+		id: "a-phase-that-does-not-count-as-ended",
+		by: "events:restarts",
+		what: "the end of a startup phase does not save its events",
+		find: `this._schedule.runStartup(this._ctx, keepEvents)`,
+		to: `this._schedule.runStartup(this._ctx)`
+	},
+	{
+		id: "an-onadded-that-does-not-count-as-ended",
+		by: "events:restarts",
+		what: "the end of an `onAdded` hook does not save its events",
+		find: `this._store.beginFrame();
+        keepEvents();`,
+		to: `this._store.beginFrame();`
+	},
+	{
+		id: "a-startup-that-ends-its-events",
+		by: "events:early",
+		what: "the end of `startup()` drops each event",
+		find: `this._onAddedDone.clear();
+      done = true;`,
+		to: `this._onAddedDone.clear();
+      if (events2 !== null) events2.clear();
+      done = true;`
+	},
+	{
+		id: "a-skipped-system-that-moves",
+		by: "events:skips",
+		what: "a system that `runIf` skipped loses the events of that update",
+		find: `this._lastRunTicks[slots[i]], phaseRun))
+          continue;`,
+		to: `this._lastRunTicks[slots[i]], phaseRun)) {
+          this._lastRunTicks[slots[i]] = ctx.changeTick;
+          continue;
+        }`
+	},
+	{
+		id: "a-set-condition-that-reads-for-its-last-look",
+		by: "events:peeks",
+		what: "a condition of a set reads the events after its own last look",
+		find: `ctx.memberTick = tick;`,
+		to: `;`
+	},
+	{
+		id: "a-set-condition-that-reads-once-for-all-members",
+		by: "events:peeks",
+		what: "a condition of a set reads one time for members with other last runs",
+		find: `ticks[m] = ctx.memberRead ? tick : -1;`,
+		to: `ticks[m] = -1;`
+	},
+	{
+		id: "an-event-from-the-tail-that-is-lost",
+		by: "events:effects",
+		what: "`update()` drops what an `onSet` or an effect emits",
+		find: `this._updateEndTick = this._store.advanceChangeTick() - 1;
+      settled = true;`,
+		to: `this._updateEndTick = this._store.advanceChangeTick() - 1;
+      if (events2 !== null) events2.dropAfter(setTick - 1);
+      settled = true;`
+	},
+	{
+		id: "an-observer-that-reads-with-the-position-of-the-system",
+		by: "events:watchers",
+		what: "an observer of adds and removes reads with the position of its caller",
+		find: `const callerTick = this._ctx.lastRunTick;
+      const faults = this._faultCount;
+      this._ctx.lastRunTick = obs.lastRunTick;`,
+		to: `const callerTick = this._ctx.lastRunTick;
+      const faults = this._faultCount;`
+	},
+	{
+		id: "a-thrown-update-that-keeps-its-events",
+		by: "events:throws",
+		what: "an update that throws keeps the events emitted in it",
+		find: `if (!whole) this.dropAfter(0);`,
+		to: `;`
+	},
+	{
+		id: "a-thrown-update-that-counts-as-whole",
+		by: "events:throws",
+		what: "an update that throws ends the events of the one before",
+		find: `this._whole = whole;`,
+		to: `this._whole = true;`
+	},
+	{
+		id: "a-thrown-update-that-loses-the-events-of-the-host",
+		by: "events:throws",
+		what: "an update after a throw drops what the host emitted between them",
+		find: `this._before.append(this._now, 0, this._now.count);`,
+		to: `;`
+	},
+	{
+		id: "a-host-position-past-the-events-that-a-throw-dropped",
+		by: "events:throws",
+		what: "the host does not get the events in the place of dropped ones",
+		find: `this._hostRead = Math.min(this._hostRead, this._now.first + this._now.count);`,
+		to: `;`
+	},
+	{
+		id: "a-host-read-that-a-throw-takes-back",
+		by: "events:throws",
+		what: "the host gets again what it read in an update that threw",
+		find: `this._hostRead = Math.min(this._hostRead, this._now.first + this._now.count);`,
+		to: `this._hostRead = Math.min(this._hostRead, this._hostStart);`
+	},
+	{
+		id: "a-thrown-run-that-moves-the-position",
+		by: "events:throws",
+		what: "a system that throws has had its events",
+		find: `if (DEV) ctx.trace?.systemEnd(desc);`,
+		to: `this._lastRunTicks[slots[i]] = ctx.changeTick;
+        if (DEV) ctx.trace?.systemEnd(desc);`
+	},
+	{
+		id: "a-thrown-callback-that-moves-the-position",
+		by: "events:throws",
+		what: "an observer that throws has had its events",
+		find: `if (ok) obs.lastRunTick = tick;`,
+		to: `obs.lastRunTick = tick;`
+	},
+	{
+		id: "a-callback-that-does-not-move-the-position",
+		by: "events:watchers",
+		what: "an observer gets the same events again",
+		find: `if (ok) obs.lastRunTick = tick;`,
+		to: `;`
+	},
+	{
+		id: "a-transact-that-loses-the-events",
+		by: "events:throws",
+		what: "a `transact` that throws drops the events from before the frame",
+		find: `for (const putBack of channels) putBack();`,
+		to: `;`
+	},
+	{
+		id: "a-transact-that-keeps-the-events",
+		by: "events:throws",
+		what: "the events that `transact` puts back are never dropped",
+		find: `putBack();
+      this._listAll();`,
+		to: `putBack();`
+	},
+	{
+		id: "a-transact-that-puts-back-the-events-and-not-the-positions",
+		by: "events:throws",
+		what: "a `transact` that throws leaves the positions of the systems after the frame",
+		find: `this._lastRunTicks[i] = saved[i];`,
+		to: `;`
+	},
+	{
+		id: "a-transact-that-leaves-the-positions-of-observers",
+		by: "events:throws",
+		what: "a `transact` that throws leaves the positions of the observers after the frame",
+		find: `for (const [entry, tick] of runs) entry.lastRunTick = tick;`,
+		to: ``
+	},
+	{
+		id: "a-transact-that-moves-the-host",
+		by: "events:throws",
+		what: "a `transact` that throws leaves the position of the host after the frame",
+		find: `Object.assign(this, { _hostRead, _hostStart, _hostRun, _gone, _goneInStep });`,
+		to: `Object.assign(this, { _hostStart, _hostRun, _gone, _goneInStep });`
+	},
+	{
+		id: "a-transact-that-ends-the-stretch-of-the-host",
+		by: "events:throws",
+		what: "a `transact` that throws starts a new stretch of the host",
+		find: `Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });`,
+		to: `Object.assign(this, { _whole, _pausedAfter, _lastStep, _floor });`
+	},
+	{
+		id: "a-transact-that-leaves-the-pause",
+		by: "events:throws",
+		what: "a `transact` that throws leaves the pause of the frame",
+		find: `Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });`,
+		to: `Object.assign(this, { _hostRun, _whole, _lastStep, _floor });`
+	},
+	{
+		id: "a-transact-that-leaves-the-steps",
+		by: "events:throws",
+		what: "a `transact` that throws keeps the steps of the frame",
+		find: `Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });`,
+		to: `Object.assign(this, { _hostRun, _whole, _pausedAfter, _floor });`
+	},
+	{
+		id: "a-transact-that-breaks-the-update-before",
+		by: "events:throws",
+		what: "after a `transact` that throws the update before it is no whole one",
+		find: `Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });`,
+		to: `Object.assign(this, { _hostRun, _pausedAfter, _lastStep, _floor });`
+	},
+	{
+		id: "a-transact-that-forgets-what-was-missed",
+		by: "events:throws",
+		devOnly: true,
+		what: "a `transact` that throws forgets which events are gone",
+		find: `Object.assign(this, { _hostRead, _hostStart, _hostRun, _gone, _goneInStep });`,
+		to: `Object.assign(this, { _hostRead, _hostStart, _hostRun });`
+	},
+	{
+		id: "a-save-without-the-pause",
+		by: "events:saves",
+		what: "a save does not hold that the world is in a pause",
+		find: `pausedAfter: this._pausedAfter === Infinity ? null : rank(this._pausedAfter)`,
+		to: `pausedAfter: null`
+	},
+	{
+		id: "a-save-with-events-and-no-positions",
+		by: "events:saves",
+		what: "a load leaves the systems at the positions of before",
+		find: `systems.forEach((system, i) => put(system, saved.systems[i].rank));`,
+		to: `;`
+	},
+	{
+		id: "a-load-that-makes-each-system-new",
+		by: "events:saves",
+		what: "a load gives each system no previous run",
+		find: `systems.forEach((system, i) => put(system, saved.systems[i].rank));`,
+		to: `systems.forEach((system) => put(system, null));`
+	},
+	{
+		id: "a-load-that-forgets-that-a-reader-never-ran",
+		by: "events:saves",
+		devOnly: true,
+		what: "a reader that never ran counts as one that ran after a load",
+		find: `rank: tick === 0 ? null : rank(tick)`,
+		to: `rank: rank(tick)`
+	},
+	{
+		id: "a-load-that-forgets-that-a-reader-ran",
+		by: "events:saves",
+		devOnly: true,
+		what: "a reader that ran before each waiting event counts as new after a load",
+		find: `const put = (position, rank) => position.put(rank === null ? 0 : tick(rank));`,
+		to: `const put = (position, rank) => position.put(rank === null || rank === 0 ? 0 : tick(rank));`
+	},
+	{
+		id: "a-load-that-forgets-the-reads-of-the-host",
+		by: "events:saves",
+		what: "the host gets again what it read before the save",
+		find: `hostRead: this._hostRead === NEVER ? null : Math.max(0, this._hostRead - first)`,
+		to: `hostRead: null`
+	},
+	{
+		id: "a-load-that-forgets-that-the-host-never-read",
+		by: "events:saves",
+		devOnly: true,
+		what: "a host that never read counts as one that read after a load",
+		find: `hostRead: this._hostRead === NEVER ? null : Math.max(0, this._hostRead - first)`,
+		to: `hostRead: Math.max(0, this._hostRead - first)`
+	},
+	{
+		id: "a-load-that-ends-the-stretch-of-the-host",
+		by: "events:saves",
+		what: "a second read of the host after a load does not give the same events",
+		find: `hostStart: this._hostRun === run ? Math.max(0, this._hostStart - first) : null`,
+		to: `hostStart: null`
+	},
+	{
+		id: "a-save-that-counts-a-thrown-update-as-whole",
+		by: "events:saves",
+		what: "a load takes an update that threw as a whole one",
+		find: `whole: this._whole,`,
+		to: `whole: true,`
+	},
+	{
+		id: "a-save-without-the-last-step",
+		by: "events:worlds",
+		what: "a load forgets the last whole step",
+		find: `lastStep: rank(this._lastStep)`,
+		to: `lastStep: 0`
+	},
+	{
+		id: "a-save-that-ends-what-waits-for-a-step",
+		by: "events:saves",
+		what: "a load drops the events that only a step still waits for",
+		find: `this._rows().forEach((rows, i) => rows.load(saved[i], tick));`,
+		to: `this._rows().forEach((rows, i) => i > 0 && rows.load(saved[i], tick));`
+	},
+	{
+		id: "a-load-that-keeps-the-events-of-the-world",
+		by: "events:saves",
+		what: "a load leaves the events of the world from before it",
+		find: `restore(saved, systems, observers2) {
+    this.clear();`,
+		to: `restore(saved, systems, observers2) {`
+	},
+	{
+		id: "a-load-that-keeps-the-pause-of-the-world",
+		by: "events:saves",
+		what: "a load that drops its events leaves the pause of the world on",
+		find: `this._goneBefore = base;
+    this._pausedAfter = Infinity;`,
+		to: `this._goneBefore = base;`
+	},
+	{
+		id: "a-load-that-keeps-the-pause-of-a-save-for-another-world",
+		by: "events:worlds",
+		what: "a load that drops its events takes the pause of the save",
+		find: `if (!same) return saved.ranks === 0;`,
+		to: `if (!same) {
+      if (saved.pausedAfter !== null) this._pausedAfter = base;
+      return saved.ranks === 0;
+    }`
+	},
+	{
+		id: "a-load-that-loses-the-pause-when-no-event-waits",
+		by: "events:saves",
+		what: "a save with no waiting event does not hold its pause",
+		find: `if (saved === null) return true;`,
+		to: `if (saved === null || saved.ranks === 0) return true;`
+	},
+	{
+		id: "a-loaded-event-that-is-newer-than-the-next",
+		by: "events:saves",
+		what: "a load does not move the clock past the events that it brings",
+		find: `for (let i = 0; i < saved.ranks; i++) this._host.advanceChangeTick();`,
+		to: `;`
+	},
+	{
+		id: "a-load-that-takes-other-systems",
+		by: "events:worlds",
+		what: "a load gives the events of a save to a world with other systems",
+		find: `list(saved.systems.map(({ key }) => key)) === list(systems.map(({ key }) => key)) &&`,
+		to: `saved.systems.length === systems.length &&`
+	},
+	{
+		id: "a-load-that-takes-more-systems",
+		by: "events:worlds",
+		what: "a load gives the events of a save to a world with more systems",
+		find: `list(saved.systems.map(({ key }) => key)) === list(systems.map(({ key }) => key)) &&`,
+		to: `saved.systems.every(({ key }, i) => key === systems[i]?.key) &&`
+	},
+	{
+		id: "a-load-that-takes-other-fields",
+		by: "events:worlds",
+		what: "a load gives the events of a save to channels with other fields",
+		find: `list([name, ...fields])`,
+		to: `list([name, fields.length])`
+	},
+	{
+		id: "a-load-that-takes-other-channel-names",
+		by: "events:worlds",
+		what: "a load gives the events of a save to channels with other names",
+		find: `list([name, ...fields])`,
+		to: `list([...fields])`
+	},
+	{
+		id: "a-load-that-drops-events-in-silence",
+		by: "events:worlds",
+		devOnly: true,
+		what: "a load drops the events of a save with no warning",
+		find: `if (!same) return saved.ranks === 0;`,
+		to: `if (!same) return true;`
+	},
+	{
+		id: "a-load-that-warns-about-no-events",
+		by: "events:worlds",
+		devOnly: true,
+		what: "a load warns about a save that holds no event",
+		find: `if (!same) return saved.ranks === 0;`,
+		to: `if (!same) return false;`
+	},
+	{
+		id: "a-load-without-the-plugin-in-silence",
+		by: "events:worlds",
+		devOnly: true,
+		what: "a load into a world without the plugin drops the events with no warning",
+		find: `this._events === null ? saved === null || saved.ranks === 0 :`,
+		to: `this._events === null ? true :`
+	},
+	{
+		id: "an-observer-that-is-found-by-its-place-alone",
+		by: "events:mixed",
+		what: "a load gives an observer the position of one with another name",
+		find: `key: \`\${component} \${entry.descriptor.name}\``,
+		to: `key: component`
+	},
+	{
+		id: "an-observer-that-is-found-with-another-count",
+		by: "events:worlds",
+		what: "a load gives an observer a position though the save has another number of them",
+		find: `ranks?.length === group.length ? ranks[i] : null`,
+		to: `ranks?.[i] ?? null`
+	},
+	{
+		id: "a-load-that-leaves-the-observers",
+		by: "events:saves",
+		what: "a load leaves the observers at the positions of before",
+		find: `group.forEach((o, i) => put(o, ranks?.length === group.length ? ranks[i] : null));`,
+		to: `;`
+	},
+	{
+		id: "a-hash-that-holds-the-events",
+		by: "events:hash",
+		what: "`stateHash` changes with the events that wait",
+		find: `this._assertDeterministic("stateHash()");
+    let h = FNV1A_OFFSET_BASIS2;`,
+		to: `this._assertDeterministic("stateHash()");
+    let h = (FNV1A_OFFSET_BASIS2 ^ (this._events === null ? 0 : this._events.devBufferedCount())) >>> 0;`
+	},
+	{
+		id: "a-warning-that-never-comes",
+		by: "events:skips",
+		devOnly: true,
+		what: "nothing says that a skipped system lost events",
+		find: `if (!missed || !this._first(system, channel)) return;`,
+		to: `return;`
+	},
+	{
+		id: "a-warning-in-each-read",
+		by: "events:skips",
+		devOnly: true,
+		what: "the warning comes again for the same reader and channel",
+		find: `if (channels.has(channel)) return false;`,
+		to: `;`
+	},
+	{
+		id: "a-warning-for-one-channel-of-a-reader",
+		by: "events:skips",
+		devOnly: true,
+		what: "a reader that lost events of a second channel gets no warning",
+		find: `if (channels.has(channel)) return false;`,
+		to: `if (channels.size > 0) return false;`
+	},
+	{
+		id: "a-warning-for-a-first-run",
+		by: "events:skips",
+		devOnly: true,
+		what: "a system that never ran gets the warning",
+		find: `if (since === 0) return;`,
+		to: `;`
+	},
+	{
+		id: "a-warning-for-a-first-read-of-the-host",
+		by: "events:skips",
+		devOnly: true,
+		what: "the first read of the host gives the warning",
+		find: `return this._hostRead !== NEVER && this._hostRead < this._before.first;`,
+		to: `return this._hostRead < this._before.first;`
+	},
+	{
+		id: "a-host-that-no-warning-reaches",
+		by: "events:skips",
+		devOnly: true,
+		what: "nothing says that the host lost events",
+		find: `return this._hostRead !== NEVER && this._hostRead < this._before.first;`,
+		to: `return false;`
+	},
+	{
+		id: "a-warning-without-the-name-of-the-event",
+		by: "events:skips",
+		devOnly: true,
+		what: "the warning does not name the event",
+		find: `and events of '\${channel.name}' are gone`,
+		to: `and events are gone`
+	},
+	{
+		id: "a-step-warning-that-forgets-older-events",
+		by: "events:steps",
+		devOnly: true,
+		what: "no warning for an event that went away before the last step",
+		find: `return this._goneInStep > since || this._indexAfter(since) < this._indexAfter(floor);`,
+		to: `return this._indexAfter(since) < this._indexAfter(floor);`
+	},
+	{
+		id: "a-step-warning-that-forgets-the-last-step",
+		by: "events:steps",
+		devOnly: true,
+		what: "no warning for an event that the last step ended",
+		find: `return this._goneInStep > since || this._indexAfter(since) < this._indexAfter(floor);`,
+		to: `return this._goneInStep > since;`
+	},
+	{
+		id: "a-warning-about-the-time-before-a-load",
+		by: "events:mixed",
+		devOnly: true,
+		what: "a load does not forget which events went away before it",
+		find: `this._number();
+    this._gone = 0;
+    this._goneInStep = 0;`,
+		to: `this._number();`
+	},
+	{
+		id: "a-warning-about-a-pause",
+		by: "events:pauses",
+		devOnly: true,
+		what: "a fixed system gets a warning for an event of a pause",
+		find: `if (inBefore > 0) this._goneInStep = before.tickOf(inBefore - 1);`,
+		to: `if (before.count > 0) this._goneInStep = before.lastTick;`
+	},
+	{
+		id: "a-new-reader-that-gets-only-new-events",
+		by: "events:joins",
+		what: "the first run of a system gets no event from before it",
+		find: `ctx.lastRunTick = this._lastRunTicks[slots[i]];`,
+		to: `ctx.lastRunTick = this._lastRunTicks[slots[i]] || ctx.changeTick;`
+	},
+	{
+		id: "a-new-observer-that-gets-only-new-events",
+		by: "events:watchers",
+		what: "the first run of an observer gets no event from before it",
+		find: `const callerTick = this._ctx.lastRunTick;
+      const faults = this._faultCount;
+      this._ctx.lastRunTick = obs.lastRunTick;`,
+		to: `const callerTick = this._ctx.lastRunTick;
+      const faults = this._faultCount;
+      this._ctx.lastRunTick = obs.lastRunTick || this._ctx.changeTick;`
+	},
+	{
+		id: "a-pause-that-needs-a-step",
+		by: "events:pauses",
+		what: "a short update without a step starts and keeps a pause",
+		find: `events2.beginUpdate(dt,`,
+		to: `events2.beginUpdate(dt < this._fixedTimestep ? 0 : dt,`
+	},
+	{
+		id: "a-transact-that-puts-back-the-positions-and-not-the-events",
+		by: "events:throws",
+		what: "a `transact` that throws puts back the positions and keeps the events of the frame",
+		find: `this.clear();
+      for (const putBack of channels) putBack();
+      this._listAll();`,
+		to: `;`
+	},
+	{
+		id: "an-older-event-that-an-update-with-no-fixed-system-keeps",
+		by: "events:joins",
+		what: "the events that only a step waits for stay when the last fixed system goes",
+		find: `if (!steps) older.cut(0);`,
+		to: `if (!steps) ;`
+	},
+	{
+		id: "an-older-event-that-stays-after-a-throw",
+		by: "events:joins",
+		what: "an update after a throw keeps an event that no step can get any more",
+		find: `this._endOlder(steps, step);
+    this._before.append(`,
+		to: `this._before.append(`
+	},
+	{
+		id: "a-capture-that-keeps-the-events-that-a-step-ended",
+		by: "events:worlds",
+		devOnly: true,
+		what: "a save holds an event that a step has ended",
+		find: `for (const id of this._listed) this._channels[id].endOlder(this._floor);`,
+		to: `;`
+	},
+	{
+		id: "a-refused-emit-that-leaves-a-value",
+		by: "events:refusals",
+		what: "an emit whose getter throws leaves values in the columns",
+		find: `cols[i].length = now.count;`,
+		to: `;`
+	},
+	{
+		id: "a-refused-emit-that-locks-the-channel",
+		by: "events:refusals",
+		devOnly: true,
+		what: "a channel takes no event after a getter threw",
+		find: `this._emitting = false;
+      throw`,
+		to: `throw`
+	},
+	{
+		id: "a-second-register-that-wins",
+		by: "events:refusals",
+		what: "`register` takes a key that it has already",
+		find: `    if (this._defsByKey.has(key)) {`,
+		to: `    if (false) {`
+	},
+	{
+		id: "a-field-named-length",
+		by: "events:length",
+		what: "`register` takes a field named `length`",
+		find: `["length", "__proto__"]`,
+		to: `["__proto__"]`
+	},
+	{
+		id: "a-field-named-proto",
+		by: "events:proto",
+		what: "`register` takes a field named `__proto__`",
+		find: `["length", "__proto__"]`,
+		to: `["length"]`
+	},
+	{
+		id: "a-field-that-each-object-has",
+		by: "events:inherited",
+		devOnly: true,
+		what: "an emit that leaves out `constructor` or `toString` passes the check",
+		find: `!holdsField(values, names[i])`,
+		to: `!(names[i] in values)`
+	},
+	{
+		id: "a-constructor-that-each-class-has",
+		by: "events:inherited",
+		devOnly: true,
+		what: "an instance of a class passes for one with a field `constructor`",
+		find: `value.prototype === o);`,
+		to: `false);`
+	},
+	{
+		id: "a-fields-list-of-the-caller",
+		by: "events:fields",
+		what: "a channel keeps the list of field names of the caller",
+		find: `const names = [...fields];`,
+		to: `const names = fields;`
+	},
+	{
+		id: "an-emit-with-no-values",
+		by: "events:refusals",
+		devOnly: true,
+		what: "an emit with no values on an event with fields passes the check",
+		find: `if (DEV && this.fieldNames.length > 0) throw missingFieldError(this.fieldNames[0]);`,
+		to: ``
 	}
 ];
 
@@ -3488,8 +4865,12 @@ const BATTERY = [
 	{ name: "limits", args: PROD ? ["--limits", "--prod"] : ["--limits"] },
 	// the lives of a pool, and workers that miss their join.
 	{ name: "pools", args: PROD ? ["--pools", "--prod"] : ["--pools"] },
-	// systems that come, go and change worlds.
-	{ name: "systems", args: PROD ? ["--systems", "--prod"] : ["--systems"] }
+	// systems that come and go, in an order and with hooks.
+	{ name: "systems", args: PROD ? ["--systems", "--prod"] : ["--systems"] },
+	// observers that come and go inside a callback.
+	{ name: "observers", args: PROD ? ["--observers", "--prod"] : ["--observers"] },
+	// each reader against each event.
+	{ name: "events", args: PROD ? ["--events", "--prod"] : ["--events"] }
 ];
 
 function runOracle(libPath, args, solidPath = baseSolid) {
@@ -3620,6 +5001,12 @@ async function runMutant(m) {
 		file,
 		src.replace(m.find, () => m.to)
 	);
+	// A bundle that does not parse fails each case, and that says nothing about the oracle.
+	if (spawnSync(process.execPath, ["--check", file]).status !== 0) {
+		console.error(`  ${m.id}: the bundle does not parse, mutant is broken`);
+		escaped.push({ ...m, why: "the bundle does not parse" });
+		return;
+	}
 
 	let caughtBy = null;
 	const catchers = [];

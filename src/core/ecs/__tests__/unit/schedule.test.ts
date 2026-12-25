@@ -193,6 +193,23 @@ describe("Schedule", () => {
 		expect(seen[1]).toBeGreaterThan(0);
 	});
 
+	it("does not recycle the slot of a system that removes itself mid-phase", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const late = makeSystem({ fn: () => seen.push(ctx.lastRunTick) });
+		const once: SystemDescriptor = makeSystem({
+			fn: () => {
+				schedule.removeSystem(once);
+				schedule.addSystems(SCHEDULE.UPDATE, late);
+			}
+		});
+		schedule.addSystems(SCHEDULE.UPDATE, once);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
+
 	it("a slot reused outside a phase starts the new system at tick 0", () => {
 		// The guard above is scoped to the running-phase window only. Between phases
 		// reuse proceeds, and a reused slot must be zeroed so the incoming system

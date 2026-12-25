@@ -94,7 +94,7 @@ import type {
 	RelationServiceHost,
 	RelationStoreView
 } from "./relation";
-import type { EventHooks } from "./event";
+import type { EventHooks, EventPosition } from "./event";
 import { ResourceRegistry } from "./resource_registry";
 import { QueryRegistry } from "./query_registry";
 import { unsafeCast, BitSet, type TypedArrayTag } from "../../type_primitives";
@@ -384,12 +384,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _relations: RelationHooks | null;
 
 	// --- Event channels ---
-	// The channel array, the key map and the per-tick dirty list live in the
+	// The channel array, the key map and the clock of the events live in the
 	// events plugin registry. The event methods below delegate to it.
-	// Installed by the events plugin, `null` until then. `ECS.update` clears
-	// the channels at the tick tail and checks `hasEvents` first, so a world
-	// without the plugin pays one null test per frame.
+	// Installed by the events plugin, `null` until then. `ECS.update` tells it
+	// when an update starts and ends, and a world without the plugin pays a few
+	// null tests per frame.
 	private _events: EventHooks | null;
+	/** Who holds the position of each reader of events. A save asks here. */
+	public readonly eventReaders: {
+		systems: () => readonly EventPosition[];
+		observers: () => readonly EventPosition[];
+	};
 
 	// --- Archetype management ---
 	// Topology (archetype list, mask→id map, id counter, inverted component
@@ -544,8 +549,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._events;
 	}
 
-	/** Whether the events plugin is installed. Read once per frame by the
-	 * tick-tail clear, which must be a no-op on a world without channels. */
+	/** The events plugin is installed. */
 	public get hasEvents(): boolean {
 		return this._events !== null;
 	}
@@ -600,9 +604,31 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			},
 			shrinkColumns: (rowCapacities) => this._shrinkColumns(rowCapacities),
 			notifyLayoutMoved: () => this._notifyLayoutMoved(),
+			captureEvents: () => {
+				const { systems, observers } = this.eventReaders;
+				return this._events === null ? null : this._events.capture(systems(), observers());
+			},
+			restoreEvents: (saved) => {
+				const { systems, observers } = this.eventReaders;
+				const fits =
+					this._events === null
+						? saved === null || saved.ranks === 0
+						: this._events.restore(saved, systems(), observers());
+				if (DEV && !fits) {
+					this.warn(
+						"restore: the save holds events for a world with other systems or other events, and " +
+							"they are dropped. Add the same systems and register the same events, in the same order"
+					);
+				}
+			},
 			saveScheduling: () => this._saveScheduling(),
 			savers: () => this._savers
 		};
+	}
+
+	/** Send a dev diagnostic to `ECSOptions.onWarn`. */
+	public warn(message: string): void {
+		this._onWarn(message);
 	}
 
 	/** See `ECS.onTransact`. */
@@ -1161,6 +1187,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._snapshots = null;
 		this._relations = null;
 		this._events = null;
+		this.eventReaders = { systems: () => [], observers: () => [] };
 		// Always-on event ring. 4 KiB + 16 B header per
 		// Store is negligible and means any system that needs to emit
 		// SAB-visible events finds `header.event_ring_off` non-zero
@@ -4110,11 +4137,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * surface and byte-identical resume is a determinism property. Pairs with
 	 * `restore`.
 	 *
-	 * Scope. It captures no resource and no event, because resume requires
-	 * resource-free per-tick state and the tick clears events. It captures no
-	 * change-detection baseline either, so a `changed()` query starts fresh.
-	 * Those are scheduling artifacts, and never fold into `stateHash`. Take the
-	 * snapshot at a tick boundary, between two `update()` calls. */
+	 * Scope. It captures no resource, because resume requires resource-free
+	 * per-tick state. It captures the waiting events and how far each reader is,
+	 * and `stateHash` leaves both out. It captures no change-detection baseline,
+	 * so a `changed()` query starts fresh. Take the snapshot at a tick boundary,
+	 * between two `update()` calls. */
 	public snapshot(): Uint8Array {
 		this._assertDeterministic("snapshot()");
 		const pending = this._deferred.pendingCount;
@@ -4144,7 +4171,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._assertDeterministic("restore()");
 		this.snapshots.restore(bytes);
 		this._deferred.clear();
-		if (this._events !== null) this._events.clear();
 		// Every loaded value is a change to a `changed()` query. The drain marks
 		// take the same tick, so no onSet observer reports a write from before.
 		const tick = this.advanceChangeTick();

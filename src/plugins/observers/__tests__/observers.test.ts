@@ -1145,11 +1145,10 @@ describe("Observers, dirty state stays out of stateHash", () => {
 	});
 });
 
-describe("Observers, onSet and the one-tick event window", () => {
-	it("onSet reads events emitted earlier in the same tick (it fires inside the window)", () => {
-		// `events.clear()` is the tick's last act, after `dispatchSet`, so onSet
-		// sees the settled component snapshot and this tick's events. The count
-		// was 0 while the clear ran before `dispatchSet`.
+describe("Observers, onSet and events", () => {
+	it("onSet reads events emitted earlier in the same tick (it fires inside the update)", () => {
+		// The update ends after `dispatchSet`, so onSet sees the settled component
+		// snapshot and this tick's events.
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1180,10 +1179,7 @@ describe("Observers, onSet and the one-tick event window", () => {
 		expect(seen).toBe(1);
 	});
 
-	it("does not extend event lifetime: the channel is empty at the tick boundary (snapshot-safe)", () => {
-		// stateHash() and the world snapshot exclude event state. That is sound only
-		// because no event survives the update() boundary. onSet reading an event must
-		// not keep it alive into the next tick.
+	it("gives a system no event a second time after onSet read it", () => {
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1193,7 +1189,7 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.events.register(Ev, ["v"] as const);
 		world.observe(Pos, {
 			onSet: (_eid, ctx) => {
-				void ctx.readEvents(Ev).length; // read inside onSet, must not extend lifetime
+				void ctx.readEvents(Ev).length;
 			},
 			granularity: "entity",
 			access: openAccess([Pos])
@@ -1216,15 +1212,11 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.startup();
 		world.update(1 / 60); // tick 0: emits + reads its own event (1)
 		tick = 1;
-		world.update(1 / 60); // tick 1: channel cleared at tick 0's tail → 0, no leak
+		world.update(1 / 60); // tick 1: it had its event
 		expect(nextTickLen).toEqual([1, 0]);
 	});
 
-	it("throws if an onSet observer emits an event (its emission would be silently dropped)", () => {
-		// onSet runs at the tick tail. Anything it emits is wiped by
-		// `events.clear()` before any reader, and it would break snapshot and
-		// restore determinism if it survived. A __DEV__ guard turns the silent
-		// drop into a loud error.
+	it("an onSet observer can emit: the host gets it after that update, a system in the next", () => {
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1241,13 +1233,19 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.addComponent(e, Pos, { x: 0 });
 		const sys = world.registerSystem({
 			...openAccess([Pos]),
-			fn: (ctx) => ctx.setField(e, Pos, "x", 1)
+			fn: (ctx) => {
+				got.push([...ctx.readEvents(Ev).v]);
+				if (got.length === 1) ctx.setField(e, Pos, "x", 1);
+			}
 		});
+		const got: number[][] = [];
 		world.addSystems(SCHEDULE.UPDATE, sys);
 		world.startup();
-		expect(() => world.update(1 / 60)).toThrow(
-			expect.objectContaining({ category: ECS_ERROR.OBSERVER_ONSET_EMIT })
-		);
+		world.update(1 / 60);
+		expect([...world.events.read(Ev).v]).toEqual([1]);
+		world.update(1 / 60);
+		world.update(1 / 60);
+		expect(got).toEqual([[], [1], []]);
 	});
 });
 

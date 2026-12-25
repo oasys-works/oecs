@@ -59,6 +59,9 @@ import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs"
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
+import { EVENT_FAMILIES, describeEventFailure, eventArms } from "./events.mjs";
+import { FAULTS, withEventRule } from "./event_reference.mjs";
+import { OBSERVER_FAMILIES, describeObserverFailure, observerArms } from "./observers.mjs";
 import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
 import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
@@ -560,6 +563,38 @@ describe("the random systems", () => {
 	it.each(Object.keys(SYSTEM_FAMILIES))("%s: a world runs the systems that it holds", (family) => {
 		const { cases, failures } = systemArms(lib, { families: [family], scale: 0.25, dev: true });
 		expect(failures.map((failure) => describeSystemFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random observers", () => {
+	it.each(Object.keys(OBSERVER_FAMILIES))("%s: each observer gets its calls", (family) => {
+		const { cases, failures } = observerArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeObserverFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the event rule in plain code", () => {
+	const effects = withSolid(lib, { solid, createEffect, createRoot });
+	it.each(Object.keys(EVENT_FAMILIES))("%s: the model agrees with it", (family) => {
+		const { failures } = eventArms(withEventRule(effects), { families: [family], dev: true });
+		expect(failures.map((failure) => describeEventFailure(failure)).join("\n")).toBe("");
+	});
+
+	it.each(Object.entries(FAULTS))("%s: the layer sees it", (fault, [, family, says]) => {
+		const broken = withEventRule(effects, { faults: [fault] });
+		const { failures } = eventArms(broken, { families: [family], dev: true, quick: true });
+		expect(failures.map(({ error }) => error.message).join("\n")).toMatch(says);
+	});
+});
+
+describe("the random events", () => {
+	const effects = withSolid(lib, { solid, createEffect, createRoot });
+	it.each(Object.keys(EVENT_FAMILIES))("%s: each reader gets its events", (family) => {
+		const options = { families: [family], scale: 0.25, dev: true };
+		const { cases, failures } = eventArms(effects, options);
+		expect(failures.map((failure) => describeEventFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
 });

@@ -311,8 +311,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_EVENTS,
-		fields: ["_events"],
-		reason: "The event plugin's install seam, same shape as the relation one."
+		fields: ["_events", "eventReaders"],
+		reason:
+			"The event plugin's install seam, same shape as the relation one. snapshotHost asks eventReaders for the position of each reader. A split moves both with the seam."
 	},
 	{
 		from: S_SEAMS,
@@ -350,9 +351,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_SAB,
-		fields: ["_columnStore", "_entityLimit"],
+		fields: ["_columnStore", "_entityLimit", "_onWarn"],
 		reason:
-			"snapshotHost hands the live backing and the entity limit to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away."
+			"snapshotHost hands the live backing and the entity limit to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away. warn sends the diagnostic of a plugin to the sink of the world."
 	},
 	{
 		from: S_SEAMS,
@@ -455,8 +456,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_CONSTRUCTION,
 		to: O_EVENTS,
-		fields: ["_events"],
-		reason: "The constructor sets the event registry to null, same shape as the relation one."
+		fields: ["_events", "eventReaders"],
+		reason:
+			"The constructor sets the event registry to null, same shape as the relation one, and eventReaders to a pair that knows no reader."
 	},
 	{
 		from: S_CONSTRUCTION,
@@ -675,13 +677,7 @@ const ALLOWED: Allowed[] = [
 		reason:
 			"snapshot refuses while a command is pending, and restore drops the commands of the abandoned timeline. A split asks the buffer for both."
 	},
-	{
-		from: S_SNAPSHOT,
-		to: O_EVENTS,
-		fields: ["_events"],
-		reason:
-			"restore clears the channels, because a snapshot holds no event. A split calls the event seam."
-	},
+
 	{
 		from: S_SNAPSHOT,
 		to: O_ROW_GRAIN,

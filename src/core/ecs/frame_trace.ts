@@ -47,7 +47,7 @@ export type ObserverOp = "add" | "remove" | "set" | "enable" | "disable";
 export interface FrameTraceSink {
 	/** Opens a frame. Fired first in `ecs.update`, before any phase runs. */
 	tickBegin(tick: number, dt: number): void;
-	/** Closes the frame opened by `tickBegin` (after the onSet dispatch and the event clear). */
+	/** Closes the frame opened by `tickBegin` (after the onSet dispatch). */
 	tickEnd(tick: number): void;
 	/** A scheduled system is about to run, in the given phase. */
 	systemBegin(system: SystemDescriptor, phase: PhaseName): void;
@@ -75,7 +75,7 @@ export interface FrameTraceSink {
 	 * ECS: reading `stateHash()` here cannot perturb the per-tick hash or ordering.
 	 *
 	 * Caveat: the POST_UPDATE boundary fires before the tick-tail onSet-observer
-	 * dispatch and the event clear, so for a world with onSet observers the final
+	 * dispatch, so for a world with onSet observers the final
 	 * per-tick `stateHash` (after `update()` returns) may differ from the
 	 * POST_UPDATE phase hash. A world with no onSet observers reconciles exactly.
 	 */

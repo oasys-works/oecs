@@ -413,9 +413,20 @@ export class HostCommandQueue {
 	 * directly rather than calling the typed sugar above. */
 	push(cmd: HostCommand | HostEdit): this {
 		if (cmd.kind === "spawn")
-			this._pending.push({ ...cmd, components: this._copyEntries(cmd.components) });
+			this._pending.push({
+				...cmd,
+				kind: "spawn",
+				components: this._copyEntries(cmd.components),
+				onSpawned: cmd.onSpawned?.bind(cmd)
+			});
 		else if (cmd.kind === "add_component")
-			this._pending.push({ ...cmd, values: this._copyValues(cmd.def, cmd.values) });
+			this._pending.push({
+				...cmd,
+				kind: "add_component",
+				eid: cmd.eid,
+				def: cmd.def,
+				values: this._copyValues(cmd.def, cmd.values)
+			});
 		else this._pending.push(cmd);
 		return this;
 	}

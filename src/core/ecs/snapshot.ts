@@ -19,14 +19,16 @@ import type { StorageProvider } from "./storage_provider";
 import type { ColumnStore } from "../store";
 import type { BitSet } from "../../type_primitives";
 import type { SaveState } from "./saved_state";
+import type { SavedEvents } from "./event";
 
 /** Combined-frame format version. Bumped if the section framing or host-state
  * layout changes. Independent of `SIM_ABI_VERSION` (which gates the dense
  * bytes). Version 2 adds the plugin storage section. A restore still reads
  * version 1. Version 3 adds the frame clock to the host state, and a restore
  * still reads version 2. Version 4 adds the visit order of the sparse stores and
- * the relations, and a restore still reads version 3. */
-export const ECS_SNAPSHOT_VERSION = 4;
+ * the relations, and a restore still reads version 3. Version 5 adds the waiting
+ * events and the position of each reader, and a restore still reads version 4. */
+export const ECS_SNAPSHOT_VERSION = 5;
 
 export interface FrameClock {
 	nextTick: number;
@@ -108,6 +110,10 @@ export interface SnapshotHost {
 	 * must be empty. False when there is none. */
 	readonly shrinkColumns: (rowCapacities: readonly number[]) => boolean;
 	readonly notifyLayoutMoved: () => void;
+	/** `null` in a world without the events plugin. */
+	readonly captureEvents: () => SavedEvents | null;
+	/** Take the events of `saved` and drop those from before. */
+	readonly restoreEvents: (saved: SavedEvents | null) => void;
 	/** The change records and the command queues. */
 	readonly saveScheduling: SaveState;
 	/** What `Store.onTransact` took, in order. */

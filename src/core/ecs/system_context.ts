@@ -45,6 +45,7 @@ import {
 import type { RelationDef, TargetOf } from "./relation";
 import type {
 	SystemAccess,
+	SystemDescriptor,
 	DeclaredRead,
 	DeclaredWrite,
 	DeclaredAdd,
@@ -301,6 +302,13 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
  */
 export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	public lastRunTick: number = 0;
+	/** @internal The last run of the set member that a condition reads events
+	 * for, or -1. `lastRunTick` holds the last look of the condition there. */
+	public memberTick: number = -1;
+	/** @internal The condition of a set read events. */
+	public memberRead: boolean = false;
+	/** @internal Dev-only: the running system, if `runIf` can skip it. */
+	public gatedSystem: SystemDescriptor | null = null;
 
 	/** Deferred structural-command facade. */
 	public readonly commands: Commands<A>;
@@ -749,11 +757,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	// =======================================================
 
 	/**
-	 * Emit an event (or a payload-less signal) onto its channel. The event is
-	 * visible to every system that runs *later* in the same `update()` and is
-	 * cleared at the tick's tail, events live exactly one tick, and there is no
-	 * acknowledgement. The channel must have been registered at world setup with
-	 * `ecs.events.register(key, fields)` or `registerSignal(key)`.
+	 * Emit an event (or a payload-less signal) onto its channel. Every reader
+	 * gets it once, in its next run. It waits for one whole update, and then it is
+	 * gone. For the fixed loop it waits until the next step. The channel must have
+	 * been registered at world setup with `ecs.events.register(key, fields)` or
+	 * `registerSignal(key)`.
 	 *
 	 * @example
 	 * const Damaged = eventKey<{ target: EntityID; amount: number }>("Damaged");
@@ -778,9 +786,9 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	}
 
 	/**
-	 * Read this tick's events on a channel. Returns an SoA reader over
-	 * everything emitted *earlier in the same `update()`*, order systems so
-	 * readers run after emitters, or they see an empty reader.
+	 * Read the events of a channel after the previous run of this system or
+	 * observer, each one once. An event waits for one whole update, or for one
+	 * whole step in the fixed loop.
 	 *
 	 * @example
 	 * const dmg = ctx.readEvents(Damaged); // SoA columns, one per field
@@ -794,7 +802,14 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		}
 		const registry = this._store.requireEvents("ctx.readEvents");
 		const def = registry.defByKey(key);
-		const reader = registry.reader(def) as EventReader<S>;
+		let since = this.lastRunTick;
+		if (this.memberTick !== -1) {
+			since = this.memberTick;
+			this.memberRead = true;
+		} else if (DEV && this.gatedSystem !== null && this.gatedSystem === accessCheck.current()) {
+			registry.checkMissed(def, since, this.gatedSystem);
+		}
+		const reader = registry.reader(def, since) as EventReader<S>;
 		if (DEV) this._store.trace?.eventRead(key.description ?? "", reader.length);
 		return reader;
 	}

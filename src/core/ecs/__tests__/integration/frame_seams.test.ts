@@ -186,7 +186,7 @@ describe("seam: flush to observers and events", () => {
 		expect(log).toEqual([`0+${a}`, `0+${b}`, `1-${a}`, `2-${b}`]);
 	});
 
-	it("an event lives for exactly one frame", () => {
+	it("each reader gets an event exactly once", () => {
 		const world = makeWorld();
 		const K = eventKey<{ n: number }>("K");
 		world.events.register(K, ["n"]);

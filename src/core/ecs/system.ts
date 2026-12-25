@@ -1,9 +1,10 @@
 /***
  * System. Function-based system types.
  *
- * Systems are plain functions, not classes. A SystemConfig defines the
- * system's update function, optional lifecycle hooks, and its
- * access-surface declarations.
+ * A system is a function, or a SystemConfig. A SystemConfig is any object, a
+ * class instance too. It defines the system's update function, optional
+ * lifecycle hooks, and its access-surface declarations, and its functions
+ * run with it as `this`.
  *
  * ECS.registerSystem() assigns a unique SystemID and returns a frozen
  * SystemDescriptor, the identity handle used for scheduling and ordering.
@@ -478,6 +479,8 @@ export interface SystemDescriptor extends Readonly<SystemConfig> {
 	 * Opaque. The plugin that built it is the only reader, so the core carries
 	 * neither the plan's type nor the module that shapes it. */
 	readonly routePlan?: object;
+	/** @internal The config object that the hooks and `fn` get as `this`. */
+	readonly self?: object;
 	// Normalized by `_normalizeAccess` at registration: required (never
 	// undefined) and Template-free, so internals consume plain def lists.
 	readonly spawns: readonly (readonly ComponentDef[])[];
@@ -496,6 +499,10 @@ function isTemplate(v: readonly ComponentDef[] | ComponentDef | Template): v is 
 	return typeof v === "object" && !Array.isArray(v);
 }
 
+/** @internal The caller can change its list later. */
+export const copyList = <L extends readonly unknown[] | undefined>(list: L): L =>
+	(list === undefined ? list : [...list]) as L;
+
 /** @internal Normalize an authored access config into the declaration shape
  * a `SystemDescriptor` carries: absent optional fields become shared frozen
  * empties. A `Template` reference in `spawns` or in `removes` expands to its
@@ -503,7 +510,7 @@ function isTemplate(v: readonly ComponentDef[] | ComponentDef | Template): v is 
 export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclaration {
 	let spawns: readonly (readonly ComponentDef[])[] = FROZEN_EMPTY;
 	if (config.spawns !== undefined && config.spawns.length > 0) {
-		spawns = config.spawns.map((entry) => (isTemplate(entry) ? entry.defs : entry));
+		spawns = config.spawns.map((entry) => (isTemplate(entry) ? entry.defs : [...entry]));
 	}
 
 	let removes: readonly ComponentDef[] = FROZEN_EMPTY;
@@ -517,18 +524,18 @@ export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclar
 	}
 
 	return {
-		reads: config.reads,
-		writes: config.writes,
+		reads: copyList(config.reads),
+		writes: copyList(config.writes),
 		spawns,
 		removes,
 		despawns: config.despawns === true,
-		transitions: config.transitions ?? FROZEN_EMPTY,
-		resourceReads: config.resourceReads ?? FROZEN_EMPTY,
-		resourceWrites: config.resourceWrites ?? FROZEN_EMPTY,
-		relationReads: config.relationReads,
-		relationWrites: config.relationWrites,
-		domainReads: config.domainReads,
-		domainWrites: config.domainWrites
+		transitions: copyList(config.transitions) ?? FROZEN_EMPTY,
+		resourceReads: copyList(config.resourceReads) ?? FROZEN_EMPTY,
+		resourceWrites: copyList(config.resourceWrites) ?? FROZEN_EMPTY,
+		relationReads: copyList(config.relationReads),
+		relationWrites: copyList(config.relationWrites),
+		domainReads: copyList(config.domainReads),
+		domainWrites: copyList(config.domainWrites)
 	};
 }
 
@@ -622,18 +629,50 @@ export function _assertSystemRunnable(config: SystemConfig): void {
 	}
 }
 
+/** @internal The members of a config, each one read a single time. */
+export function _readSystemConfig(
+	config: SystemConfig
+): SystemConfig & Record<keyof SystemConfig, unknown> {
+	return {
+		name: config.name,
+		fn: config.fn,
+		onAdded: config.onAdded,
+		onRemoved: config.onRemoved,
+		dispose: config.dispose,
+		reads: config.reads,
+		writes: config.writes,
+		spawns: config.spawns,
+		removes: config.removes,
+		despawns: config.despawns,
+		transitions: config.transitions,
+		resourceReads: config.resourceReads,
+		resourceWrites: config.resourceWrites,
+		relationReads: config.relationReads,
+		relationWrites: config.relationWrites,
+		domainReads: config.domainReads,
+		domainWrites: config.domainWrites,
+		queries: config.queries,
+		exclusive: config.exclusive,
+		backendHandle: config.backendHandle,
+		parallel: config.parallel
+	};
+}
+
 /** @internal Freeze one registration into the handle the schedule orders by.
  * The world owns the id counter and hands the next value in, so the descriptor
- * carries the same brand every other system id does. Cold path, one call per
+ * carries the same brand every other system id does. `self` is the caller's
+ * config object, or `undefined` for a function alone. Cold path, one call per
  * registration. */
 export function _createSystemDescriptor(
 	config: SystemConfig,
+	self: object | undefined,
 	routePlan: object | undefined,
 	nextId: number
 ): SystemDescriptor {
 	return Object.freeze({
 		...config,
 		..._normalizeAccess(config),
+		self,
 		routePlan,
 		id: asSystemId(nextId)
 	});

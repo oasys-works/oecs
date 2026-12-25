@@ -1,23 +1,37 @@
 /**
- * The random systems. Two worlds register, schedule and remove systems in random order, and
- * a plain list says which of them must run. The layer holds these rules:
+ * The random systems. A world registers, schedules and removes systems in random order, and a
+ * model says which of them must run. The layer holds these rules:
  *
- *   - each scheduled system runs one time in each update, in the order of the phases and then
- *     in the order that the caller added them,
- *   - a system runs no more once it is removed, and its `onRemoved` runs one time,
+ *   - each scheduled system runs as often as its phase, in an order that keeps each constraint
+ *     between the systems that are scheduled now. The one that was added first wins a tie,
+ *   - a condition that says no skips a system, which keeps its place in the order,
+ *   - a system runs no more once it is removed. A system that is registered again is a new one,
+ *     and a constraint that names the old one does not apply to it,
+ *   - each hook runs one time,
+ *   - `ecs.dispose()` runs each hook, also after one that throws, and then throws the first error.
+ *     A system whose `onRemoved` throws in `removeSystem` is gone, and the caller gets the error,
+ *   - a config can be any object. Each member counts the same as an own property, a getter, a
+ *     member of its class or one of a base class, and `fn` and the hooks get the config as `this`,
+ *   - a list that the caller changes after its call changes nothing,
  *   - in development a world refuses a system that it does not hold, with
  *     `SYSTEM_NOT_REGISTERED`: one that was removed, and one of another world,
  *   - in development a world refuses a system that is scheduled already, and a call that names
  *     one system two times, with `DUPLICATE_SYSTEM`,
  *   - a refused call changes nothing, also when the other systems of the call are fine.
  *
- * A production build does not check the systems of `addSystems`. There the layer makes the wrong
- * calls after the last update, and none of them may throw.
+ * A production build does not check the systems of `addSystems`. There the family `lives` makes
+ * the wrong calls after the last update, and none of them may throw. What such a world does
+ * afterwards is open, so nothing looks at it.
+ *
+ * `system_model.mjs` holds the model and the histories of all families but `lives`, and
+ * `system_world.mjs` runs the engine beside it.
  */
 import { rng } from "./spec.mjs";
-import { Divergence } from "./driver.mjs";
-import { asDifference, differ, smaller } from "./entities.mjs";
+import { differ } from "./entities.mjs";
 import { pick } from "./entity_model.mjs";
+import { describeLayer, partsOf, runLayer } from "./layer.mjs";
+import { historyOf, showTarget } from "./system_model.mjs";
+import { SAW, SystemWorld, showGate } from "./system_world.mjs";
 
 const UNKNOWN = "SYSTEM_NOT_REGISTERED";
 const TWICE = "DUPLICATE_SYSTEM";
@@ -39,7 +53,8 @@ class Worlds {
 		Object.assign(this, { lib, stats });
 		this.ran = [];
 		this.worlds = Array.from({ length: WORLDS }, () => {
-			return { ecs: lib.ECS.create({ onWarn: () => {} }), started: false, count: 0 };
+			const memory = { maxBytes: 4 << 20 };
+			return { ecs: lib.ECS.create({ memory, onWarn: () => {} }), started: false, count: 0 };
 		});
 		/** What the caller knows of each system. `phase` is null until it is scheduled. */
 		this.systems = new Map();
@@ -103,16 +118,16 @@ class Worlds {
 			);
 		}
 		if (want === null) {
-			if (list.some(({ refused }) => refused)) stats.met[AGAIN]++;
+			if (list.some(({ refused }) => refused)) stats.saw(AGAIN);
 			for (const system of list) Object.assign(system, { phase, at: this.order++ });
-			stats.met[ADDED]++;
+			stats.saw(ADDED);
 			return;
 		}
-		if (want === TWICE) stats.met[REPEATED]++;
-		if (list.some(({ held }) => !held)) stats.met[REMOVED]++;
-		if (list.some((system) => system.held && system.world !== world)) stats.met[FOREIGN]++;
+		if (want === TWICE) stats.saw(REPEATED);
+		if (list.some(({ held }) => !held)) stats.saw(REMOVED);
+		if (list.some((system) => system.held && system.world !== world)) stats.saw(FOREIGN);
 		const fine = list.filter((s) => s.held && s.world === world && s.phase === null);
-		if (fine.length > 0) stats.met[BESIDE]++;
+		if (fine.length > 0) stats.saw(BESIDE);
 		for (const system of fine) system.refused = true;
 	}
 
@@ -134,7 +149,7 @@ class Worlds {
 			);
 		}
 		if (!holds) return;
-		if (system.runs > 0) this.stats.met[GONE]++;
+		if (system.runs > 0) this.stats.saw(GONE);
 		Object.assign(system, { held: false, phase: null });
 		this.worlds[world].count--;
 	}
@@ -187,7 +202,7 @@ class Worlds {
 			);
 			if (code !== null)
 				differ("addSystems", `production checked addSystems, and it threw ${code}`);
-			this.stats.met[UNCHECKED]++;
+			this.stats.saw(UNCHECKED);
 		}
 		for (const { ecs } of this.worlds) ecs.dispose();
 	}
@@ -239,6 +254,37 @@ function livesCase(seed) {
 	return { script };
 }
 
+const historyWith = (rules) => (seed) => {
+	const made = historyOf(seed, rules);
+	made.world.later = rules.later === true;
+	return made;
+};
+const ORDER_NEEDS = [
+	SAW.constraint,
+	SAW.set,
+	SAW.early,
+	SAW.gone,
+	SAW.cycle,
+	SAW.twoSteps,
+	SAW.noStep,
+	SAW.extra,
+	SAW.closed,
+	SAW.reopened,
+	SAW.stopped,
+	SAW.beat,
+	SAW.reborn
+];
+const CONFIG_NEEDS = [
+	SAW.backend,
+	SAW.parallel,
+	SAW.member,
+	SAW.hook,
+	SAW.list,
+	SAW.reborn,
+	SAW.ended
+];
+const INSIDE_NEEDS = [SAW.self, SAW.behind, SAW.ahead, SAW.came, SAW.joined, SAW.added];
+
 export const SYSTEM_FAMILIES = {
 	lives: {
 		seeds: 300,
@@ -246,107 +292,187 @@ export const SYSTEM_FAMILIES = {
 		devNeeds: [REMOVED, FOREIGN, REPEATED, BESIDE, AGAIN],
 		prodNeeds: [UNCHECKED],
 		make: livesCase
+	},
+	// constraints, sets, conditions, phases and fixed steps.
+	order: {
+		seeds: 500,
+		needs: ORDER_NEEDS,
+		devNeeds: [SAW.dropped],
+		make: historyWith({ order: true })
+	},
+	// a caller that changes the lists of an entry and of a set after the call.
+	lists: {
+		seeds: 200,
+		needs: [SAW.runIfList, SAW.setList, SAW.sideList, SAW.configList],
+		make: historyWith({ order: true, lists: true })
+	},
+	// configs that are more than a literal, with a call for each access list.
+	configs: {
+		seeds: 250,
+		needs: CONFIG_NEEDS,
+		devNeeds: [SAW.refused],
+		make: historyWith({ places: true })
+	},
+	// calls from a running system and from `onAdded`.
+	inside: { seeds: 300, needs: INSIDE_NEEDS, make: historyWith({ inside: true }) },
+	// a running system, a condition or a dispose removes what the phase still has to run.
+	due: {
+		seeds: 300,
+		needs: [SAW.due, SAW.asked, SAW.end],
+		make: historyWith({ inside: true, later: true })
+	},
+	// an `onRemoved` that removes systems, its own among them.
+	ends: { seeds: 150, needs: [SAW.again, SAW.other, SAW.ended], make: historyWith({ ends: true }) },
+	// hooks that throw when a system or the world ends.
+	breaks: {
+		seeds: 300,
+		needs: [
+			SAW.brokenDispose,
+			SAW.brokenRemoved,
+			SAW.brokenCloser,
+			SAW.several,
+			SAW.after,
+			SAW.brokenInside,
+			SAW.loose,
+			SAW.brokenRemoval
+		],
+		make: historyWith({ inside: true, later: true, breaks: true })
+	},
+	mixed: {
+		seeds: 300,
+		needs: [...ORDER_NEEDS, ...CONFIG_NEEDS, ...INSIDE_NEEDS],
+		devNeeds: [SAW.dropped, SAW.refused],
+		make: historyWith({ order: true, places: true, inside: true })
 	}
 };
 
-const newStats = (dev) => ({
-	dev,
-	cases: 0,
-	checks: 0,
-	ops: 0,
-	met: Object.fromEntries(
-		Object.values(SYSTEM_FAMILIES)
-			.flatMap(({ needs, devNeeds, prodNeeds }) => [...needs, ...devNeeds, ...prodNeeds])
-			.map((name) => [name, 0])
-	)
-});
-
-function attempt(lib, { script }, stats) {
-	try {
-		new Worlds(lib, stats).run(script);
-		return null;
-	} catch (err) {
-		return asDifference(err);
-	}
-}
-
 // ── a smaller case with the same difference, and how it reads ───────────────
-function* cutsOf({ script }) {
-	for (let size = script.length; size >= 1; size = Math.floor(size / 2)) {
-		for (let at = 0; at < script.length; at += size) yield () => script.splice(at, size);
+function* cutsOf({ world = null, script }) {
+	yield* partsOf(script);
+	for (const { keys = [] } of script) yield* partsOf(keys, 1);
+	const all = script.flatMap(({ acts = {} }) => Object.values(acts).flat());
+	for (const { acts = {} } of script) for (const list of Object.values(acts)) yield* partsOf(list);
+	for (const op of [...script, ...all]) {
+		if (op.from !== undefined) yield () => delete op.from;
+		if (op.wrong) yield () => (op.wrong = false);
+		if (op.breaks !== undefined) yield* partsOf(op.breaks);
+		if (op.loose) yield () => (op.loose = false);
+		if (op.entries !== undefined) yield* partsOf(op.entries, 1);
+		for (const part of [op, ...(op.entries ?? [])]) {
+			if (part.later !== undefined) yield () => delete part.later;
+			for (const list of [part.before, part.after, part.sets, part.gates, part.hooks, part.uses]) {
+				if (Array.isArray(list)) yield* partsOf(list);
+			}
+		}
+		for (const [member, place] of Object.entries(op.places ?? {})) {
+			if (place !== "own") yield () => (op.places[member] = "own");
+		}
 	}
-	for (const { keys = [] } of script) {
-		for (let i = 0; keys.length > 1 && i < keys.length; i++) yield () => keys.splice(i, 1);
+	for (const [i, throws] of (world?.closers ?? []).entries()) {
+		if (throws) yield () => (world.closers[i] = false);
+	}
+	const unused = world?.phases?.at(-1);
+	if (unused !== undefined && ![...script, ...all].some(({ phase }) => phase === unused.name)) {
+		yield () => world.phases.pop();
 	}
 }
 
-function showOp({ op, key, world, how, phase, keys }) {
-	switch (op) {
-		case "register":
-			return `world ${world} registers s${key} as a ${how}`;
-		case "add":
-			return `world ${world} adds ${keys.map((k) => `s${k}`).join(", ") || "nothing"} to ${phase}`;
-		case "remove":
-			return `world ${world} removes s${key}`;
-		default:
-			return `world ${world} updates`;
+const LATER = {
+	more: "then the caller puts more in its lists",
+	less: "then the caller clears its lists"
+};
+const showSides = ({ before = [], after = [], sets = [], gates = [], later }) =>
+	[
+		before.length > 0 ? `before: [${before.map(showTarget).join(", ")}]` : "",
+		after.length > 0 ? `after: [${after.map(showTarget).join(", ")}]` : "",
+		sets.length > 0 ? `in ${sets.map((set) => `set ${set}`).join(" and ")}` : "",
+		gates.length > 0 ? `if ${gates.map(showGate).join(" and ")}` : "",
+		LATER[later] ?? ""
+	]
+		.filter((text) => text !== "")
+		.join(", ");
+
+function showRegister(op) {
+	const { key, how, places = {}, uses = [], hooks = [], acts = {}, from, wrong } = op;
+	const throws = (op.breaks ?? []).filter((hook) => hooks.includes(hook));
+	const again = from === undefined ? "" : `, with the config of s${from} if that one is gone`;
+	const members = [...hooks, ...uses, "name", "reads", "writes"];
+	members.push(how === "backend" ? "backendHandle" : "fn", ...(wrong ? ["parallel"] : []));
+	const away = Object.entries(places).filter(
+		([member, place]) => place !== "own" && members.includes(member)
+	);
+	const has = [...hooks, ...uses];
+	const lines = [
+		`register s${key} as a ${how}${has.length > 0 ? ` with ${has.join(", ")}` : ""}${again}`,
+		...away.map(([member, place]) => `  ${member}: ${place}`)
+	];
+	if (wrong) lines.push("  after a try with a parallel that has no query");
+	if (throws.length > 0) lines.push(`  its ${throws.join(" and its ")} throws`);
+	for (const [when, ops] of Object.entries(acts)) {
+		if (ops.length === 0) continue;
+		const moment = Number.isInteger(Number(when)) ? `in its run ${when}` : `in its ${when}`;
+		lines.push(`  ${moment}: ${ops.map(showOp).join("; ")}`);
 	}
+	return lines.join("\n    ");
+}
+
+function showOp(op) {
+	const { key, world, how, phase, keys, entries } = op;
+	switch (op.op) {
+		case "register":
+			if (world === undefined) return showRegister(op);
+			return `world ${world} registers s${key} as a ${how}`;
+		case "add": {
+			if (entries !== undefined && world === undefined) {
+				const list = entries.map((entry) => {
+					const sides = showSides(entry);
+					return `s${entry.key}${sides === "" ? "" : ` { ${sides} }`}`;
+				});
+				return `add ${list.join(", ")} to ${phase}`;
+			}
+			return `world ${world} adds ${keys.map((k) => `s${k}`).join(", ") || "nothing"} to ${phase}`;
+		}
+		case "remove":
+			return world === undefined ? `remove s${key}` : `world ${world} removes s${key}`;
+		case "set":
+			return `configure set ${op.set} { ${showSides(op)} }`;
+		case "flag":
+			return `flag ${op.flag} says ${op.open ? "yes" : "no"}`;
+		case "end":
+			return `dispose the world${op.loose ? ", and let its error out" : ""}`;
+		case "resource":
+			return `mode = ${op.value}`;
+		default:
+			return world === undefined ? `update(${op.dt})` : `world ${world} updates`;
+	}
+}
+
+function show({ world = null, script }) {
+	const phases = (world?.phases ?? []).map(({ name, loop, before, after }) => {
+		const sides = [
+			before.length > 0 ? `before ${before.join(", ")}` : "",
+			after.length > 0 ? `after ${after.join(", ")}` : ""
+		].filter((text) => text !== "");
+		return `phase ${name} in the ${loop} loop ${sides.join(", ")}`;
+	});
+	const closers = (world?.closers ?? []).flatMap((throws, i) =>
+		throws ? [`the onDispose hook of plugin${i} throws`] : []
+	);
+	return [...phases, ...closers, ...script.map(showOp)];
 }
 
 // ── the arms ────────────────────────────────────────────────────────────────
-function assertFloors(family, stats) {
-	const { needs, devNeeds, prodNeeds } = SYSTEM_FAMILIES[family];
-	const unmet = [...needs, ...(stats.dev ? devNeeds : prodNeeds)].filter(
-		(name) => stats.met[name] === 0
-	);
-	if (unmet.length > 0) {
-		throw new Divergence(`the ${family} of systems [ecs]: no case had ${unmet.join(", ")}`);
-	}
-}
+const LAYER = {
+	flag: "systems",
+	title: (family) => `the ${family} of systems`,
+	families: SYSTEM_FAMILIES,
+	attempt(lib, made, stats, family) {
+		if (family === "lives") new Worlds(lib, stats).run(made.script);
+		else new SystemWorld(lib, made, stats).play();
+	},
+	cutsOf,
+	show
+};
 
-/** Run the families, each to its first difference. The options are those of `entityArms`. */
-export function systemArms(lib, options = {}) {
-	const { families = Object.keys(SYSTEM_FAMILIES), seed = null, scale = 1, soak = false } = options;
-	const { quick = false, dev = true, onFamily = () => {} } = options;
-	const failures = [];
-	let cases = 0;
-	for (const family of families) {
-		const { seeds, make } = SYSTEM_FAMILIES[family];
-		const count = Math.ceil(seeds * (soak ? 20 : scale));
-		const list = seed === null ? Array.from({ length: count }, (_, i) => i + 1) : [seed];
-		const stats = newStats(dev);
-		const start = performance.now();
-		let failure = null;
-		for (const s of list) {
-			const made = make(s);
-			const error = attempt(lib, structuredClone(made), stats);
-			stats.cases++;
-			if (error === null) continue;
-			failure = { family, seed: s, error, small: null };
-			if (!quick) {
-				const again = (copy) => attempt(lib, copy, newStats(dev));
-				const small = smaller(made, error, again, { ...options, cutsOf });
-				failure.small = small.made.script.map(showOp);
-				failure.smallError = small.error;
-			}
-			break;
-		}
-		cases += stats.cases;
-		if (failure === null && seed === null && scale >= 1) assertFloors(family, stats);
-		onFamily(family, stats, failure, performance.now() - start);
-		if (failure !== null) failures.push(failure);
-		if (failure !== null && quick) break;
-	}
-	return { cases, failures };
-}
-
-export function describeSystemFailure({ family, seed, error, small, smallError }, { prod } = {}) {
-	const lines = [`${family} of systems, seed ${seed} [ecs]: ${error.message}`];
-	if (small !== null) {
-		lines.push(`  a smaller case: ${smallError.message}`);
-		lines.push(...small.map((line) => `    ${line}`));
-	}
-	const flags = `--systems --family=${family} --seed=${seed}${prod ? " --prod" : ""}`;
-	lines.push(`  repeat it: node bench/net-oracle/run.mjs ${flags}`);
-	return lines.join("\n");
-}
+export const systemArms = (lib, options) => runLayer(LAYER, lib, options);
+export const describeSystemFailure = (failure, options) => describeLayer(LAYER, failure, options);

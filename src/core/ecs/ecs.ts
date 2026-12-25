@@ -119,6 +119,7 @@ import {
 	_assertSystemRunnable,
 	_createBareSystemConfig,
 	_createSystemDescriptor,
+	_readSystemConfig,
 	type SystemFn,
 	type SystemConfig,
 	type SystemDescriptor,
@@ -159,6 +160,7 @@ import {
 	MISSING_EVENTS,
 	MISSING_RELATIONS,
 	MISSING_WORKERS,
+	addPluginSurface,
 	assertPluginSurface,
 	missingObserve,
 	missingTransact
@@ -217,7 +219,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				installed.add(plugin.name);
 				const surface = plugin.install(world._pluginHost());
 				if (DEV) assertPluginSurface(world, plugin.name, surface);
-				Object.assign(world, surface);
+				addPluginSurface(world, surface);
 			}
 		}
 		return world as ECS<PluginsOf<P>> & PluginsOf<P>;
@@ -457,6 +459,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// is driven from `update()`'s tail (the post-update detection point).
 
 		this._store.onTransact(() => this._schedule.saveRunTicks());
+		this._store.eventReaders.systems = () => this._schedule.eventPositions();
 		this._store.onTransact(() => {
 			const { lastRunTick } = this._ctx;
 			const updateEndTick = this._updateEndTick;
@@ -1293,6 +1296,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		queryFn?: (qb: QueryBuilder) => Query<any>
 	): SystemDescriptor {
 		let config: SystemConfig;
+		let self: SystemConfig | undefined;
 
 		if (typeof fnOrConfig === "function") {
 			if (queryFn !== undefined) {
@@ -1305,7 +1309,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				config = _createBareSystemConfig(fnOrConfig as SystemFn);
 			}
 		} else {
-			config = fnOrConfig as SystemConfig;
+			self = fnOrConfig as SystemConfig;
+			config = _readSystemConfig(self);
 		}
 
 		// Declared-access lint: catch a `queries` declaration that outruns
@@ -1320,10 +1325,12 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		// for a system it does not claim, which is why the core spells no
 		// plugin's config member. Registration is cold.
 		const planner = this._routePlanner;
-		const routePlan: object | undefined = planner === null ? undefined : planner.plan(config);
+		const routePlan: object | undefined =
+			planner === null ? undefined : planner.plan(self ?? config);
 
 		const descriptor: SystemDescriptor = _createSystemDescriptor(
 			config,
+			self,
 			routePlan,
 			this._nextSystemId++
 		);
@@ -1342,9 +1349,12 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		for (const entry of entries) {
 			const system = "system" in entry ? entry.system : entry;
 			if (this._systems.has(system)) continue;
+			const name = system.name ?? `system_${system.id}`;
 			throw new ECSError(
 				ECS_ERROR.SYSTEM_NOT_REGISTERED,
-				`addSystems: this world does not hold system '${system.name ?? `system_${system.id}`}'. It belongs to another world, or it was removed. Register it again with registerSystem`
+				this._schedule.wasRemoved(system)
+					? `addSystems: system '${name}' was removed, and a removed system can't come back. To switch a system off and on, don't remove it: add it once with a condition, as in addSystems(phase, { system, runIf }). To start a new one, call registerSystem again and add the system that it returns`
+					: `addSystems: this world does not hold system '${name}', it belongs to another world. Call registerSystem on this world and add the system that it returns`
 			);
 		}
 	}
@@ -1359,11 +1369,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			}
 			return this;
 		}
-		this._schedule.removeSystem(system);
-		// Before `onRemoved`, because that hook can throw.
-		if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
-		system.onRemoved?.();
+		// All before `onRemoved`, because that hook can throw or call this again.
 		this._systems.delete(system);
+		this._schedule.removeSystem(system);
+		if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
+		system.onRemoved?.call(system.self);
 		return this;
 	}
 
@@ -1375,11 +1385,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * Run the startup phases, once, before the first `update()`. Prewarms
 	 * every archetype the registered systems and observers can produce, runs each
 	 * system's `onAdded` hook, then the `PRE_STARTUP` → `STARTUP` →
-	 * `POST_STARTUP` schedule. Events emitted during startup are drained at
-	 * its tail. They do not leak into frame 1.
+	 * `POST_STARTUP` schedule. Startup is no update, so its events also reach the
+	 * first `update()`.
 	 *
 	 * If it throws, you can call it again. The second call skips each `onAdded`
-	 * and each phase that ended.
+	 * and each phase that ended, and the events of those stay.
 	 *
 	 * @example
 	 * ecs.addSystems(SCHEDULE.UPDATE, move);
@@ -1408,38 +1418,38 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		if (DEV) this._updating = true;
 		let done = false;
 		this._store.beginFrame();
+		const events = this._store.hasEvents ? this._store.events : null;
+		// The events up to this tick are from a hook or a phase that ended.
+		let keptTick = 0;
+		const keepEvents = (): void => {
+			keptTick = this._store.advanceChangeTick() - 1;
+		};
+		keepEvents();
 		try {
 			for (const descriptor of this._systems.values()) {
 				if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
 				if (DEV) accessCheck.enter(descriptor);
 				try {
-					descriptor.onAdded(this._ctx);
+					descriptor.onAdded.call(descriptor.self, this._ctx);
 				} finally {
 					if (DEV) accessCheck.leave();
 				}
 				this._onAddedDone.add(descriptor);
 				// A retry skips this hook, so what it queued must stay.
 				this._store.beginFrame();
+				keepEvents();
 			}
-			this._schedule.runStartup(this._ctx);
+			this._schedule.runStartup(this._ctx, keepEvents);
 			this._onAddedDone.clear();
 			done = true;
 			if (DEV) this._started = true;
 		} finally {
 			if (!done) {
 				this._store.abandonFrame();
-				if (this._store.hasEvents) this._store.events.clear();
+				if (events !== null) events.dropAfter(keptTick);
 			}
 			if (DEV) this._updating = false;
 		}
-
-		// Events live exactly one *update* tick. Startup is setup, not an
-		// update tick, so any event a startup phase emits (readable across the
-		// `PRE_STARTUP`→`STARTUP`→`POST_STARTUP` run above) must be drained here,
-		// otherwise it sits in the channel until the first `update()` clears it
-		// at its tail, and a first-frame `PRE_UPDATE` or `UPDATE` reader sees it as if
-		// emitted this frame. Mirrors `update()`'s tail.
-		if (this._store.hasEvents) this._store.events.clear();
 	}
 
 	private _assertNoStartupWork(): void {
@@ -1474,12 +1484,13 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * Advance the world one frame. Runs the fixed-timestep accumulator loop
 	 * (`FIXED_UPDATE`, when any fixed system is registered), then
 	 * `PRE_UPDATE` → `UPDATE` → `POST_UPDATE`, flushing deferred structural
-	 * commands at each phase boundary. Events emitted this tick are readable
-	 * for the rest of the tick and cleared at the tail. `dt` is in seconds.
+	 * commands at each phase boundary. An event waits for one whole update after
+	 * its emission. `dt` is in seconds.
 	 *
 	 * If a system throws, the frame ends there. The phases that ended and the
-	 * writes stay, and the commands and events of the phase that threw are
-	 * dropped. `ecs.transact` undoes the whole frame instead.
+	 * writes stay, and the commands of the phase that threw are dropped. The
+	 * events of this update are dropped too, and older ones go on waiting.
+	 * `ecs.transact` undoes the whole frame instead.
 	 *
 	 * @example
 	 * let last = performance.now();
@@ -1513,8 +1524,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const prevAccessSpan = DEV ? accessCheck.current() : null;
 		this._store.beginFrame();
 		this._ctx.lastRunTick = this._updateEndTick;
+		const events = this._store.hasEvents ? this._store.events : null;
 		try {
 			if (DEV) this._updating = true;
+			if (events !== null) events.beginUpdate(dt, this._schedule.hasFixedSystems());
 			this._store.tick = clock.nextTick;
 			if (DEV) this._store.trace?.tickBegin(clock.nextTick, dt);
 
@@ -1534,7 +1547,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				}
 				while (clock.accumulator >= this._fixedTimestep) {
 					clock.accumulator -= this._fixedTimestep;
+					if (events !== null) events.beginStep();
 					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
+					if (events !== null) events.endStep();
 				}
 			}
 
@@ -1544,13 +1559,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			// the change tick, both in canonical order. The point gets its own
 			// change tick, above every run this frame, so an observer's baseline
 			// orders against every system's stamps and against the previous host
-			// window. onSet runs inside the event
-			// window, and `events.clear()` is the tick's last act. So onSet reads the
-			// settled component snapshot *and* this tick's events. The channel is
-			// then empty at the tick boundary, which snapshot and restore relies on,
-			// because it excludes event state. Any structural ops an onSet observer enqueues flush at the next
-			// tick's first phase boundary.
-			const evBefore = DEV && this._store.hasEvents ? this._store.events.devBufferedCount() : 0;
+			// window. onSet runs inside the update, so it reads the settled
+			// component snapshot *and* this tick's events, and the systems get what
+			// it emits in the next update. Any structural ops an onSet observer
+			// enqueues flush at the next tick's first phase boundary.
 			// The tick advances whether or not a consumer exists. It marks the
 			// detection point, which a `changed()` query reads on a world that
 			// installed no plugin. Only the dispatch is conditional.
@@ -1565,17 +1577,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				}
 			}
 			if (fault !== null) throw fault.error;
-			if (DEV && this._store.hasEvents && this._store.events.devBufferedCount() !== evBefore) {
-				// An onSet observer emitted: `events.clear()` below would wipe it before
-				// any reader, so it is silently dropped, and it would break snapshot
-				// and restore determinism if it survived. Bridge a detected change to
-				// a next-tick event from a system reading the dirty list, not from onSet.
-				throw new ECSError(
-					ECS_ERROR.OBSERVER_ONSET_EMIT,
-					"an onSet observer emitted an event. onSet runs at the tick tail, and events.clear() drops what it emits. Emit from a system instead"
-				);
-			}
-			if (this._store.hasEvents) this._store.events.clear();
 			if (DEV) this._store.trace?.tickEnd(clock.nextTick);
 			clock.nextTick++;
 			// The host window. A write between two updates stamps the value this
@@ -1584,10 +1585,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._updateEndTick = this._store.advanceChangeTick() - 1;
 			settled = true;
 		} finally {
-			if (!settled) {
-				this._store.abandonFrame();
-				if (this._store.hasEvents) this._store.events.clear();
-			}
+			if (!settled) this._store.abandonFrame();
+			if (events !== null) events.endUpdate(settled);
 			if (DEV) this._updating = false;
 			// Restore the outer world's access span (no-op when not nested).
 			if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);
@@ -1621,21 +1620,34 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.onRestore(fn);
 	}
 
+	/** End the world and run each clean-up hook, also when one throws. Then the
+	 * first error is thrown. */
 	public dispose(): void {
 		if (this._disposed) return;
 		this._disposed = true;
+		const faults: unknown[] = [];
+		const attempt = (hook: () => void): void => {
+			try {
+				hook();
+			} catch (error) {
+				faults.push(error);
+			}
+		};
 		// The workers hold the store bytes and keep the process alive, so they
 		// stop with the world. `dispose` is synchronous and the stop is not, so
 		// the plugin starts it here and a caller that wants the end awaits
 		// `world.workers.detach()` instead.
 		const disposers = this._disposeHooks;
-		for (let i = 0; i < disposers.length; i++) disposers[i]();
+		for (let i = 0; i < disposers.length; i++) attempt(disposers[i]);
 		for (const descriptor of this._systems.values()) {
-			descriptor.dispose?.();
-			descriptor.onRemoved?.();
+			// First, so a hook that calls `removeSystem` runs no hook again.
+			this._systems.delete(descriptor);
+			attempt(() => descriptor.dispose?.call(descriptor.self));
+			attempt(() => descriptor.onRemoved?.call(descriptor.self));
 		}
 		this._systems.clear();
 		this._schedule.clear();
+		if (faults.length > 0) throw faults[0];
 	}
 
 	/** Register an archetype template. Resolves the component set +

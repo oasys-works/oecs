@@ -526,6 +526,62 @@ export function hot(lib) {
 		};
 		return { ops: N, run };
 	});
+	/** A world whose systems emit and read, and `ops` emits and reads in a run. */
+	const readers = (name, fill, { dt = 0.016, updates = 24 } = {}) =>
+		add(name, () => {
+			const { ecs, Pos } = plugged();
+			const Hit = eventKey("Hit");
+			ecs.events.register(Hit, ["amount"]);
+			const values = { amount: 3 };
+			let ops = 0;
+			let update = 0;
+			const on = (phase, fn, open) => {
+				const system = ecs.registerSystem({ exclusive: true, reads: [], writes: [], fn });
+				const runIf = { name: "gate", evaluate: () => open === undefined || open(update) };
+				ecs.addSystems(phase, { system, runIf });
+			};
+			const emit = (ctx) => {
+				for (let i = 0; i < 50; i++) ctx.emit(Hit, values);
+				ops += 50;
+			};
+			const read = (ctx) => {
+				const hits = ctx.readEvents(Hit);
+				for (let i = 0; i < hits.length; i++) sink = hits.amount[i];
+				ops++;
+			};
+			fill({ ecs, Pos, on, emit, read });
+			ecs.startup();
+			const run = () => {
+				for (let i = 0; i < updates; i++) {
+					update++;
+					ecs.update(dt);
+				}
+			};
+			run();
+			ops = 0;
+			run();
+			return { ops, run };
+		});
+	readers("event/read", ({ on, emit, read }) => {
+		on(SCHEDULE.PRE_UPDATE, emit);
+		on(SCHEDULE.UPDATE, read);
+	});
+	readers("event/read_between_emitters", ({ on, emit, read }) => {
+		for (const fn of [read, emit, read, emit, read]) on(SCHEDULE.UPDATE, fn);
+	});
+	readers("event/read_gated", ({ on, emit, read }) => {
+		on(SCHEDULE.PRE_UPDATE, emit);
+		on(SCHEDULE.UPDATE, read, (update) => update % 2 === 0);
+		on(SCHEDULE.UPDATE, read, (update) => update % 3 === 0);
+	});
+	readers(
+		"event/read_in_a_late_step",
+		({ on, emit, read }) => {
+			on(SCHEDULE.FIXED_UPDATE, read);
+			on(SCHEDULE.UPDATE, emit);
+		},
+		{ dt: 1 / 480 }
+	);
 	add(
 		"snap/stateHash",
 		() => {

@@ -42,7 +42,7 @@ describe("Event system", () => {
 		expect(received).toEqual([{ target: 42, amount: 10 }]);
 	});
 
-	it("events are cleared between frames", () => {
+	it("a system gets an event once, and not again in the next frame", () => {
 		const world = ECS.create({ plugins: [events()] });
 		const Hit = eventKey<{ damage: number }>("Hit");
 		world.events.register(Hit, ["damage"] as const);
@@ -163,12 +163,8 @@ describe("Event system", () => {
 		expect(readCount).toBe(2);
 	});
 
-	// Regression: startup() never called `events.clear()`, and only update()
-	// did, so events emitted in a startup phase leaked into the first update(), a
-	// first-frame `PRE_UPDATE` and `UPDATE` reader saw them as if emitted this frame. They
-	// must be drained at the end of startup, since events live one update tick
-	// and startup is not an update tick.
-	it("startup-emitted events do not leak into the first update", () => {
+	// Startup is no update, so its events wait for the first one.
+	it("startup-emitted events reach the first update, and not the second", () => {
 		const world = ECS.create({ plugins: [events()] });
 		const Boot = signalKey("Boot");
 		world.events.registerSignal(Boot);
@@ -202,8 +198,9 @@ describe("Event system", () => {
 		world.startup();
 		world.update(0);
 
-		expect(preUpdateLen).toBe(0);
-		expect(updateLen).toBe(0);
+		expect([preUpdateLen, updateLen]).toEqual([1, 1]);
+		world.update(0);
+		expect([preUpdateLen, updateLen]).toEqual([0, 0]);
 	});
 
 	it("reading an event with no emits returns length 0", () => {

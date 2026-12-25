@@ -119,6 +119,21 @@ export const CHANGE_FAMILIES = {
 		passes: "backend",
 		needs: ["a backend pass"]
 	},
+	// a caller that changes the `writes` of a pass after the call.
+	lists: {
+		seeds: 60,
+		readers: { observers: true },
+		passes: "backend",
+		renames: true,
+		needs: ["a backend pass", "a list that the caller changed"]
+	},
+	"pool-lists": {
+		seeds: 3,
+		readers: { observers: true },
+		passes: "worker",
+		renames: true,
+		needs: ["a worker pass", "a list that the caller changed"]
+	},
 	workers: { seeds: 5, readers: { observers: true }, passes: "worker", needs: ["a worker pass"] },
 	solid: {
 		seeds: 250,
@@ -193,7 +208,7 @@ export const CHANGE_FAMILIES = {
 const FRAMES = 12;
 
 export function changeCase(family, seed) {
-	const { rules = {}, readers = {}, passes = null } = CHANGE_FAMILIES[family];
+	const { rules = {}, readers = {}, passes = null, renames = false } = CHANGE_FAMILIES[family];
 	const { aside = 0, fail = 0, early = false, moving = false } = CHANGE_FAMILIES[family];
 	const salt = Math.imul(Object.keys(CHANGE_FAMILIES).indexOf(family) + 1, 0x85ebca6b);
 	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ salt) >>> 0);
@@ -322,7 +337,8 @@ export function changeCase(family, seed) {
 				writes: passes === "backend" && rand() < 0.3 ? ["A", "B"] : [pick(rand, COLUMNS)],
 				gate: null,
 				sets: [],
-				skips: frames.filter(() => rand() < 0.3)
+				skips: frames.filter(() => rand() < 0.3),
+				renames
 			});
 		}
 	}
@@ -383,6 +399,16 @@ const newStats = () => ({ cases: 0, looks: 0, ops: 0, met: {} });
 
 /** Gives each kind of difference of the case. */
 export async function runChangeCase(lib, made, stats, options = {}) {
+	const found = await findChanges(lib, made, stats, options);
+	if (!made.world.systems.some((s) => s.renames)) return found;
+	const named = [...found.values()].map((one) => {
+		const kind = `the caller changed a writes list after registerSystem, and then ${one.kind}`;
+		return [kind, { ...one, kind }];
+	});
+	return new Map(named);
+}
+
+async function findChanges(lib, made, stats, options) {
 	let world = null;
 	try {
 		world = new World(lib, made.world, stats, options);
@@ -410,6 +436,7 @@ function* cuts({ world, frames }) {
 	}
 	const lists = [world.start, ...frames.flatMap((f) => [f.ops, f.before, f.after])];
 	for (const s of world.systems) {
+		if (s.renames) yield () => (s.renames = false);
 		if (s.kind !== "empty")
 			yield () => Object.assign(s, { kind: "empty", gate: null, sets: [], looks: [], ops: {} });
 		if (s.gate) yield () => (s.gate = null);

@@ -29,7 +29,8 @@ import { DEV } from "../../dev_flag";
 /** A phase's execution plan: its topologically sorted systems and, index-aligned,
  * each one's `_lastRunTicks` slot. Cached as a unit and invalidated together. */
 export interface PhasePlan {
-	readonly sorted: SystemDescriptor[];
+	/** In run order. A system that is removed while the plan runs becomes `undefined`. */
+	readonly sorted: (SystemDescriptor | undefined)[];
 	readonly slots: Int32Array;
 	readonly setMembers: ReadonlyMap<SystemSet, SetMembers>;
 }
@@ -56,6 +57,8 @@ export interface SetMembers {
 	readonly nodes: SystemNode[];
 	/** The place of the set in `sets` of each node. */
 	readonly at: number[];
+	/** For each node, its last run if its look read events, else -1. */
+	readonly ticks: number[];
 	/** The phase run of the last look. */
 	run: number;
 }
@@ -72,9 +75,11 @@ export function membersBySet(nodes: readonly SystemNode[]): Map<SystemSet, SetMe
 	for (const node of nodes)
 		for (let s = 0; s < node.sets.length; s++) {
 			let members = bySet.get(node.sets[s]);
-			if (members === undefined) bySet.set(node.sets[s], (members = { nodes: [], at: [], run: 0 }));
+			if (members === undefined)
+				bySet.set(node.sets[s], (members = { nodes: [], at: [], ticks: [], run: 0 }));
 			members.nodes.push(node);
 			members.at.push(s);
+			members.ticks.push(-1);
 		}
 	return bySet;
 }
@@ -89,6 +94,7 @@ export function sortSystems(
 	phase: string,
 	orderingBySet: ReadonlyMap<SystemSet, SetOrdering>,
 	scheduledSystems: ReadonlyMap<SystemDescriptor, unknown>,
+	removed: WeakMap<SystemDescriptor, number> | null,
 	onWarn: (message: string) => void
 ): SystemDescriptor[] {
 	if (nodes.length === 0) return [];
@@ -122,6 +128,8 @@ export function sortSystems(
 		edges.set(node.descriptor, []);
 	}
 
+	const newest = DEV ? Math.max(...insertionOrder.values()) : 0;
+
 	// ! safe: all descriptors were inserted into edges above
 	// nodeSet guards skip descriptors from other phases
 	for (const node of nodes) {
@@ -133,10 +141,12 @@ export function sortSystems(
 			node.before,
 			"before",
 			nodeSet,
+			newest,
 			setMembers,
 			edges,
 			phase,
 			scheduledSystems,
+			removed,
 			onWarn
 		);
 		resolveEdges(
@@ -144,10 +154,12 @@ export function sortSystems(
 			node.after,
 			"after",
 			nodeSet,
+			newest,
 			setMembers,
 			edges,
 			phase,
 			scheduledSystems,
+			removed,
 			onWarn
 		);
 		for (let s = 0; s < node.sets.length; s++) {
@@ -158,10 +170,12 @@ export function sortSystems(
 				ord.before,
 				"before",
 				nodeSet,
+				newest,
 				setMembers,
 				edges,
 				phase,
 				scheduledSystems,
+				removed,
 				onWarn
 			);
 			resolveEdges(
@@ -169,10 +183,12 @@ export function sortSystems(
 				ord.after,
 				"after",
 				nodeSet,
+				newest,
 				setMembers,
 				edges,
 				phase,
 				scheduledSystems,
+				removed,
 				onWarn
 			);
 		}
@@ -182,10 +198,8 @@ export function sortSystems(
 	const tiebreaker = (a: SystemDescriptor, b: SystemDescriptor) =>
 		insertionOrder.get(a)! - insertionOrder.get(b)!;
 
-	const nodeName = (d: SystemDescriptor) => d.name ?? `system_${d.id}`;
-
 	try {
-		return topologicalSort(descriptors, edges, tiebreaker, nodeName);
+		return topologicalSort(descriptors, edges, tiebreaker, nameOf);
 	} catch (err) {
 		if (err instanceof TypeError) {
 			throw new ECSError(
@@ -210,13 +224,15 @@ export function sortSystems(
  */
 function resolveEdges(
 	source: SystemDescriptor,
-	targets: Iterable<SystemOrderingTarget>,
+	targets: Set<SystemOrderingTarget>,
 	direction: "before" | "after",
 	nodeSet: Set<SystemDescriptor>,
+	newest: number,
 	setMembers: Map<SystemSet, SystemDescriptor[]>,
 	edges: Map<SystemDescriptor, SystemDescriptor[]>,
 	phase: string,
 	scheduledSystems: ReadonlyMap<SystemDescriptor, unknown>,
+	removed: WeakMap<SystemDescriptor, number> | null,
 	onWarn: (message: string) => void
 ): void {
 	for (const target of targets) {
@@ -231,11 +247,37 @@ function resolveEdges(
 			continue;
 		}
 		if (!nodeSet.has(target)) {
-			if (DEV) warnDroppedEdge(source, target, direction, phase, scheduledSystems, onWarn);
+			if (DEV) {
+				const removedAt = removed!.get(target);
+				if (removedAt !== undefined) {
+					// Removed for good is no mistake. A system added since can be a replacement.
+					if (newest < removedAt) continue;
+					warnRemovedTarget(source, target, direction, phase, onWarn);
+					targets.delete(target);
+				} else warnDroppedEdge(source, target, direction, phase, scheduledSystems, onWarn);
+			}
 			continue;
 		}
 		addDirectedEdge(source, target, direction, edges);
 	}
+}
+
+const nameOf = (d: SystemDescriptor): string => d.name ?? `system_${d.id}`;
+
+/** Dev-only. An order against a system that `removeSystem` took. */
+function warnRemovedTarget(
+	source: SystemDescriptor,
+	target: SystemDescriptor,
+	direction: "before" | "after",
+	phase: string,
+	onWarn: (message: string) => void
+): void {
+	onWarn(
+		`Schedule[${phase}]: \`${nameOf(source)}\` asks to run ${direction} \`${nameOf(target)}\`, and ` +
+			`\`${nameOf(target)}\` was removed, so that order has no effect. A system that takes its place ` +
+			`is a new system, and it doesn't take over the order. To keep an order when you replace a ` +
+			`system, name a systemSet in it, and add each replacement with that set.`
+	);
 }
 
 /** Push one directed edge into the adjacency map. Both endpoints are known to
@@ -277,10 +319,9 @@ function warnDroppedEdge(
 	// Registered in some other phase → deliberate cross-phase skip, stay quiet.
 	if (scheduledSystems.has(target)) return;
 
-	const name = (d: SystemDescriptor) => d.name ?? `system_${d.id}`;
 	onWarn(
-		`Schedule[${phase}]: \`${name(source)}\` declares \`${relation}\` ordering against ` +
-			`\`${name(target)}\`, which is not registered in any phase, the constraint is ignored. ` +
+		`Schedule[${phase}]: \`${nameOf(source)}\` declares \`${relation}\` ordering against ` +
+			`\`${nameOf(target)}\`, which is not registered in any phase, the constraint is ignored. ` +
 			`Check for a typo or a missing addSystems() call.`
 	);
 }

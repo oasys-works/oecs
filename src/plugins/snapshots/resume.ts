@@ -3,7 +3,7 @@
  *
  * `Store.snapshot()` and `Store.restore()` mount a captured world back onto a
  * live, ticking `Store` ("rewind a running world and keep ticking"). A full
- * snapshot is five sections:
+ * snapshot is six sections:
  *
  *   1. **dense**, the store column bytes (`columnStoreBytesView`): every
  *      component column, the entity-index region (generations, archetype and row
@@ -22,6 +22,8 @@
  *      frame has no such section.
  *   5. **order**, the visit order that `visit_order.ts` writes. Frames before
  *      version 4 have no such section.
+ *   6. **events**, the waiting events and the position of each reader, which
+ *      `saved_events.ts` writes. Frames before version 5 have no such section.
  *
  * **Why serialize the free-list rather than rescan it.** A scan of the restored
  * entity-index region recovers the *set* of recycled slots but not the *order*
@@ -153,40 +155,31 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	return { tick, entityHighWater, entityAliveCount, freeIndices, archetypeRows, clock };
 }
 
-/** Assemble the combined world-snapshot frame from its five sections. Layout:
+/** Assemble the combined world-snapshot frame from its six sections. Layout:
  *
- *   [u32 magic][u32 version][u32 denseLen][u32 sparseLen][u32 hostLen][u32 storageLen][u32 orderLen]
- *   [dense][sparse][host][storage][order]
+ *   [u32 magic][u32 version][u32 denseLen][u32 sparseLen][u32 hostLen][u32 storageLen][u32 orderLen][u32 eventsLen]
+ *   [dense][sparse][host][storage][order][events]
  */
 export function frameWorldSnapshot(
 	dense: Uint8Array,
 	sparse: Uint8Array,
 	host: Uint8Array,
 	storage: Uint8Array,
-	order: Uint8Array = new Uint8Array(0)
+	order: Uint8Array = new Uint8Array(0),
+	events: Uint8Array = new Uint8Array(0)
 ): Uint8Array {
-	const header = U32 * 7;
-	const out = new Uint8Array(
-		header + dense.length + sparse.length + host.length + storage.length + order.length
-	);
+	const header = U32 * 8;
+	const sections = [dense, sparse, host, storage, order, events];
+	const out = new Uint8Array(sections.reduce((sum, { length }) => sum + length, header));
 	const view = new DataView(out.buffer);
 	view.setUint32(0, WORLD_SNAPSHOT_MAGIC, true);
 	view.setUint32(4, ECS_SNAPSHOT_VERSION, true);
-	view.setUint32(8, dense.length, true);
-	view.setUint32(12, sparse.length, true);
-	view.setUint32(16, host.length, true);
-	view.setUint32(20, storage.length, true);
-	view.setUint32(24, order.length, true);
 	let at = header;
-	out.set(dense, at);
-	at += dense.length;
-	out.set(sparse, at);
-	at += sparse.length;
-	out.set(host, at);
-	at += host.length;
-	out.set(storage, at);
-	at += storage.length;
-	out.set(order, at);
+	sections.forEach((section, i) => {
+		view.setUint32(8 + i * U32, section.length, true);
+		out.set(section, at);
+		at += section.length;
+	});
 	return out;
 }
 
@@ -196,6 +189,8 @@ export const LEGACY_ECS_SNAPSHOT_VERSION = 1;
 export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
 /** The frame version with no visit-order section and a six-word header. */
 export const ORDERLESS_ECS_SNAPSHOT_VERSION = 3;
+/** The frame version with no events section and a seven-word header. */
+export const EVENTLESS_ECS_SNAPSHOT_VERSION = 4;
 
 /** The sections of a combined frame, as zero-copy subviews over `bytes`.
  * `storage` is `null` for a version 1 frame. */
@@ -206,6 +201,8 @@ export interface WorldSnapshotSections {
 	readonly storage: Uint8Array | null;
 	/** `null` for a frame with no visit order. */
 	readonly order: Uint8Array | null;
+	/** `null` for a frame of a world without the events plugin. */
+	readonly events: Uint8Array | null;
 	readonly hasClock: boolean;
 }
 
@@ -231,6 +228,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const version = view.getUint32(4, true);
 	if (
 		version !== ECS_SNAPSHOT_VERSION &&
+		version !== EVENTLESS_ECS_SNAPSHOT_VERSION &&
 		version !== ORDERLESS_ECS_SNAPSHOT_VERSION &&
 		version !== CLOCKLESS_ECS_SNAPSHOT_VERSION &&
 		version !== LEGACY_ECS_SNAPSHOT_VERSION
@@ -241,7 +239,8 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	}
 	const legacy = version === LEGACY_ECS_SNAPSHOT_VERSION;
 	const ordered = version > ORDERLESS_ECS_SNAPSHOT_VERSION;
-	const header = legacy ? legacyHeader : ordered ? U32 * 7 : U32 * 6;
+	const hasEvents = version > EVENTLESS_ECS_SNAPSHOT_VERSION;
+	const header = legacy ? legacyHeader : U32 * (hasEvents ? 8 : ordered ? 7 : 6);
 	if (bytes.byteLength < header) {
 		throw new ECSRestoreError(
 			`world snapshot too small: ${bytes.byteLength} bytes (frame header needs ${header})`
@@ -252,11 +251,12 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const hostLen = view.getUint32(16, true);
 	const storageLen = legacy ? 0 : view.getUint32(20, true);
 	const orderLen = ordered ? view.getUint32(24, true) : 0;
-	const total = header + denseLen + sparseLen + hostLen + storageLen + orderLen;
+	const eventsLen = hasEvents ? view.getUint32(28, true) : 0;
+	const total = header + denseLen + sparseLen + hostLen + storageLen + orderLen + eventsLen;
 	if (total !== bytes.byteLength) {
 		throw new ECSRestoreError(
 			`world-snapshot frame mismatch: header declares ${header}+${denseLen}+${sparseLen}+` +
-				`${hostLen}+${storageLen}+${orderLen}=${total} bytes, buffer is ${bytes.byteLength}`
+				`${hostLen}+${storageLen}+${orderLen}+${eventsLen}=${total} bytes, buffer is ${bytes.byteLength}`
 		);
 	}
 	const base = bytes.byteOffset;
@@ -271,12 +271,15 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const storage = legacy ? null : new Uint8Array(buf, at, storageLen);
 	at += storageLen;
 	const order = orderLen === 0 ? null : new Uint8Array(buf, at, orderLen);
+	at += orderLen;
+	const events = eventsLen === 0 ? null : new Uint8Array(buf, at, eventsLen);
 	return {
 		dense,
 		sparse,
 		host,
 		storage,
 		order,
+		events,
 		hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION
 	};
 }

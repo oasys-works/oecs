@@ -66,6 +66,7 @@ import type { RunCondition } from "./run_condition";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import { STARTUP_DELTA_TIME } from "./utils/constants";
 import { accessCheck } from "./access_check";
+import type { EventPosition } from "./event";
 import { DEV } from "../../dev_flag";
 
 /** What the schedule needs of a worker pool, and nothing more.
@@ -92,6 +93,9 @@ class PhaseNode implements Phase {
 	public readonly nodes: SystemNode[] = [];
 	/** The sorted plan, or `null` when a system was added or removed since. */
 	public plan: PhasePlan | null = null;
+	/** The plan that a run of this phase walks now. A removal crosses the system
+	 * out of it, because `plan` can be gone by then. */
+	public running: PhasePlan | null = null;
 	public readonly before: SchedulePhase[] = [];
 	public readonly after: SchedulePhase[] = [];
 
@@ -108,12 +112,13 @@ class PhaseNode implements Phase {
 
 const EMPTY_ARRAY: readonly never[] = Object.freeze([]);
 
-/** Normalize the `T | readonly T[] | undefined` config shape to a flat array.
+/** Normalize the `T | readonly T[] | undefined` config shape to a flat array
+ * that the caller can't change.
  * `Array.isArray` does not narrow `readonly T[]` (TS#17002), so the two `as`
  * casts are the contained normalization boundary. */
 function toArray<T>(value: T | readonly T[] | undefined): readonly T[] {
 	if (value === undefined) return EMPTY_ARRAY;
-	return Array.isArray(value) ? (value as readonly T[]) : [value as T];
+	return Array.isArray(value) ? [...(value as readonly T[])] : [value as T];
 }
 
 /**
@@ -151,8 +156,13 @@ function toArray<T>(value: T | readonly T[] | undefined): readonly T[] {
  * The seed is observed engine behaviour and not a guarantee. If an engine
  * ignores it, the dispatch is exactly the plain call it always was.
  */
-function invokeSystem(fn: SystemFn, ctx: SystemContext, deltaTime: number): void {
-	fn(ctx, deltaTime);
+function invokeSystem(
+	fn: SystemFn,
+	self: object | undefined,
+	ctx: SystemContext,
+	deltaTime: number
+): void {
+	fn.call(self, ctx, deltaTime);
 }
 
 function seedDispatchSite(): void {
@@ -169,7 +179,7 @@ function seedDispatchSite(): void {
 	// count below is far past that point, and it runs once at module load.
 	const none = null as unknown as SystemContext;
 	for (let round = 0; round < 500; round++) {
-		for (let i = 0; i < seeds.length; i++) invokeSystem(seeds[i], none, 0);
+		for (let i = 0; i < seeds.length; i++) invokeSystem(seeds[i], undefined, none, 0);
 	}
 }
 
@@ -218,13 +228,16 @@ export class Schedule {
 	private readonly _slotBySystem: Map<SystemDescriptor, number> = new Map();
 	// Slots freed by `removeSystem`, handed back out by `_assignLastRunSlot`.
 	// Without reuse the array would grow by one per `addSystems` call, unbounded
-	// under a workload that toggles systems on and off each frame.
+	// under a workload that replaces systems each frame.
 	private readonly _freeSlots: number[] = [];
 	// Nesting depth of a drive (`runStartup`, `runUpdate` or `runFixedUpdate`).
 	// Non-zero means a phase plan is live and `_runPhase`'s loop may still write
 	// `_lastRunTicks` through the `slots` array it captured, which is what makes
 	// recycling a freed slot unsafe right now, see `_assignLastRunSlot`.
 	private _driveDepth = 0;
+	/** Dev-only: each system that `removeSystem` took, with the insertion order
+	 * of the next system at that moment. */
+	private readonly _removed = DEV ? new WeakMap<SystemDescriptor, number>() : null;
 	private _phaseRun = 0;
 	// Only systems carrying a run condition or set membership. The hot
 	// loop skips the per-system gate probe entirely when this is empty, so a
@@ -469,8 +482,13 @@ export class Schedule {
 	}
 
 	public removeSystem(system: SystemDescriptor): void {
+		if (DEV) this._removed!.set(system, this._nextInsertionOrder);
 		const phase = this._phaseBySystem.get(system);
 		if (phase === undefined) return;
+
+		const running = phase.running?.sorted;
+		const due = running === undefined ? -1 : running.indexOf(system);
+		if (due !== -1) running![due] = undefined;
 
 		const nodes = phase.nodes;
 		const index = nodes.findIndex((n) => n.descriptor === system);
@@ -483,10 +501,13 @@ export class Schedule {
 			nodes.pop();
 			if (phase.loop === "fixed") this._fixedSystemCount--;
 
-			// Clean up ordering references from remaining nodes
-			for (const node of nodes) {
-				node.before.delete(system);
-				node.after.delete(system);
+			// Clean up ordering references from remaining nodes. In dev the
+			// sort does it, once it can name a system that was added since.
+			if (!DEV) {
+				for (const node of nodes) {
+					node.before.delete(system);
+					node.after.delete(system);
+				}
 			}
 		}
 
@@ -555,7 +576,8 @@ export class Schedule {
 	// the three sites rather than wrapped in a helper taking a callback, which
 	// would put a closure allocation and an indirect call on the per-frame path.
 
-	public runStartup(ctx: SystemContext): void {
+	/** `onPhaseEnd` runs after each phase that did not throw. */
+	public runStartup(ctx: SystemContext, onPhaseEnd: () => void = () => {}): void {
 		const callerTick = ctx.lastRunTick;
 		this._driveDepth++;
 		try {
@@ -564,6 +586,7 @@ export class Schedule {
 				if (this._startupDone.has(order[i])) continue;
 				this._runPhase(order[i], ctx, STARTUP_DELTA_TIME);
 				this._startupDone.add(order[i]);
+				onPhaseEnd();
 			}
 			this._startupDone.clear();
 		} finally {
@@ -627,6 +650,21 @@ export class Schedule {
 		};
 	}
 
+	/** The position of each system, in the order of `addSystems`. */
+	public eventPositions(): EventPosition[] {
+		const nodes = this._phases.flatMap((phase) => phase.nodes);
+		return nodes
+			.sort((a, b) => a.insertionOrder - b.insertionOrder)
+			.map(({ descriptor }) => {
+				const slot = this._slotBySystem.get(descriptor)!;
+				return {
+					key: descriptor.name ?? "",
+					tick: this._lastRunTicks[slot],
+					put: (tick) => void (this._lastRunTicks[slot] = tick)
+				};
+			});
+	}
+
 	public getAllSystems(): SystemDescriptor[] {
 		const all: SystemDescriptor[] = [];
 		for (const phase of this._phases) {
@@ -637,6 +675,11 @@ export class Schedule {
 		return all;
 	}
 
+	/** Dev-only: whether `removeSystem` took this system. */
+	public wasRemoved(system: SystemDescriptor): boolean {
+		return this._removed!.has(system);
+	}
+
 	public hasSystem(system: SystemDescriptor): boolean {
 		return this._phaseBySystem.has(system);
 	}
@@ -644,10 +687,7 @@ export class Schedule {
 	/** Hand `descriptor` its `_lastRunTicks` slot, keeping the array packed (no
 	 * holes ⇒ no undefined-check on the read in `_runPhase`, which is the whole
 	 * point of it not being a `Map`). Idempotent for a descriptor already in this
-	 * schedule, `_getPlan` re-asks for every system it sorts. A descriptor that
-	 * was removed and re-added gets a *fresh* slot starting at tick 0, which is
-	 * what the previous `Map`-based bookkeeping did (`delete` on remove, `set(…, 0)`
-	 * on re-add). */
+	 * schedule, `_getPlan` re-asks for every system it sorts. */
 	private _assignLastRunSlot(descriptor: SystemDescriptor): number {
 		let slot = this._slotBySystem.get(descriptor);
 		if (slot === undefined) {
@@ -656,13 +696,13 @@ export class Schedule {
 			// each system, so a phase already in its loop keeps writing through the
 			// slots it captured even after `removeSystem` drops every cached plan. Handing
 			// one of those to a system added during that same phase would let the
-			// removed system's tail write land on the new system's last-run tick and
-			// silently widen or shift its `changed()` window, cross-talk the `Map`
-			// this replaced could not produce (it only re-added a deleted entry).
+			// tail write of a system that removed itself land on the new system's
+			// last-run tick and silently widen or shift its `changed()` window,
+			// cross-talk the `Map` this replaced could not produce.
 			// Reachable: an observer or a teardown helper like
-			// `uninstallHostCommands` removes and re-adds systems from inside a
+			// `uninstallHostCommands` removes systems and adds others from inside a
 			// phase. `_assignLastRunSlot` zeroing a reused slot only half-covers it,
-			// the removed system need merely run after the re-add.
+			// the tail write comes after the add.
 			//
 			// The slot stays on the free list and is reused by the next add outside a
 			// drive, so this costs at most one extra `_lastRunTicks` entry per
@@ -688,15 +728,15 @@ export class Schedule {
 		for (const phase of this._phases) {
 			phase.nodes.length = 0;
 			phase.plan = null;
+			phase.running?.sorted.fill(undefined);
 		}
 		this._fixedSystemCount = 0;
 		this._phaseBySystem.clear();
 		// Truncating is right between drives, and it is what `clear` normally
 		// does. Inside one it is not: `ECS.dispose` reaches here from a system
-		// body, and the phase that called that system keeps running the plan it
-		// already captured, so `_runPhase` still indexes `_lastRunTicks[slots[i]]`
-		// for every system after this point. A truncated array reads `undefined`
-		// there and publishes it as `ctx.lastRunTick`, which the `Map` this
+		// body, and that system still writes its tick back through the plan that
+		// `_runPhase` captured. That loop indexes `_lastRunTicks[slots[i]]`. A
+		// truncated array reads `undefined` there and publishes it as `ctx.lastRunTick`, which the `Map` this
 		// replaced could not do (it fell back to 0). Zeroing in place keeps every
 		// live slot a number and matches the tick a fresh slot would carry.
 		//
@@ -720,6 +760,7 @@ export class Schedule {
 		const plan = cached !== null ? cached : this._buildPlan(phase);
 		const sorted = plan.sorted;
 		const slots = plan.slots;
+		phase.running = plan;
 		const callerTick = ctx.lastRunTick;
 		// Probe the gate map only when something in the whole schedule is gated.
 		const hasGates = this._gatedSystems.size > 0;
@@ -747,13 +788,15 @@ export class Schedule {
 		const frameTick = backend !== null ? ctx.ecsTick : 0;
 		const phaseRun = ++this._phaseRun;
 		// `slots` is a snapshot: a `removeSystem` from inside a system clears
-		// every cached plan, but this loop keeps running, and keeps writing back through,
-		// the plan it already captured. The caller, one of `runStartup`, `runUpdate`
+		// every cached plan, but this loop walks the plan it already captured. It
+		// skips what was removed, and a system that removes itself still writes its
+		// tick back when its body ends. The caller, one of `runStartup`, `runUpdate`
 		// and `runFixedUpdate`, holds `_driveDepth` for the whole drive, which is what
 		// stops `_assignLastRunSlot` handing a slot this loop still writes to a
 		// system added mid-phase.
 		for (let i = 0; i < sorted.length; i++) {
 			const desc = sorted[i];
+			if (desc === undefined) continue;
 			let node: SystemNode | undefined;
 			if (hasGates) {
 				node = this._gatedSystems.get(desc);
@@ -766,6 +809,8 @@ export class Schedule {
 					!this._shouldRun(node, ctx, plan.setMembers, this._lastRunTicks[slots[i]], phaseRun)
 				)
 					continue;
+				// A condition can remove a system too.
+				if (sorted[i] === undefined) continue;
 			}
 			// lastRunTick exposes the system's *previous* run to ChangedQuery, so
 			// q.changed(C) sees stamps made since this system last ran. Each run
@@ -775,6 +820,7 @@ export class Schedule {
 			ctx.lastRunTick = this._lastRunTicks[slots[i]];
 			const run = ctx.advanceChangeTick();
 			if (DEV) accessCheck.enter(desc);
+			if (DEV) ctx.gatedSystem = node === undefined ? null : desc;
 			if (DEV) ctx.trace?.systemBegin(desc, phase.name);
 			try {
 				// Route to the installed route or to the compute backend only when
@@ -816,9 +862,9 @@ export class Schedule {
 								// A pass that throws can have written rows before it did.
 								ctx["_store"].notePass(desc.writes, run);
 							}
-						} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
+						} else if (desc.fn !== undefined) invokeSystem(desc.fn, desc.self, ctx, deltaTime);
 					}
-				} else if (desc.fn !== undefined) invokeSystem(desc.fn, ctx, deltaTime);
+				} else if (desc.fn !== undefined) invokeSystem(desc.fn, desc.self, ctx, deltaTime);
 			} finally {
 				if (DEV) ctx.trace?.systemEnd(desc);
 				if (DEV) accessCheck.leave();
@@ -829,6 +875,7 @@ export class Schedule {
 				for (let k = 0; k < node.looks.length; k++)
 					if (node.looks[k] !== 0) node.seen[k] = node.looks[k];
 		}
+		phase.running = null;
 		ctx.lastRunTick = callerTick;
 		// Flush deferred changes after each phase so the next phase sees a consistent state.
 		// The flush gets its own change tick: a transition stamps the destination
@@ -850,10 +897,10 @@ export class Schedule {
 	/**
 	 * Whether a gated system runs this tick, the and of its own conditions and
 	 * every set it belongs to. The first member of a set reads its conditions for
-	 * all of them, one time for each clock the members have. A `configureSet`
-	 * between phases is still honored, because the looks live only for a single
-	 * `_runPhase` pass. Short-circuits on the first `false`. The
-	 * system's own conditions evaluate per system, in canonical order.
+	 * all of them, one time for each clock the members have, and for each last run
+	 * if a condition reads events. A `configureSet` between phases is still
+	 * honored, because the looks live only for a single `_runPhase` pass.
+	 * Short-circuits on the first `false`. The system's own conditions evaluate per system, in canonical order.
 	 *
 	 * This evaluates a set's conditions at one moment for each set in each phase,
 	 * and not before each member. The two agree for a pure `RunCondition`. They differ
@@ -883,20 +930,36 @@ export class Schedule {
 		return true;
 	}
 
-	/** Read the conditions of a set one time for each clock its members have. */
-	private _lookAt(set: SystemSet, { nodes, at }: SetMembers, ctx: SystemContext): void {
+	/** Read the conditions of a set one time for each clock its members have, and
+	 * for each last run if they read events. */
+	private _lookAt(set: SystemSet, { nodes, at, ticks }: SetMembers, ctx: SystemContext): void {
 		const conditions = this._conditionsBySet.get(set);
 		const gated = conditions !== undefined && conditions.length > 0;
 		for (let m = 0; m < nodes.length; m++) {
 			const seen = nodes[m].seen[at[m]];
 			let look = 0;
 			if (gated) {
+				const slot = this._slotBySystem.get(nodes[m].descriptor);
+				const tick = slot === undefined ? 0 : this._lastRunTicks[slot];
 				let same = 0;
-				while (nodes[same].seen[at[same]] !== seen) same++;
-				if (same < m) look = nodes[same].looks[at[same]];
-				else {
+				while (
+					same < m &&
+					(nodes[same].seen[at[same]] !== seen || (ticks[same] !== -1 && ticks[same] !== tick))
+				)
+					same++;
+				if (same < m) {
+					look = nodes[same].looks[at[same]];
+					ticks[m] = ticks[same];
+				} else {
 					ctx.lastRunTick = seen;
-					look = this._evalConditions(conditions, ctx) ? ctx.changeTick : -1;
+					ctx.memberTick = tick;
+					ctx.memberRead = false;
+					try {
+						look = this._evalConditions(conditions, ctx) ? ctx.changeTick : -1;
+					} finally {
+						ctx.memberTick = -1;
+					}
+					ticks[m] = ctx.memberRead ? tick : -1;
 				}
 			}
 			nodes[m].looks[at[m]] = look;
@@ -929,6 +992,7 @@ export class Schedule {
 			phase.name,
 			this._orderingBySet,
 			this._phaseBySystem,
+			this._removed,
 			this._onWarn
 		);
 		const slots = new Int32Array(sorted.length);

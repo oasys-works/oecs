@@ -33,6 +33,15 @@ export function emptyArray(array: unknown[]): void {
 	for (let i = array.length; i > 0; i--) array.pop();
 }
 
+/** Cut `array` to its first `count` elements, as `emptyArray` does. */
+export function shrinkArray(array: unknown[], count: number): void {
+	if (array.length - count > MAX_KEPT_ENTRIES) {
+		array.length = count;
+		return;
+	}
+	for (let i = array.length; i > count; i--) array.pop();
+}
+
 export function withCapacity(scratch: Uint32Array, count: number): Uint32Array {
 	if (scratch.length >= count) return scratch;
 	return new Uint32Array(Math.max(count, scratch.length * 2));

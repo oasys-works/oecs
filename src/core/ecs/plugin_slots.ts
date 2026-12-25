@@ -71,15 +71,48 @@ export function missingTransact(): never {
 	throw pluginMissingError("snapshots", "ecs.transact");
 }
 
+/** Whether this is the last prototype of a chain, in any realm. */
+const isRoot = (proto: object | null): boolean =>
+	proto === null || Object.getPrototypeOf(proto) === null;
+
+/** The members of a facade, those of its classes too. */
+function surfaceMembers(surface: object): Map<string, PropertyDescriptor> {
+	const members = new Map(Object.entries(Object.getOwnPropertyDescriptors(surface)));
+	for (const [key, member] of members) if (!member.enumerable) members.delete(key);
+	let from: object | null = Object.getPrototypeOf(surface);
+	for (; !isRoot(from); from = Object.getPrototypeOf(from))
+		for (const [key, member] of Object.entries(Object.getOwnPropertyDescriptors(from)))
+			if (key !== "constructor" && !members.has(key)) members.set(key, member);
+	return members;
+}
+
+/** Give the world each member of a facade. A plain record is copied. The state
+ * of a class instance stays in the instance, because its methods work on it. */
+export function addPluginSurface(world: object, surface: object): void {
+	if (isRoot(Object.getPrototypeOf(surface))) {
+		Object.assign(world, surface);
+		return;
+	}
+	const from = surface as Record<string, unknown>;
+	for (const [key, { value }] of surfaceMembers(surface)) {
+		const method = typeof value === "function" && !Object.hasOwn(from, key);
+		Object.defineProperty(world, key, {
+			configurable: true,
+			enumerable: true,
+			...(method
+				? { value: value.bind(from), writable: true }
+				: { get: () => from[key], set: (next) => void (from[key] = next) })
+		});
+	}
+}
+
 /** Refuse a facade member that would overwrite something the world already
  * carries. `Object.assign` is silent about it, and the loss is a method the
  * world needs. The reserved slots are the exception: a bare world
  * declares each one so it can name the missing plugin, and the
  * plugin that fills the slot is meant to replace it. Dev-only. */
 export function assertPluginSurface(world: object, plugin: string, surface: object): void {
-	const keys = Object.keys(surface);
-	for (let k = 0; k < keys.length; k++) {
-		const key = keys[k];
+	for (const key of surfaceMembers(surface).keys()) {
 		if (PLUGIN_RESERVED_SLOTS.indexOf(key) >= 0) continue;
 		if (key in world) {
 			throw new ECSError(

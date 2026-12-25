@@ -321,8 +321,7 @@ describe("a system removed from a running pool", () => {
 			gone.remove();
 		};
 		for (let i = 0; i < 3; i++) w.ecs.update(1);
-		// The frame that removes a system still runs it, and that is so for every system.
-		expect([gone.runs.fn, stays.runs.fn]).toEqual([1, 0]);
+		expect([gone.runs.fn, stays.runs.fn]).toEqual([0, 0]);
 		await w.ecs.workers.detach();
 		await w.attach();
 		expect(loads()).toEqual([0]);
