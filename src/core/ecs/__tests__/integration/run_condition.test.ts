@@ -27,6 +27,7 @@ describe("Run conditions", () => {
 	// Acceptance 1, a false gate == the system being absent that tick
 	//=========================================================
 
+	// contract: SYSTEM-6
 	it("a false run-condition skips the body: stateHash identical to removing the system", () => {
 		const Flag = resourceKey<boolean>("Flag");
 
@@ -203,6 +204,7 @@ describe("Run conditions", () => {
 	// Skipped systems do not advance last_run
 	//=========================================================
 
+	// contract: SYSTEM-6
 	it("a skipped tick does not advance the system's last-run tick", () => {
 		const world = new ECS({ deterministic: true });
 		const observed: number[] = [];
@@ -231,6 +233,7 @@ describe("Run conditions", () => {
 	// accessCheck covers a condition's reads (dev only)
 	//=========================================================
 
+	// contract: ACCESS-5
 	it("a condition reading an undeclared resource throws in __DEV__", () => {
 		const Flag = resourceKey<boolean>("Flag");
 		const world = new ECS({ deterministic: true });
@@ -264,6 +267,7 @@ describe("System sets", () => {
 	// Acceptance 2, a shared condition gates every member together
 	//=========================================================
 
+	// contract: SYSTEM-9
 	it("a set condition gates all members as a group", () => {
 		const Active = resourceKey<boolean>("Active");
 		const world = new ECS({ deterministic: true });
@@ -341,6 +345,26 @@ describe("System sets", () => {
 		world.update(1 / 60);
 		expect(runs).toBe(0);
 		world.resources.set(On, true);
+		world.update(1 / 60);
+		expect(runs).toBe(1);
+	});
+
+	// contract: SYSTEM-9
+	it("a second configureSet adds its condition to the first", () => {
+		const world = new ECS();
+		const set = systemSet("set");
+		const open = [false, true];
+		let runs = 0;
+		const system = world.registerSystem({ reads: [], writes: [], fn: () => runs++ });
+		world.addSystems(SCHEDULE.UPDATE, { system, set });
+		for (const i of [0, 1])
+			world.configureSet(set, { runIf: { name: `gate ${i}`, evaluate: () => open[i] } });
+		world.startup();
+		world.update(1 / 60);
+		open.reverse();
+		world.update(1 / 60);
+		expect(runs).toBe(0);
+		open.fill(true);
 		world.update(1 / 60);
 		expect(runs).toBe(1);
 	});

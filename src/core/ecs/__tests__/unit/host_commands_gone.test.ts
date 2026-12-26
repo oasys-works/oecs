@@ -3,6 +3,7 @@ import { ECS } from "../../ecs";
 import type { EntityID } from "../../entity";
 import { installHostCommands } from "../../host_commands";
 import type { HostCommandQueue } from "../../host_commands";
+import { relations } from "../../../../plugins/relations";
 
 function build() {
 	const ecs = ECS.create();
@@ -27,6 +28,7 @@ describe("a host command whose entity died first", () => {
 		["disable", (ui, e) => ui.disable(e)],
 		["enable", (ui, e) => ui.enable(e)]
 	];
+	// contract: COMMAND-3
 	it.each(commands)("%s leaves the entity in its slot alone", (_, send) => {
 		const w = build();
 		const { ecs, Hp, Burn, Mark, ui, spawn } = w;
@@ -51,6 +53,7 @@ describe("a host command whose entity died first", () => {
 });
 
 describe("a host setField whose component is gone", () => {
+	// contract: COMMAND-3
 	it.each(["dense", "sparse"])("is dropped, and the rest of the queue runs, %s", (kind) => {
 		const { ecs, Hp, Burn, Mark, ui, spawn } = build();
 		const def = kind === "dense" ? Burn : Mark;
@@ -63,6 +66,7 @@ describe("a host setField whose component is gone", () => {
 		expect(ecs.getField(e, Hp, "v")).toBe(2);
 	});
 
+	// contract: COMMAND-2
 	it.each(["dense", "sparse"])("still throws when its add is in the same frame, %s", (kind) => {
 		const { ecs, Burn, Mark, ui, spawn } = build();
 		const def = kind === "dense" ? Burn : Mark;
@@ -71,11 +75,29 @@ describe("a host setField whose component is gone", () => {
 		expect(() => ecs.update(0)).toThrow(/same frame/);
 	});
 
+	// contract: COMMAND-2
 	it("is dropped when another entity has an add in the same frame", () => {
 		const { ecs, Burn, ui, spawn } = build();
 		const [a, b] = [spawn(1), spawn(2)];
 		ui.add(a, Burn, { v: 3 }).setField(b, Burn, "v", 9);
 		ecs.update(0);
 		expect([ecs.getField(a, Burn, "v"), ecs.hasComponent(b, Burn)]).toEqual([3, false]);
+	});
+});
+
+describe("a host addRelation whose target died first", () => {
+	// contract: COMMAND-3
+	it("a relation to a target that died first is dropped", () => {
+		const ecs = ECS.create({ plugins: [relations()] });
+		const Hp = ecs.registerComponent({ v: "i32" });
+		const Likes = ecs.relations.register({ multi: true });
+		const ui = installHostCommands(ecs);
+		ecs.startup();
+		const [source, target, other] = [1, 2, 3].map((v) => ecs.spawnBundle(Hp({ v })));
+		for (const to of [target, other])
+			ui.push({ kind: "add_relation", eid: source, relation: Likes, target: to });
+		ecs.despawn(target);
+		ecs.update(0);
+		expect(ecs.relations.targetsOf(source, Likes)).toEqual([other]);
 	});
 });

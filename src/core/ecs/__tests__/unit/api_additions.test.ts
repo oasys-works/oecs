@@ -7,7 +7,7 @@
  *  - `ObserverHandle[Symbol.dispose]` (`using` support).
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ECS } from "../../ecs";
 import { ECS_ERROR, isEcsError } from "../../utils/error";
 import {
@@ -150,6 +150,7 @@ describe("run-condition combinators", () => {
 });
 
 describe("ObserverHandle Symbol.dispose", () => {
+	// contract: OBSERVER-16
 	it("using-disposal unregisters the observer (parity with dispose())", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -178,5 +179,41 @@ describe("ObserverHandle Symbol.dispose", () => {
 		world.update(1 / 60);
 		expect(fires).toBe(1);
 		expect(world.hasComponent(e2, Tag)).toBe(true);
+	});
+
+	// contract: OBSERVER-16
+	it("answers to Symbol.for in an engine without Symbol.dispose", async () => {
+		const real = Symbol;
+		const Old = (name?: string) => real(name);
+		for (const key of Object.getOwnPropertyNames(Symbol)) {
+			if (key === "dispose" || key in Old) continue;
+			Object.defineProperty(Old, key, Object.getOwnPropertyDescriptor(Symbol, key)!);
+		}
+		vi.resetModules();
+		vi.stubGlobal("Symbol", Old);
+		try {
+			const older = await import("../../../../plugins/observers");
+			const world = ECS.create({ plugins: [older.observers()] });
+			const Tag = world.registerTag();
+			let fires = 0;
+			const handle = world.observe(Tag, { onAdd: () => fires++ });
+			const dispose = Reflect.get(handle, Symbol.for("Symbol.dispose")) as () => void;
+			dispose();
+			world.addSystems(
+				SCHEDULE.UPDATE,
+				world.registerSystem({
+					...openAccess([]),
+					spawns: [[Tag]],
+					fn: (ctx) => void ctx.commands.spawn(Tag)
+				})
+			);
+			world.startup();
+			world.update(0);
+			expect(world.query(Tag).entityCount).toBe(1);
+			expect(fires).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.resetModules();
+		}
 	});
 });

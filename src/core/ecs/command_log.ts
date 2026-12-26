@@ -1,40 +1,12 @@
 /**
- * Record and replay over the host command log, the final layer of the
- * host → ECS write seam. The deterministic-sim payoff the write seam was
- * always pointing at: because every world mutation crosses one chokepoint
- * (`applyHostCommand`, drained by the blessed apply system at the schedule
- * head), logging the `HostCommand`s applied each tick, alongside that
- * tick's `dt` and the session `seed`, is enough to replay a whole session
- * deterministically. Record and replay, save and load, and deterministic debugging fall
- * out of the command stream, independent of any network.
+ * The command log. A recording of the host commands and the updates of a world, and
+ * its replay in another world.
  *
- * Two pieces:
- *   - {@link HostCommandRecorder}, a {@link HostCommandSink} the apply system
- *     feeds (wire it via `installHostCommands(world, { recorder })`). It
- *     buckets commands by tick, separating seed-time (PRE_STARTUP) drains from
- *     per-frame (PRE_UPDATE) drains, and captures both transports (typed queue +
- *     `onCommand`-bound ring ops) since both flow through the one apply path.
- *   - {@link replayCommandLog}, re-applies a {@link CommandLog} against a
- *     fresh world (built identically: same components and systems, same `seed`),
- *     reproducing the original run tick-for-tick.
+ * `HostCommandRecorder` is the sink that `host_commands.ts` feeds.
+ * `replayCommandLog` runs a world from a log, and gives its commands to the queue
+ * through a `ReplayFeed`.
  *
- * **A replay ends in the world of the recording, or it throws.** On a
- * deterministic world (`new ECS({ deterministic: true })`) the log holds the
- * `ecs.snapshots.stateHash()` of each tick, and the replay throws
- * `REPLAY_DIVERGED` at the first one that differs. With determinism off there is
- * no hash, so the replay checks only the commands that the simulation queues,
- * the updates that throw, and the restores.
- *
- * **The log is plain, serializable data.** `HostCommand` is mostly plain data.
- * The non-serializable members are a `spawn`'s `onSpawned` callback (which the
- * recorder strips, a replayed spawn reproduces the same id deterministically, so
- * downstream commands that reference it still resolve) and each `ComponentDef`
- * (a callable handle). {@link serializeCommandLog} and {@link deserializeCommandLog}
- * round-trip the log through JSON: `EntityID` rides as the plain number it is, and
- * a def is tagged by its numeric `.id` and reconstructed on parse (replay only
- * reads `def.id`, and the fresh world re-registers components in the same order).
- *
- * See `docs/api/host-write-seam.md`.
+ *   log: startup commands | one entry for each update: tick, dt, commands, hash
  */
 import { asComponentId, createComponentDef, type ComponentDef } from "./component";
 import { getEntityGeneration } from "./entity";
@@ -105,8 +77,7 @@ export interface CommandLog {
 	readonly ticks: readonly RecordedTick[];
 }
 
-/** Drop a `spawn`'s `onSpawned` callback so the recorded command is plain,
- * serializable data. Every other command is already plain, returned as-is. */
+// contract: COMMAND-30
 function stripOnSpawned(cmd: HostCommand): HostCommand {
 	return cmd.kind === "spawn" && cmd.onSpawned !== undefined
 		? { kind: "spawn", components: cmd.components }
@@ -144,8 +115,6 @@ export class HostCommandRecorder implements HostCommandSink {
 	private readonly _startup: Bucket = { commands: [] };
 	private readonly _ticks: MutableTick[] = [];
 	private readonly _log: Mutable<CommandLog>;
-	/** Where {@link record} appends. Defaults to the startup bucket (seed-time
-	 * drains happen before the first update). */
 	private _sink: Bucket = this._startup;
 	private _updating = false;
 
@@ -161,6 +130,7 @@ export class HostCommandRecorder implements HostCommandSink {
 	openUpdate(tick: number, dt: number, loaded: "restored" | "rewound" | undefined): void {
 		const entry: MutableTick = { tick, dt, commands: [] };
 		if (loaded !== undefined) entry[loaded] = true;
+		// contract: COMMAND-18
 		this._ticks.push(entry);
 		this._sink = entry;
 		this._updating = true;
@@ -175,10 +145,9 @@ export class HostCommandRecorder implements HostCommandSink {
 
 	/** Opens an entry only for a caller that has no {@link openUpdate}. */
 	openTick(tick: number, dt: number): void {
+		// contract: COMMAND-29
 		if (this._updating) return;
 		const last = this._ticks[this._ticks.length - 1];
-		// Same tick again (a second update-phase drain this frame) → reuse its
-		// bucket so the frame's commands stay in one entry.
 		if (last === undefined || last.tick !== tick) this._ticks.push({ tick, dt, commands: [] });
 		this._sink = this._ticks[this._ticks.length - 1];
 	}
@@ -187,6 +156,7 @@ export class HostCommandRecorder implements HostCommandSink {
 		const sink = this._sink;
 		const at = sink.commands.length;
 		if (simulated) (sink.simulated ??= []).push(at);
+		// contract: COMMAND-20
 		if (drain > 0 || sink.drains !== undefined) {
 			const drains = (sink.drains ??= [at]);
 			while (drains.length <= drain) drains.push(0);
@@ -202,6 +172,7 @@ export class HostCommandRecorder implements HostCommandSink {
 		const { _sink: sink, _ticks: ticks } = this;
 		const tickCount = ticks.length;
 		const commandCount = sink.commands.length;
+		// contract: COMMAND-12
 		return () => {
 			ticks.length = tickCount;
 			sink.commands.length = commandCount;
@@ -212,7 +183,7 @@ export class HostCommandRecorder implements HostCommandSink {
 	mark(): () => boolean {
 		const ticks = this._ticks;
 		const count = ticks.length;
-		// The entry and not its tick number, which a dropped path can share.
+		// contract: COMMAND-23
 		const last = ticks[count - 1];
 		return () => {
 			if (ticks[count - 1] !== last) return false;
@@ -225,12 +196,14 @@ export class HostCommandRecorder implements HostCommandSink {
 	/** A live {@link CommandLog} view over the accumulated stream, not a copy.
 	 * Serialize it (which deep-copies through JSON) before mutating the world
 	 * further if you need a stable snapshot, or use {@link snapshotLog}. */
+	// contract: COMMAND-31
 	log(): CommandLog {
 		return this._log;
 	}
 
 	/** A stable deep copy of the accumulated stream, safe to hold across
 	 * further recording (the safe default, `log()` is the zero-copy live view). */
+	// contract: COMMAND-31
 	snapshotLog(): CommandLog {
 		const copy = (commands: readonly HostCommand[]) => commands.map((c) => ({ ...c }));
 		const { startupDrains, startupSimulated } = this._log;
@@ -249,18 +222,8 @@ export class HostCommandRecorder implements HostCommandSink {
 	}
 }
 
-/** JSON tag for a serialized component def, carries only its numeric id (a def
- *  is a callable at runtime, so it can't be JSON'd directly). Reconstructed into
- *  a fresh callable def on parse. Replay only ever reads `def.id`, and the replay
- *  world re-registers components in the same order, so ids line up. The tag is
- *  in-band, so a command's *values* map (`Record<string, number>`, with arbitrary
- *  field names) could carry this exact key and be mis-revived as a def, the
- *  serializer refuses that collision rather than emit a log that can't round-trip
- *  (see {@link serializeCommandLog}). */
 const DEF_TAG = "__component_def";
 
-/** JSON tag for a number that JSON has no spelling for. Its value is a string,
- * so it can't be mistaken for a field of this name, which holds a number. */
 const NUMBER_TAG = "__number";
 
 /** Serialize a {@link CommandLog} to a JSON string. `EntityID` is a plain number
@@ -278,15 +241,11 @@ export function serializeCommandLog(log: CommandLog): string {
 		if (typeof value === "function" && "id" in value) {
 			return { [DEF_TAG]: (value as ComponentDef).id };
 		}
+		// contract: COMMAND-27
 		if (typeof value === "number" && (!Number.isFinite(value) || Object.is(value, -0))) {
 			return { [NUMBER_TAG]: Object.is(value, -0) ? "-0" : String(value) };
 		}
-		// A plain (non-def) object carrying the sentinel key collides with a
-		// serialized def. `deserializeCommandLog` keys solely off the presence of
-		// DEF_TAG, so it would rebuild this `values` map into a `ComponentDef` and
-		// lose the data. Refuse to produce a log that can't faithfully round-trip.
-		// (The `{ [DEF_TAG]: id }` objects this replacer returns are not re-passed
-		// to it, so they don't trip this guard.)
+		// contract: COMMAND-27
 		if (value !== null && typeof value === "object" && DEF_TAG in value) {
 			throw new ECSError(
 				ECS_ERROR.COMMAND_LOG_TAG_COLLISION,
@@ -301,10 +260,7 @@ export function serializeCommandLog(log: CommandLog): string {
 
 /** Parse a {@link CommandLog} from {@link serializeCommandLog} output. */
 export function deserializeCommandLog(json: string): CommandLog {
-	// boundary: JSON ingress, the serialized form is structurally a CommandLog,
-	// with EntityID carried as a plain number and each ComponentDef tagged by the
-	// replacer. The reviver reconstructs a callable def from its id. The producer
-	// is `serializeCommandLog`.
+	// contract: COMMAND-27
 	return JSON.parse(json, (_key, value) => {
 		if (value !== null && typeof value === "object" && DEF_TAG in value) {
 			return createComponentDef(asComponentId((value as Record<string, number>)[DEF_TAG]));
@@ -348,8 +304,6 @@ export interface ReplayOptions {
 	readonly beforeTick?: (tick: RecordedTick, index: number) => void;
 }
 
-/** Whether two parts of a command are equal. A log from JSON has definitions of
- * its own, so only their ids count, and it has no `onSpawned`. */
 function sameParts(a: unknown, b: unknown): boolean {
 	if (typeof a === "function" && typeof b === "function")
 		return (a as ComponentDef).id === (b as ComponentDef).id;
@@ -358,6 +312,7 @@ function sameParts(a: unknown, b: unknown): boolean {
 	const x = a as Record<string, unknown>;
 	const y = b as Record<string, unknown>;
 	return Object.keys({ ...x, ...y }).every(
+		// contract: COMMAND-30
 		(key) => key === "onSpawned" || sameParts(x[key], y[key])
 	);
 }
@@ -365,10 +320,7 @@ function sameParts(a: unknown, b: unknown): boolean {
 const nameOf = (cmd: HostCommand | HostEdit): string =>
 	"eid" in cmd ? `${cmd.kind} command for entity ${cmd.eid}` : `${cmd.kind} command`;
 
-/** Gives the commands of one entry to the drains of a replay, and compares what
- * the simulation queues. */
 class LogFeed implements ReplayFeed {
-	/** The first difference. An update can end with another error after it. */
 	fault: ECSError | undefined;
 	private readonly _simulated: ReadonlySet<number>;
 	private _next = 0;
@@ -384,15 +336,18 @@ class LogFeed implements ReplayFeed {
 		this._simulated = new Set(simulated);
 	}
 
+	// contract: COMMAND-20
 	openDrain(): void {
 		this._end += this._drains[++this._drain] ?? 0;
 	}
 
+	// contract: COMMAND-21
 	nextOutside(): HostCommand | undefined {
 		if (this._next >= this._end || this._simulated.has(this._next)) return undefined;
 		return this._commands[this._next++];
 	}
 
+	// contract: COMMAND-21
 	check(cmd: HostCommand): void {
 		if (this._next >= this._end)
 			this._fail(`the simulation queued a ${nameOf(cmd)}, and the log has none here`);
@@ -404,11 +359,13 @@ class LogFeed implements ReplayFeed {
 		this._next++;
 	}
 
+	// contract: COMMAND-22
 	readonly refuse = (cmd: HostCommand | HostEdit): never =>
 		this._fail(
 			`a ${nameOf(cmd)} came from outside the simulation, and the log already holds every such command. Queue nothing during a replay`
 		);
 
+	// contract: COMMAND-21
 	closeDrain(): void {
 		if (this._next < this._end)
 			this._fail(
@@ -416,7 +373,7 @@ class LogFeed implements ReplayFeed {
 			);
 	}
 
-	/** Every command of the entry has been applied. */
+	// contract: COMMAND-17
 	close(): void {
 		if (this.fault !== undefined) throw this.fault;
 		if (this._next < this._commands.length)
@@ -439,8 +396,7 @@ function diverged(where: string, what: string, context?: Record<string, unknown>
 	);
 }
 
-/** Load the world that is already there, because a restore also reports every
- * value as changed and drops the commands that wait. */
+// contract: COMMAND-23
 function reload(ecs: ECS, queue: HostCommandQueue): void {
 	const store = ecs["_store"];
 	if (store.deterministic && store["_snapshots"] !== null) {
@@ -474,6 +430,7 @@ export function replayCommandLog(
 	opts?: ReplayOptions
 ): ReplayResult {
 	for (const cmd of [log.startup, ...log.ticks.map((t) => t.commands)].flat()) {
+		// contract: COMMAND-28
 		if (!("eid" in cmd) || getEntityGeneration(cmd.eid) >= INITIAL_GENERATION) continue;
 		throw new ECSError(
 			ECS_ERROR.ENTITY_NOT_ALIVE,
@@ -483,6 +440,7 @@ export function replayCommandLog(
 	}
 	const { deterministic } = ecs.snapshots;
 	const hashed = [log.startupHash, ...log.ticks.map((t) => t.hash)].some((h) => h !== undefined);
+	// contract: COMMAND-32
 	if (!deterministic && opts?.hash !== false && hashed) {
 		throw new ECSError(
 			ECS_ERROR.REPLAY_DIVERGED,
@@ -490,8 +448,8 @@ export function replayCommandLog(
 		);
 	}
 
-	/** Whether `frame` threw, which only a `failed` entry allows. */
 	const run = (feed: LogFeed, failed: boolean, frame: () => void): boolean => {
+		// contract: COMMAND-22
 		const foreign = queue["_pending"].find((entry) => !(entry instanceof SimulatedEntry));
 		if (foreign !== undefined) feed.refuse(foreign);
 		queue["_replay"] = feed;
@@ -500,6 +458,7 @@ export function replayCommandLog(
 			frame();
 		} catch (error) {
 			threw = true;
+			// contract: COMMAND-17
 			if (!failed && feed.fault === undefined) throw error;
 		} finally {
 			queue["_replay"] = null;
@@ -516,6 +475,7 @@ export function replayCommandLog(
 		replayed: number,
 		tick?: number
 	): void => {
+		// contract: COMMAND-17
 		if (recorded === undefined || recorded === replayed) return;
 		throw diverged(
 			where,
@@ -533,7 +493,9 @@ export function replayCommandLog(
 			compare(where, log.startupHash, ecs.snapshots.stateHash());
 		log.ticks.forEach((tick, index) => {
 			const at = `tick ${index} of the log`;
+			// contract: COMMAND-23
 			if (tick.rewound) reload(ecs, queue);
+			// contract: COMMAND-24
 			if (tick.restored && opts?.beforeTick === undefined) {
 				throw diverged(
 					at,
@@ -544,6 +506,7 @@ export function replayCommandLog(
 			opts?.beforeTick?.(tick, index);
 			const feed = new LogFeed(at, tick.commands, tick.drains, tick.simulated);
 			const threw = run(feed, tick.failed === true, () => ecs.update(tick.dt));
+			// contract: COMMAND-17
 			if (tick.failed && !threw)
 				throw diverged(at, "the recorded update threw, and this one did not", { tick: index });
 			if (!wantHash) return;

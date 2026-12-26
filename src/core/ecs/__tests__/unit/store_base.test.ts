@@ -66,6 +66,7 @@ describe("memory.storeBase, the option", () => {
 		).toBe(0);
 	});
 
+	// contract: MEMORY-11
 	it("defaults to one page on both wasm arms", () => {
 		expect(resolveECSMemory({ backing: { wasm: { maximumPages: 64 } } }).storeBase).toBe(
 			WASM_STORE_BASE_BYTES
@@ -78,6 +79,7 @@ describe("memory.storeBase, the option", () => {
 
 	// A safe Zig or Rust build cannot read address 0, so 0 is not an answer for
 	// a module-hosted store. Say so instead of laying the header there.
+	// contract: MEMORY-11
 	it("rejects an explicit 0 on the wasm backing", () => {
 		expectInvalid(
 			() => resolveECSMemory({ storeBase: 0, backing: { wasm: { maximumPages: 64 } } }),
@@ -127,6 +129,7 @@ describe("memory.storeBase, the world", () => {
 	// The collision this file exists for, driven through the world rather than
 	// the store primitive: spawns force a column grow, despawns move rows, and
 	// each new component set forces an extend.
+	// contract: STORE-1
 	it("a grow, a despawn and an extend leave every byte below the base untouched", () => {
 		const storeBase = 65536;
 		const allocator = heapArrayBufferAllocator(CAP);
@@ -197,6 +200,7 @@ describe("memory.storeBase, the world", () => {
 	// A layout listener is how a module learns where the header is. The seam
 	// used to publish the constant 0, which is the one address a safe module
 	// cannot read.
+	// contract: BACKEND-4
 	it("publishes the base to a layout listener, at seed and after a grow", () => {
 		const storeBase = 4096;
 		const { w, Pos } = world(storeBase, heapArrayBufferAllocator(CAP));
@@ -217,6 +221,7 @@ describe("memory.storeBase, the world", () => {
 	// A consumer region handle pairs an offset with the backing buffer, so its
 	// offset stays buffer absolute. The bytes still carry the store-relative
 	// value, which is what a module reads.
+	// contract: STORE-1, STORE-20
 	it("a consumer region handle resolves against the buffer at a nonzero base", () => {
 		const storeBase = 4096;
 		const SEED = 0xabcdef01;
@@ -261,6 +266,7 @@ describe("memory.storeBase, the world", () => {
 
 	// A snapshot carries no base, so a heap world's bytes mount into a world
 	// hosted inside a WASM memory, and the reverse.
+	// contract: STORE-1
 	it("a snapshot taken at one base restores into a world at another", () => {
 		const pattern = (i: number): number => (i * 13 + 5) & 0xff;
 		const build = (storeBase: number) => {
@@ -308,6 +314,7 @@ describe("memory.storeBase, the world", () => {
 describe("storeBaseAbove", () => {
 	const PAGE = WASM_STORE_BASE_BYTES;
 
+	// contract: MEMORY-12
 	it("rounds a WebAssembly.Global up to the next whole page", () => {
 		const exports = {
 			__heap_base: new WebAssembly.Global({ value: "i32", mutable: false }, PAGE + 464)
@@ -318,12 +325,14 @@ describe("storeBaseAbove", () => {
 		expect(storeBaseAbove(exports) % PAGE).toBe(0);
 	});
 
+	// contract: MEMORY-12
 	it("takes a plain number, and adds the module's run-time heap", () => {
 		expect(storeBaseAbove({ __heap_base: PAGE })).toBe(PAGE);
 		expect(storeBaseAbove({ __heap_base: PAGE }, 1)).toBe(2 * PAGE);
 		expect(storeBaseAbove({ __heap_base: PAGE }, 4 * PAGE)).toBe(5 * PAGE);
 	});
 
+	// contract: MEMORY-11
 	it("never gives a base of 0, which a safe build cannot read", () => {
 		expect(storeBaseAbove({ __heap_base: 0 })).toBe(PAGE);
 	});
@@ -362,5 +371,21 @@ describe("storeBaseAbove", () => {
 			}
 			expect(category).toBe(ECS_ERROR.INVALID_MEMORY_OPTIONS);
 		}
+	});
+});
+
+describe("storeBaseAbove for a module with much data", () => {
+	// contract: MEMORY-12
+	it("gives the next page also above 2 GiB", () => {
+		expect(storeBaseAbove({ __heap_base: 2 ** 31 + 1 })).toBe(2 ** 31 + 65536);
+	});
+});
+
+describe("a wasm world that says nothing about its start", () => {
+	// contract: MEMORY-11
+	it("leaves the first 64 KiB to the module, on a memory of either side", () => {
+		const memory = new WebAssembly.Memory({ initial: 4, maximum: 64, shared: true });
+		for (const wasm of [{ maximumPages: 64 }, { memory }])
+			expect(resolveECSMemory({ backing: { wasm } }).storeBase).toBe(65536);
 	});
 });

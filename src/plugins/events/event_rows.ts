@@ -1,9 +1,11 @@
 /***
- * EventRows, a run of events in the order of emission.
+ * EventRows, a run of events in the order of the emits.
  *
- * Each field is a separate `number[]` column, matching the component pattern,
- * and a reader object exposes the named columns plus a length. The rows with
- * the same change tick share one mark, so an emit in a loop adds no mark.
+ * Each field is a `number[]` of its own, and the reader object shows these lists
+ * by name, with a length. The rows with the same change tick share one mark, which
+ * holds the tick and the first of the rows.
+ *
+ * `event_channel.ts` holds several of them for each channel.
  ***/
 
 import { shrinkArray } from "../../core/ecs/utils/arrays";
@@ -11,21 +13,13 @@ import type { EventReader, EventSchema, SavedEventRows } from "../../core/ecs/ev
 
 export class EventRows {
 	public readonly columns: number[][] = [];
-	// any: type-erased storage, the schema is lost in the registry's channel array
 	public readonly reader: EventReader<any>;
-	/** The number in the channel of row 0. */
 	public first = 0;
-	/** The rows that belong here. A reader of the previous update can hold more,
-	 * see `EventChannel.from`. */
 	public count = 0;
-	/** The change tick of the oldest row. Without rows it means nothing. */
 	public firstTick = 0;
-	/** The change tick of the newest row, 0 for none. */
 	public lastTick = 0;
 	private readonly _markTicks: number[] = [];
 	private readonly _markRows: number[] = [];
-	// The one mutable view of the reader's `length`. The public type declares it
-	// readonly, because several readers can hold one reader object.
 	private readonly _readerLen: { length: number };
 
 	constructor(fieldNames: readonly string[]) {
@@ -35,13 +29,11 @@ export class EventRows {
 			this.columns.push(column);
 			columnsByField[name] = column;
 		}
-		// boundary: assemble the dynamic per-field columns into EventReader's mapped shape.
 		const reader = { length: 0, ...columnsByField };
 		this._readerLen = reader;
 		this.reader = reader as EventReader<EventSchema>;
 	}
 
-	/** Count the row that the caller pushed onto each column. */
 	public add(tick: number): void {
 		if (tick !== this.lastTick) this._mark(tick);
 		this.count++;
@@ -55,7 +47,6 @@ export class EventRows {
 		this.lastTick = tick;
 	}
 
-	/** Show the rows `[from, to)` of `src` after the own rows. */
 	public show(src: EventRows, from: number, to: number): void {
 		const { columns } = this;
 		for (let c = 0; c < columns.length; c++) {
@@ -66,7 +57,6 @@ export class EventRows {
 		this._readerLen.length += to - from;
 	}
 
-	/** Take the rows `[from, to)` of `src`, with their ticks. */
 	public append(src: EventRows, from: number, to: number): void {
 		const ticks = src._markTicks;
 		const rows = src._markRows;
@@ -80,7 +70,7 @@ export class EventRows {
 		this.show(src, from, to);
 	}
 
-	/** How many rows have a tick of at most `tick`. They are the first ones. */
+	// contract: EVENT-1
 	public upTo(tick: number): number {
 		if (tick >= this.lastTick) return this.count;
 		const ticks = this._markTicks;
@@ -94,7 +84,6 @@ export class EventRows {
 		return this._markRows[low];
 	}
 
-	/** The change tick of the row `row`. */
 	public tickOf(row: number): number {
 		const rows = this._markRows;
 		let m = rows.length - 1;
@@ -102,7 +91,7 @@ export class EventRows {
 		return this._markTicks[m];
 	}
 
-	/** Keep the first `count` rows, and show no others. */
+	// contract: PRIMITIVE-9
 	public cut(count: number): void {
 		for (let c = 0; c < this.columns.length; c++) shrinkArray(this.columns[c], count);
 		const ticks = this._markTicks;
@@ -122,6 +111,7 @@ export class EventRows {
 
 	public save(): SavedEventRows {
 		return {
+			// contract: EVENT-9
 			columns: this.columns.map((column) => column.slice(0, this.count)),
 			ticks: this._markTicks.slice(),
 			starts: this._markRows.slice(),
@@ -129,7 +119,6 @@ export class EventRows {
 		};
 	}
 
-	/** Take the rows of `saved`. `tick` turns a saved tick into one of this world. */
 	public load(saved: SavedEventRows, tick: (saved: number) => number): void {
 		this.cut(0);
 		saved.columns.forEach((values, c) => {

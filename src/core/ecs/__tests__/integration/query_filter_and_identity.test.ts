@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { and, ECS, not, or, type ArchetypeTerm, type EntityID } from "../../../../index";
 import { relations } from "../../../../plugins/relations";
 import type { Query } from "../../query";
+import { heapAfterGc } from "../memory_helpers";
 import { ECS_ERROR } from "../../utils/error";
 
 interface Row {
@@ -177,6 +178,7 @@ describe("SAFE-26 where() filters every walk", () => {
 		expect(ecs.query(Pos, Sa).where(or(Frozen)).singleEntity()).toBe(frozen);
 	});
 
+	// contract: QUERY-6, QUERY-16
 	it.each(drivers)("driver: %s", (_, drive, drivesOn) => {
 		const w = populated();
 		const wrong: string[] = [];
@@ -260,6 +262,7 @@ describe("SAFE-26 where() filters every walk", () => {
 		expect(walk(q)).toEqual([later]);
 	});
 
+	// contract: QUERY-8
 	it("asks a term about an archetype, and not about each entity or each walk", () => {
 		const { ecs, Pos, Vel, Sa } = build();
 		let calls = 0;
@@ -340,6 +343,7 @@ describe("SAFE-30 a composition stays itself", () => {
 		expect([...wrong]).toEqual([]);
 	});
 
+	// contract: QUERY-3
 	it("the same composition is one instance, through every verb", () => {
 		const w = build();
 		const term = or(w.Vel, w.Frozen);
@@ -357,6 +361,7 @@ describe("SAFE-30 a composition stays itself", () => {
 		expect(start().where(term) === start().where(term)).toBe(true);
 	});
 
+	// contract: QUERY-3
 	it("a verb, a component or a depth never shares an entry with another", () => {
 		const w = build();
 		const q = w.ecs.query(w.Pos);
@@ -372,6 +377,7 @@ describe("SAFE-30 a composition stays itself", () => {
 		expect(new Set([q, ...results, ...more]).size).toBe(1 + results.length + more.length);
 	});
 
+	// contract: QUERY-4
 	it("a frame that builds the same queries takes no new query ids", () => {
 		const w = build();
 		const term = or(w.Vel, w.Frozen);
@@ -387,5 +393,85 @@ describe("SAFE-30 a composition stays itself", () => {
 		const before = w.ecs.query(w.Vel).where(or(w.Vel)).id;
 		frame();
 		expect(w.ecs.query(w.Vel).where(or(w.Vel)).id).toBe(before + 1);
+	});
+
+	// contract: QUERY-2
+	it("a verb leaves the query that it was called on as it was", () => {
+		const { ecs, Pos, Vel, Frozen, Extra, Sb } = build();
+		const q = ecs.query(Pos).not(Extra).or(Vel);
+		q.and(Frozen);
+		q.not(Frozen);
+		q.or(Frozen);
+		const extras = ecs.query(Extra);
+		ecs.query(Vel);
+		const vel = ecs.spawnBundle(Pos({ x: 1 }), Vel({ v: 1 }), Sb);
+		const both = ecs.spawnBundle(Pos({ x: 1 }), Vel({ v: 1 }), Frozen, Sb);
+		ecs.spawnBundle(Pos({ x: 1 }), Frozen, Sb);
+		ecs.spawnBundle(Pos({ x: 1 }), Vel({ v: 1 }), Extra, Sb);
+		ecs.spawnBundle(Vel({ v: 1 }), Extra, Sb);
+		expect(sorted(walk(q))).toEqual([vel, both]);
+		expect(extras.entityCount).toBe(2);
+		expect(sorted(walk(q.and(Sb)))).toEqual([vel, both]);
+	});
+
+	// contract: QUERY-3, QUERY-2
+	it("one call and many calls give one instance, in any order", () => {
+		const { ecs, Pos, Vel, Frozen, Extra, Child, Likes } = build();
+		const one = (...queries: unknown[]) => expect(new Set(queries).size).toBe(1);
+		one(ecs.query(Pos, Vel), ecs.query(Pos).and(Vel), ecs.query(Vel).and(Pos));
+		const plain = ecs.query(Pos);
+		for (const q of [plain, plain.where(or(Pos))]) {
+			one(q.and(Vel, Frozen), q.and(Vel, Frozen), q.and(Vel).and(Frozen));
+			one(q.not(Vel, Extra), q.not(Vel, Extra), q.not(Vel).not(Extra));
+			one(q.or(Vel, Extra), q.or(Vel, Extra), q.or(Vel).or(Extra));
+			one(q.notRelation(Child, Likes), q.notRelation(Child).notRelation(Likes));
+		}
+	});
+
+	// contract: QUERY-5
+	it("two verbs give the same terms in both orders", () => {
+		const w = build();
+		const kept = or(w.Vel);
+		const all: Record<string, (q: Query<any>) => Query<any>> = {
+			...(verbs(w) as Record<string, (q: Query<any>) => Query<any>>),
+			where: (q) => q.where(kept)
+		};
+		delete all.changed;
+		delete all["hierarchy to a depth"];
+		const wrong: string[] = [];
+		const terms = (q: Query<any>) =>
+			JSON.stringify(q.terms, (_, v) => (Array.isArray(v) ? [...v].sort() : v));
+		for (const [a, first] of Object.entries(all))
+			for (const [b, second] of Object.entries(all)) {
+				if (a === b) continue;
+				const q = second(first(w.ecs.query(w.Pos)));
+				if (terms(q) !== terms(first(second(w.ecs.query(w.Pos))))) wrong.push(`${a}, ${b}`);
+			}
+		expect(wrong).toEqual([]);
+	});
+
+	// contract: QUERY-4
+	it("a where() term that nobody holds takes its query with it", async () => {
+		const { ecs, Pos, Vel } = build();
+		const base = ecs.query(Pos);
+		const made: WeakRef<object>[] = [];
+		for (let i = 0; i < 50; i++) made.push(new WeakRef(base.where(or(Vel))));
+		await heapAfterGc();
+		expect(made.filter((ref) => ref.deref() !== undefined).length).toBeLessThan(5);
+	});
+});
+
+describe("a query of the world after the world looked up another one", () => {
+	// contract: QUERY-2
+	it("keeps its own terms", () => {
+		const ecs = new ECS();
+		const [A, B, C] = ["A", "B", "C"].map((name) => ecs.registerTag({ name }));
+		const q = ecs.query(A);
+		ecs.query(B);
+		const both = ecs.spawnBundle(A, C);
+		ecs.spawnBundle(B, C);
+		const found: number[] = [];
+		q.and(C).forEachEntity((e) => void found.push(e));
+		expect(found).toEqual([both]);
 	});
 });

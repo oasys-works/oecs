@@ -234,6 +234,7 @@ describe("ComponentRef (ctx.ref)", () => {
 		expect(pos.x).toBe(77);
 	});
 
+	// contract: REF-2
 	it("ref reads and writes through the live column buffer after a grow", () => {
 		// A held ref reads through `Archetype._accCols`, which the archetype
 		// refills in place whenever a buffer moves, so the ref stays correct

@@ -17,7 +17,8 @@ import { snapshots, type SnapshotsPlugin } from "../../../plugins/snapshots";
 import type { ArchetypeView } from "../archetype";
 import type { ComponentDef, ComponentSchema } from "../component";
 import type { EntityID } from "../entity";
-import type { EventKey, EventReader } from "../event";
+import { eventKey } from "../event";
+import type { EventDef, EventKey, EventReader, SignalKey } from "../event";
 import type { HostCommandQueue } from "../host_commands";
 import { spawnEntry } from "../host_commands";
 import { bundle } from "../component";
@@ -104,6 +105,7 @@ function componentDefVariance(): void {
 declare const ContactEvent: EventKey<{ a: EntityID; b: EntityID }>;
 declare const ErasedEvent: EventKey<Record<string, number>>;
 
+// contract: EVENT-25
 function registerEventAssertions(): void {
 	// Complete cover, any order.
 	world.events.register(ContactEvent, ["a", "b"]);
@@ -181,6 +183,7 @@ declare const tpl: Template<[typeof Vel, typeof Frozen]>;
 
 declare function permissiveHelper(ctx: SystemContext): void;
 
+// contract: ACCESS-12, ACCESS-13
 function typestateEnforcementAssertions(): void {
 	world.registerSystem({
 		reads: [Pos],
@@ -327,12 +330,17 @@ function typestateConversionAssertions(): void {
 	});
 }
 
+// contract: RESOURCE-3
 function resourceKeyVarianceAssertions(): void {
 	// Keys are invariant in T (resource.ts): a key must not widen, or
 	// setResource could store a mismatched value behind a narrower key.
 	// @ts-expect-error, covariant widening is a write hole
 	const widened: ResourceKey<{ v: number | string }> = KeyA;
 	void widened;
+
+	// @ts-expect-error, a key of a wider type would read a value that KeyA never promised
+	const narrowed: typeof KeyA = {} as ResourceKey<{ v: number | string }>;
+	void narrowed;
 
 	// @ts-expect-error, keys with different T never cross-assign
 	const crossed: ResourceKey<{ other: string }> = KeyA;
@@ -343,6 +351,7 @@ function resourceKeyVarianceAssertions(): void {
 	void erased;
 }
 
+// contract: EVENT-23
 function eventKeyVarianceAssertions(): void {
 	// Event keys and defs are invariant in the payload schema (event.ts): a
 	// covariantly-widened key would let `emit` under-fill the channel's
@@ -398,6 +407,7 @@ function queryTermAssertions(): void {
 declare const ExclusiveRel: RelationDef<"exclusive">;
 declare const MultiRel: RelationDef<"multi">;
 
+// contract: RELATION-21
 function relationCardinalityAssertions(): void {
 	// The registerRelation overloads stamp the cardinality.
 	const excl = world.relations.register();
@@ -463,6 +473,7 @@ function facadeCardinalityAssertions(): void {
 void addComponentsAssertions;
 void tagValueAssertions;
 void componentDefVariance;
+// contract: PLUGIN-9
 function pluginGateAssertions(): void {
 	// The plugin surface is a compile-time gate, not a convention. A world
 	// built without a plugin has no member to reach, and a world built with one
@@ -542,3 +553,42 @@ function readOnlyColumnAssertions(maybe: EntityID | undefined, M: RelationDef<"m
 }
 
 void readOnlyColumnAssertions;
+
+declare const ContactDef: EventDef<{ a: EntityID; b: EntityID }>;
+declare const Pinged: SignalKey;
+
+// contract: EVENT-23
+function eventDefVarianceAssertions(): void {
+	// @ts-expect-error, a key of fewer fields is no key of more fields
+	const narrowed: EventKey<{ a: EntityID; b: EntityID; c: number }> = ContactEvent;
+	// @ts-expect-error, an emit through this would leave out a field
+	const widenedDef: EventDef<{ a: EntityID }> = ContactDef;
+	// @ts-expect-error, a read through this would find no such column
+	const narrowedDef: EventDef<{ a: EntityID; b: EntityID; c: number }> = ContactDef;
+	void [narrowed, widenedDef, narrowedDef];
+}
+
+// contract: EVENT-24
+function signalKeyAssertions(ctx: SystemContext): void {
+	ctx.emit(Pinged);
+	ctx.emit(ContactEvent, { a: e, b: e });
+	// @ts-expect-error, an event with fields needs its values
+	ctx.emit(ContactEvent);
+	// @ts-expect-error, a key without fields that is not from signalKey is no signal
+	const signal: SignalKey = eventKey<Record<never, number>>("Pinged");
+	void signal;
+}
+
+// contract: EVENT-22
+function eventFieldNameAssertions(): void {
+	// @ts-expect-error, the reader of an event has a length of its own
+	eventKey<{ length: number; x: number }>("Rope");
+	// @ts-expect-error, no plain property has this name
+	eventKey<{ __proto__: number }>("Rope");
+	// @ts-expect-error, a key without a schema refuses the name in the list
+	world.events.register(ErasedEvent, ["length", "x"]);
+}
+
+void eventFieldNameAssertions;
+void eventDefVarianceAssertions;
+void signalKeyAssertions;

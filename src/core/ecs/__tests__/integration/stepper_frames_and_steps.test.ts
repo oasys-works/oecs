@@ -67,6 +67,7 @@ describe.each([true, false])("SAFE-103, with a cancelFrame: %s", (cancel) => {
 		expect([0, 16, 32].map(w.frame)).toEqual([1, 1, 1]);
 	});
 
+	// contract: PHASE-11
 	it("runs one update for each frame after pause() and play()", () => {
 		const w = build({ cancel });
 		w.stepper.play();
@@ -78,6 +79,7 @@ describe.each([true, false])("SAFE-103, with a cancelFrame: %s", (cancel) => {
 		expect([16, 32, 48].map(w.frame)).toEqual([1, 1, 1]);
 	});
 
+	// contract: PHASE-11
 	it.each([
 		["pause and play", (s: FrameStepper) => (s.pause(), s.play()), 1],
 		["toggle twice", (s: FrameStepper) => (s.toggle(), s.toggle()), 1],
@@ -111,6 +113,7 @@ describe.each([true, false])("SAFE-103, with a cancelFrame: %s", (cancel) => {
 		expect([32, 48].map(w.frame)).toEqual([1, 1]);
 	});
 
+	// contract: PHASE-11
 	it("a frame that fires late, after its loop was replaced, runs nothing", () => {
 		const callbacks: Callback[] = [];
 		const w = build({
@@ -128,6 +131,7 @@ describe.each([true, false])("SAFE-103, with a cancelFrame: %s", (cancel) => {
 		expect(w.counts.updates).toBe(1);
 	});
 
+	// contract: PHASE-11
 	it("play() and pause() inside requestFrame leave one frame at most", () => {
 		let nested: (() => void) | null = null;
 		const due: Callback[] = [];
@@ -177,6 +181,7 @@ describe.each([true, false])("SAFE-103, with a cancelFrame: %s", (cancel) => {
 });
 
 describe("SAFE-103, the two options", () => {
+	// contract: PHASE-14
 	it("cancels a frame that waits with its own handle, and not one that has run", () => {
 		const w = build({ cancel: true });
 		w.stepper.play();
@@ -192,6 +197,7 @@ describe("SAFE-103, the two options", () => {
 		expect(w.cancelled.length).toBe(1);
 	});
 
+	// contract: PHASE-14
 	it("cancels the frame of a loop that ended inside requestFrame", () => {
 		let nested: (() => void) | null = null;
 		let due: object[] = [];
@@ -216,6 +222,7 @@ describe("SAFE-103, the two options", () => {
 		expect(due.length).toBe(0);
 	});
 
+	// contract: PHASE-14
 	it("gives your handle only to your cancelFrame", () => {
 		const host = globalThis as Record<string, unknown>;
 		const cancelGlobal = vi.fn();
@@ -286,6 +293,7 @@ describe("SAFE-105, the size of a step", () => {
 		expect(new Set(w.dts)).toEqual(new Set([size]));
 	});
 
+	// contract: WORLD-4
 	it.each(steps)("after a play() that left a part of a step, at %s s", (size) => {
 		const w = build({ maxDt: 10 }, size);
 		const clock = w.ecs["_store"].frameClock;
@@ -320,6 +328,7 @@ describe("SAFE-105, the size of a step", () => {
 		expect([w.stepper.fixedDt, w.dts.at(-1)]).toEqual([0.2, 0.2]);
 	});
 
+	// contract: PHASE-13
 	it("the first frame after play() uses it too, and maxDt limits only that frame", () => {
 		const w = build({ maxDt: 0.25 }, 1 / 3);
 		w.stepper.play();

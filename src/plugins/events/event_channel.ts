@@ -1,13 +1,11 @@
 /***
  * EventChannel, the events of one key that still wait for a reader.
  *
- * They are in three runs of rows: this update and the host after it, the update
- * before, and older events that only the fixed loop still gets. A signal is a
- * zero-field channel: it carries no payload, only a count.
+ * They are in three `EventRows`. `_now` has the events of this update and of the
+ * host after it, `_before` the ones of the update before, and `_older` the ones
+ * that only the fixed loop still gets. A signal is a channel without a field.
  *
- * A reader starts at the first event after its position. Most readers start
- * where the current update starts, and they share its rows. Another start gets
- * a copy of the rows from there, which every reader of that start shares.
+ * `event_registry.ts` owns the channels, and tells them when an update starts.
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -19,8 +17,7 @@ import { EventRows } from "./event_rows";
 const missingFieldError = (field: string): ECSError =>
 	new ECSError(ECS_ERROR.FIELD_NOT_REGISTERED, `emit: event field "${field}" missing from values`);
 
-/** Whether `values` holds `name`, and not only what every object or class has
- * under it: a member of `Object.prototype`, or the `constructor` of a class. */
+// contract: EVENT-11
 function holdsField(values: object, name: string): boolean {
 	if (!(name in values)) return false;
 	if (!(name in Object.prototype)) return true;
@@ -34,28 +31,20 @@ function holdsField(values: object, name: string): boolean {
 	return true;
 }
 
-/** The host never read this channel. */
 const NEVER = -1;
 
 export class EventChannel {
-	/** The registry lists this channel, because it holds events. */
 	public listed = false;
 	private _now: EventRows;
 	private _before: EventRows;
 	private readonly _older: EventRows;
-	/** The copies that readers of this update got. An emit goes to each one, so a
-	 * reader object that a run still holds shows it. */
 	private readonly _open: EventRows[] = [];
 	private readonly _spare: EventRows[] = [];
-	/** The number of the first event that the host did not read, and where the
-	 * reads of its run `_hostRun` start. */
 	private _hostRead = NEVER;
 	private _hostStart = 0;
 	private _hostRun = 0;
-	/** The newest tick that is gone for a reader outside a step, and in one. */
 	private _gone = 0;
 	private _goneInStep = 0;
-	// DEV-only: a getter that emits on this channel mixes its row with ours.
 	private _emitting = false;
 
 	constructor(
@@ -67,7 +56,6 @@ export class EventChannel {
 		this._older = new EventRows(fieldNames);
 	}
 
-	/** The events that wait. */
 	public get count(): number {
 		return this._older.count + this._before.count + this._now.count;
 	}
@@ -78,15 +66,17 @@ export class EventChannel {
 		const cols = now.columns;
 		if (DEV) {
 			for (let i = 0; i < names.length; i++) {
+				// contract: EVENT-11
 				if (!holdsField(values, names[i])) throw missingFieldError(names[i]);
 			}
+			// contract: EVENT-12
 			if (this._emitting) throw changedByGetterError("emit");
 			this._emitting = true;
 		}
 		try {
 			for (let i = 0; i < names.length; i++) cols[i].push(values[names[i]]);
 		} catch (error) {
-			// A getter threw. The columns before it are one row ahead of the rest.
+			// contract: EVENT-10
 			for (let i = 0; i < cols.length; i++) cols[i].length = now.count;
 			if (DEV) this._emitting = false;
 			throw error;
@@ -96,33 +86,32 @@ export class EventChannel {
 		if (this._open.length !== 0) this._showLast();
 	}
 
-	/** Emit a signal (zero-field event). */
 	public emitSignal(tick: number): void {
+		// contract: EVENT-11
 		if (DEV && this.fieldNames.length > 0) throw missingFieldError(this.fieldNames[0]);
 		this._now.add(tick);
 		if (this._open.length !== 0) this._showLast();
 	}
 
+	// contract: EVENT-7
 	private _showLast(): void {
 		const now = this._now;
 		for (let i = 0; i < this._open.length; i++) this._open[i].show(now, now.count - 1, now.count);
 	}
 
-	/** The events after `since`. */
+	// contract: EVENT-1, EVENT-2
 	public after(since: number): EventReader<any> {
-		// Most readers had the update before and nothing of this one.
 		const now = this._now;
 		if (since >= this._before.lastTick && since < now.firstTick) return now.reader;
 		return this._from(Math.max(this._before.first, this._indexAfter(since)));
 	}
 
-	/** The events after `since` for a reader in a step. `floor` is the start of
-	 * the last whole step before it. */
+	// contract: EVENT-1, EVENT-3
 	public afterInStep(since: number, floor: number): EventReader<any> {
 		return this._from(this._indexAfter(Math.max(since, floor)));
 	}
 
-	/** The events that the host did not read before its run `run`. */
+	// contract: EVENT-2, EVENT-6
 	public forHost(run: number): EventReader<any> {
 		if (this._hostRun !== run) {
 			this._hostRun = run;
@@ -132,7 +121,6 @@ export class EventChannel {
 		return this._from(Math.max(this._before.first, this._hostStart));
 	}
 
-	/** Events are gone that the host did not read, and it read before them. */
 	public hostMissed(): boolean {
 		return this._hostRead !== NEVER && this._hostRead < this._before.first;
 	}
@@ -162,6 +150,7 @@ export class EventChannel {
 		for (let i = 0; i < open.length; i++) if (open[i].first === start) return open[i].reader;
 
 		const before = this._before;
+		// contract: EVENT-9
 		let rows = before;
 		if (start !== before.first) {
 			rows = this._spare.pop() ?? new EventRows(this.fieldNames);
@@ -179,6 +168,7 @@ export class EventChannel {
 		const open = this._open;
 		while (open.length > 0) {
 			const rows = open.pop()!;
+			// contract: EVENT-9
 			if (rows === this._before) rows.cut(rows.count);
 			else {
 				rows.cut(0);
@@ -187,9 +177,7 @@ export class EventChannel {
 		}
 	}
 
-	/** An update starts, and a whole one ran after the events of the one before.
-	 * With fixed steps, an event of those waits on if it is after `step`, the start
-	 * of the last whole step, and not after `pause`. */
+	// contract: EVENT-2
 	public next(steps: boolean, step: number, pause: number): void {
 		this._close();
 		this._endOlder(steps, step);
@@ -198,6 +186,7 @@ export class EventChannel {
 		if (steps) {
 			const inBefore = before.upTo(step);
 			if (inBefore > 0) this._goneInStep = before.tickOf(inBefore - 1);
+			// contract: EVENT-3, EVENT-4
 			older.append(before, inBefore, Math.max(inBefore, before.upTo(pause)));
 		}
 		if (before.count > 0) this._gone = before.lastTick;
@@ -207,7 +196,7 @@ export class EventChannel {
 		this._number();
 	}
 
-	/** An update starts, and the one before threw. */
+	// contract: EVENT-2, EVENT-3
 	public joinHost(steps: boolean, step: number): void {
 		this._close();
 		this._endOlder(steps, step);
@@ -216,29 +205,29 @@ export class EventChannel {
 		this._number();
 	}
 
+	// contract: EVENT-3
 	private _endOlder(steps: boolean, step: number): void {
 		const older = this._older;
 		if (!steps) older.cut(0);
-		// A step starts after every event here, so it ends all of them or none.
 		else if (older.count > 0 && older.lastTick <= step) {
 			this._goneInStep = older.lastTick;
 			older.cut(0);
 		}
 	}
 
-	/** Older events wait for an update to start. A step can end them before it. */
 	public endOlder(step: number): void {
 		this._endOlder(true, step);
 		this._number();
 	}
 
+	// contract: EVENT-8
 	private _number(): void {
 		const before = this._before;
 		this._older.first = before.first - this._older.count;
 		this._now.first = before.first + before.count;
 	}
 
-	/** Drop what was emitted after `tick` in this update. */
+	// contract: EVENT-5
 	public dropAfter(tick: number): void {
 		this._close();
 		this._now.cut(this._now.upTo(tick));
@@ -249,6 +238,7 @@ export class EventChannel {
 		this._close();
 		for (const rows of this._rows()) rows.cut(0);
 		this._number();
+		// contract: EVENT-20
 		this._gone = 0;
 		this._goneInStep = 0;
 		if (this._hostRead !== NEVER) this._hostRead = this._now.first;
@@ -259,6 +249,7 @@ export class EventChannel {
 		return this._rows().flatMap((rows) => [...rows.ticks()]);
 	}
 
+	// contract: EVENT-15
 	public save(run: number): SavedEventChannel {
 		const { first } = this._before;
 		return {
@@ -270,8 +261,7 @@ export class EventChannel {
 		};
 	}
 
-	/** Take the state of `saved`, in the run `run` of the host. What went away
-	 * before the save does not count as missed. */
+	// contract: EVENT-15
 	public load(saved: SavedEventChannel, run: number, tick: (saved: number) => number): void {
 		this.clear();
 		this._loadRows(saved.rows, 0, tick);
@@ -281,7 +271,7 @@ export class EventChannel {
 		this._hostRun = saved.hostStart === null ? run - 1 : run;
 	}
 
-	/** The call that it returns puts back all that the channel is now. */
+	// contract: EVENT-19
 	public keep(): () => void {
 		const rows = this._rows().map((each) => each.save());
 		const { first } = this._older;

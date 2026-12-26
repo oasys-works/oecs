@@ -38,6 +38,7 @@ const pairNums = (pairs: readonly (readonly [EntityID, EntityID])[]): [number, n
 	pairs.map(([s, t]) => [s as number, t as number]);
 
 describe("relations canonical fold, single source of truth", () => {
+	// contract: RELATION-4
 	it("stateHash + pairsOf are insertion-order-independent for a multi relation", () => {
 		// World A and B hold identical logical content reached by different
 		// add orders. The canonical fold must make them hash + enumerate the same.
@@ -123,6 +124,7 @@ describe("relations canonical fold, single source of truth", () => {
 		]);
 	});
 
+	// contract: RELATION-10
 	it("compactRelations reclaims dead-target reverse entries without changing stateHash or pairsOf", () => {
 		const store = capStore({ deterministic: true });
 		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" });

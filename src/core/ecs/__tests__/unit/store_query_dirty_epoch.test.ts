@@ -27,6 +27,7 @@ const Position = ["x", "y"] as const;
 const Velocity = ["vx", "vy"] as const;
 
 describe("Store._query_dirty_epoch", () => {
+	// contract: QUERY-10
 	it("coalesces N immediate addComponent calls into zero epoch bumps once the target archetype is non-empty", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);

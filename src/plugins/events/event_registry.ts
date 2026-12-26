@@ -1,14 +1,10 @@
 /***
- * EventRegistry, the event channels and the clock that ends their events.
+ * EventRegistry, the event channels of a world and the clock that ends their events.
  *
- * Owns the `EventChannel` array (parallel, indexed by EventID), the
- * symbol-key → def map behind `eventKey` and `signalKey` registration, and the
- * list of the channels that hold events. The store holds this registry in its
- * events slot and calls it through the `EventHooks` seam.
- *
- * An event carries the change tick of its emit. The schedule and the observer
- * registry keep the tick at the end of each run. A reader passes the tick of its
- * previous run, and it gets the events above it.
+ * It holds a channel for each `EventID`, the map from the keys to these ids, and
+ * the list of the channels that hold events. `Store` has it in its events slot and
+ * calls it through `EventHooks`. `ECS` tells it when an update and a step start and
+ * end. `facade.ts` is its surface for the host.
  ***/
 
 import { unsafeCast } from "../../type_primitives";
@@ -39,7 +35,6 @@ const reservedFieldError = (field: string): ECSError =>
 		{ field }
 	);
 
-/** What the registry reads of the store. */
 export interface EventHost {
 	readonly changeTick: number;
 	advanceChangeTick(): number;
@@ -49,32 +44,21 @@ export interface EventHost {
 const NO_HOST: EventHost = { changeTick: 1, advanceChangeTick: () => 1, warn: () => {} };
 
 export class EventRegistry implements EventHooks {
-	// Parallel array indexed by EventID.
 	private readonly _channels: EventChannel[] = [];
-	// IDs of the channels that hold events, so an update walks only these.
 	private readonly _listed: number[] = [];
 	private _nextEventId = 0;
 
-	/** Grows at the start and at the end of an update: one value, one run of the host. */
 	private _hostRun = 0;
-	/** The previous update did not throw. */
 	private _whole = true;
-	/** The events after this tick are from a pause. */
 	private _pausedAfter = Infinity;
 	private _inStep = false;
 	private _stepStart = 0;
-	/** The change tick at the start of the last whole step, and of the last one
-	 * before the running step. */
 	private _lastStep = 0;
 	private _floor = 0;
-	/** DEV-only: for a step, the events up to here went away before a restore. */
 	private _goneBefore = 0;
 
-	// DEV-only: the channels that each reader was warned about.
 	private readonly _warned = DEV ? new WeakMap<object, Set<EventChannel>>() : null;
 
-	// any: type-erased. EventDef<F> phantom is lost in the map, recovered by
-	// callers via EventKey<F>
 	private readonly _defsByKey: Map<symbol, EventDef<any>> = new Map();
 
 	constructor(private readonly _host: EventHost = NO_HOST) {}
@@ -83,7 +67,9 @@ export class EventRegistry implements EventHooks {
 		fields: readonly (keyof S & string)[],
 		name = ""
 	): EventDef<S> {
+		// contract: EVENT-13
 		const names: string[] = [...fields];
+		// contract: EVENT-14, EVENT-22
 		for (const field of names) if (isReservedEventField(field)) throw reservedFieldError(field);
 		const id = asEventId(this._nextEventId++);
 		this._channels.push(new EventChannel(name, names));
@@ -117,6 +103,7 @@ export class EventRegistry implements EventHooks {
 
 	public hostReader<S extends EventShape<S>>(def: EventDef<S>): EventReader<S> {
 		const channel = this._channels[def as unknown as number];
+		// contract: EVENT-20
 		if (DEV && channel.hostMissed() && this._first(this, channel)) {
 			this._host.warn(
 				`ecs.events.read: events of '${channel.name}' are gone since the last read of the host. ` +
@@ -126,9 +113,9 @@ export class EventRegistry implements EventHooks {
 		return channel.forHost(this._hostRun) as EventReader<S>;
 	}
 
+	// contract: EVENT-20
 	public checkMissed(def: EventDef<any>, since: number, system: EventReaderName): void {
 		const channel = this._channels[def as unknown as number];
-		// No previous run.
 		if (since === 0) return;
 		const missed = this._inStep
 			? channel.missedInStep(Math.max(since, this._goneBefore), this._floor)
@@ -150,6 +137,7 @@ export class EventRegistry implements EventHooks {
 		return true;
 	}
 
+	// contract: EVENT-6
 	public beginUpdate(dt: number, steps: boolean): void {
 		this._hostRun++;
 		const channels = this._channels;
@@ -157,13 +145,15 @@ export class EventRegistry implements EventHooks {
 		let kept = 0;
 		for (let i = 0; i < listed.length; i++) {
 			const channel = channels[listed[i]];
+			// contract: EVENT-2
 			if (this._whole) channel.next(steps, this._lastStep, this._pausedAfter);
 			else channel.joinHost(steps, this._lastStep);
 			if (channel.count > 0) listed[kept++] = listed[i];
 			else channel.listed = false;
 		}
+		// contract: PRIMITIVE-9
 		while (listed.length > kept) listed.pop();
-		// After the walk, so what the update before a pause's end kept waits for a step.
+		// contract: EVENT-4
 		if (dt > 0) this._pausedAfter = Infinity;
 		else if (this._pausedAfter === Infinity) this._pausedAfter = this._host.changeTick;
 		this._whole = false;
@@ -177,13 +167,16 @@ export class EventRegistry implements EventHooks {
 
 	public endStep(): void {
 		this._inStep = false;
+		// contract: EVENT-3
 		this._lastStep = this._stepStart;
 	}
 
 	public endUpdate(whole: boolean): void {
+		// contract: EVENT-6
 		this._hostRun++;
 		this._inStep = false;
 		this._whole = whole;
+		// contract: EVENT-5
 		if (!whole) this.dropAfter(0);
 	}
 
@@ -205,6 +198,7 @@ export class EventRegistry implements EventHooks {
 		return n;
 	}
 
+	// contract: EVENT-19
 	public save(): () => void {
 		const { _hostRun, _whole, _pausedAfter, _lastStep, _floor } = this;
 		const channels = this._channels.map((channel) => channel.keep());
@@ -222,12 +216,12 @@ export class EventRegistry implements EventHooks {
 		});
 	}
 
-	/** Ticks go out as ranks among the ticks of the events, because the change
-	 * tick of another world says nothing about this one. */
+	// contract: EVENT-15, EVENT-16
 	public capture(
 		systems: readonly EventPosition[],
 		observers: readonly EventPosition[]
 	): SavedEvents {
+		// contract: EVENT-18
 		for (const id of this._listed) this._channels[id].endOlder(this._floor);
 		const ticks = [...new Set(this._listed.flatMap((id) => this._channels[id].ticks()))].sort(
 			(a, b) => a - b
@@ -262,7 +256,6 @@ export class EventRegistry implements EventHooks {
 		};
 	}
 
-	/** Take the events of a capture, or none. False when they are for another world. */
 	public restore(
 		saved: SavedEvents | null,
 		systems: readonly EventPosition[],
@@ -274,22 +267,26 @@ export class EventRegistry implements EventHooks {
 		this._lastStep = base;
 		this._floor = base;
 		this._goneBefore = base;
+		// contract: EVENT-17
 		this._pausedAfter = Infinity;
 		if (saved === null) return true;
 
 		const list = (names: readonly string[]): string => JSON.stringify(names);
 		const shape = ({ name, fields }: { name: string; fields: readonly string[] }): string =>
 			list([name, ...fields]);
+		// contract: EVENT-17, SYSTEM-15
 		const same =
 			list(saved.systems.map(({ key }) => key)) === list(systems.map(({ key }) => key)) &&
 			list(saved.channels.map(shape)) ===
 				list(this._channels.map(({ name, fieldNames }) => shape({ name, fields: fieldNames })));
 		if (!same) return saved.ranks === 0;
 
+		// contract: EVENT-15, EVENT-16
 		for (let i = 0; i < saved.ranks; i++) this._host.advanceChangeTick();
 		const tick = (rank: number): number => base + rank;
 		this._lastStep = tick(saved.lastStep);
 		this._floor = tick(saved.floor);
+		// contract: EVENT-20
 		this._goneBefore = this._floor;
 		if (saved.pausedAfter !== null) this._pausedAfter = tick(saved.pausedAfter);
 		saved.channels.forEach((channel, id) => {
@@ -300,6 +297,7 @@ export class EventRegistry implements EventHooks {
 			position.put(rank === null ? 0 : tick(rank));
 		systems.forEach((system, i) => put(system, saved.systems[i].rank));
 
+		// contract: OBSERVER-15
 		const byKey = new Map<string, (number | null)[]>();
 		for (const { key, rank } of saved.observers) byKey.set(key, [...(byKey.get(key) ?? []), rank]);
 		const live = new Map<string, EventPosition[]>();
@@ -327,7 +325,6 @@ export class EventRegistry implements EventHooks {
 		return def;
 	}
 
-	// any: type-erased, caller recovers F from EventKey<F>
 	public defByKey(key: symbol): EventDef<any> {
 		const def = this._defsByKey.get(key);
 		if (def === undefined) {

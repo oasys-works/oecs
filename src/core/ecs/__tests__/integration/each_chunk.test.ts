@@ -59,6 +59,7 @@ describe("Query.forEachColumns", () => {
 		expect(chunks).toBe(1);
 	});
 
+	// contract: CHANGE-1
 	it("cols.mut stamps the change tick, cols.read does not", () => {
 		const { world, Pos, Vel, q } = moveWorld(4);
 		// The change tick advances on every run, so two updates carry it past the
@@ -153,6 +154,7 @@ describe("Query.forEachColumns", () => {
 		expect(vals).toEqual([10, 10, 11, 11, 11, 11]);
 	});
 
+	// contract: QUERY-11
 	it("is re-entrancy-safe: a nested forEachColumns on the same query keeps the outer cursor", () => {
 		const world = new ECS({ memory: { columnCapacity: 16 } });
 		const Pos = world.registerComponent({ x: "f64" });
@@ -223,5 +225,25 @@ describe("Query.forEachColumns", () => {
 		world.addSystems(SCHEDULE.UPDATE, good);
 		world.startup();
 		expect(() => world.update(0)).not.toThrow();
+	});
+
+	// contract: QUERY-11
+	it("a nested changed() walk keeps the outer cursor", () => {
+		const world = new ECS({ memory: { columnCapacity: 16 } });
+		const Pos = world.registerComponent({ x: "f64" });
+		const Tag = world.registerTag();
+		world.spawnBundle(Pos({ x: 1 }), Tag);
+		world.spawnBundle(Pos({ x: 2 }));
+		const q = world.query(Pos).changed(Pos);
+		const pairs: number[][] = [];
+		q.forEachColumns((cols) => {
+			const before = cols.read(Pos).x[0];
+			q.forEachColumns((inner) => void inner.read(Pos));
+			pairs.push([before, cols.read(Pos).x[0]]);
+		});
+		expect(pairs.sort((a, b) => a[0] - b[0])).toEqual([
+			[1, 1],
+			[2, 2]
+		]);
 	});
 });

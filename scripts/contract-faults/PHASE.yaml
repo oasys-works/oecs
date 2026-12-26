@@ -1,0 +1,208 @@
+PHASE-1:
+  - file: src/core/ecs/schedule.ts
+    from: (a, b) => a.insertionOrder - b.insertionOrder,
+    to: (a, b) => b.insertionOrder - a.insertionOrder,
+  - file: src/core/ecs/schedule.ts
+    from: if (other !== node && inLoop.has(other)) edges.get(node)!.push(other);
+    to: ""
+PHASE-2:
+  - file: src/core/ecs/schedule.ts
+    from: startup.after.push(preStartup);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: postStartup.after.push(startup);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: update.after.push(preUpdate);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: postUpdate.after.push(update);
+    to: ""
+PHASE-3:
+  - file: src/core/ecs/schedule.ts
+    from: if (other !== node && inLoop.has(other)) edges.get(other)!.push(node);
+    to: if (other !== node) edges.get(other)!.push(node);
+PHASE-4:
+  - file: src/core/ecs/schedule.ts
+    from: if (node.owner !== this) {
+    to: if (false) {
+PHASE-5:
+  - file: src/core/ecs/schedule.ts
+    from: return this._fixedSystemCount > 0;
+    to: return this._fixedOrder.length > 0;
+  - file: src/core/ecs/schedule.ts
+    from: if (phase.loop === "fixed") this._fixedSystemCount--;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: if (this._schedule.hasFixedSystems()) {
+    to: if (true) {
+PHASE-6:
+  - file: src/core/ecs/schedule.ts
+    from: if (this._startupDone.has(order[i])) continue;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
+    to: if (descriptor.onAdded === undefined) continue;
+  - file: src/core/ecs/ecs.ts
+    from: |
+      				this._onAddedDone.add(descriptor);
+    to: ""
+PHASE-7:
+  - file: src/core/ecs/schedule.ts
+    from: const run = ctx.advanceChangeTick();
+    to: const run = ctx.changeTick;
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      // contract: PHASE-7
+      		ctx.advanceChangeTick();
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      		this._deferred.abandon();
+      		// contract: PHASE-7
+      		this.advanceChangeTick();
+    to: "\t\tthis._deferred.abandon();
+
+      \t\t// contract: PHASE-7
+
+      \t\t"
+  - file: src/core/ecs/store.ts
+    from: |
+      		this._stampSparseRestored(this.advanceChangeTick());
+      		// contract: PHASE-7
+      		this.advanceChangeTick();
+    to: |
+      		this._stampSparseRestored(this.advanceChangeTick());
+      		// contract: PHASE-7
+  - file: src/core/ecs/store.ts
+    from: |
+      		}
+      		// contract: PHASE-7
+      		this.advanceChangeTick();
+    to: |
+      		}
+      		// contract: PHASE-7
+PHASE-8:
+  - file: src/core/ecs/schedule.ts
+    from: this._lastRunTicks[slots[i]] = ctx.changeTick;
+    to: this._lastRunTicks[slots[i]] = run;
+  - file: src/core/ecs/schedule.ts
+    from: this._lastRunTicks[slots[i]] = ctx.changeTick;
+    to: this._lastRunTicks[slots[i]] = run - 1;
+PHASE-9:
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      this._runPhase(order[i], ctx, deltaTime);
+      			}
+      		} finally {
+      			ctx.lastRunTick = callerTick;
+    to: |-
+      this._runPhase(order[i], ctx, deltaTime);
+      			}
+      		} finally {
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      this._runPhase(order[i], ctx, fixedDt);
+      			}
+      		} finally {
+      			ctx.lastRunTick = callerTick;
+    to: |-
+      this._runPhase(order[i], ctx, fixedDt);
+      			}
+      		} finally {
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		this._ctx.lastRunTick = this._updateEndTick;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: this._updateEndTick = this._store.advanceChangeTick() - 1;
+    to: this._updateEndTick = this._store.advanceChangeTick();
+PHASE-10:
+  - file: src/core/ecs/run_condition.ts
+    from: "evaluate: (ctx) => (ctx.ecsTick - phase) % n === 0"
+    to: "evaluate: ((count) => () => (count++ - phase) % n === 0)(0)"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: clock.nextTick = host.clock.nextTick;
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "\t\t\tclock: this._host.frameClock()"
+    to: "\t\t\tclock: { nextTick: 0, accumulator: this._host.frameClock().accumulator }"
+PHASE-11:
+  - file: src/core/ecs/frame_stepper.ts
+    from: if (this._loop === loop) this._runFrame(loop, timestampMs);
+    to: if (this._loop !== null) this._runFrame(loop, timestampMs);
+  - file: src/core/ecs/frame_stepper.ts
+    from: if (this._loop === loop) this._requestNextFrame(loop);
+    to: if (this._loop !== null) this._requestNextFrame(this._loop);
+PHASE-12:
+  - file: src/core/ecs/frame_stepper.ts
+    from: |-
+      if (this._loop === loop) this._requestNextFrame(loop);
+      		} catch (error) {
+      			this.pause();
+    to: |-
+      if (this._loop === loop) this._requestNextFrame(loop);
+      		} catch (error) {
+PHASE-13:
+  - file: src/core/ecs/frame_stepper.ts
+    from: "this._lastTimestampMs === null ? this.fixedDt : (timestampMs"
+    to: "this._lastTimestampMs === null ? 0 : (timestampMs"
+  - file: src/core/ecs/frame_stepper.ts
+    from: this._ecs.update(validateDt("dt", dt));
+    to: this._ecs.update(Math.min(validateDt("dt", dt), this._maxDt));
+  - file: src/core/ecs/frame_stepper.ts
+    from: Math.min(validateDt("dt", rawDt), this._maxDt)
+    to: validateDt("dt", rawDt)
+PHASE-14:
+  - file: src/core/ecs/frame_stepper.ts
+    from: if (waiting) this._cancelFrame?.(handle);
+    to: ""
+  - file: src/core/ecs/frame_stepper.ts
+    from: if (waiting) this._cancelFrame?.(handle);
+    to: this._cancelFrame?.(handle);
+  - file: src/core/ecs/frame_stepper.ts
+    from: |-
+      if (this._loop !== loop) {
+      			this._cancelFrame?.(handle);
+      			return;
+      		}
+    to: ""
+  - file: src/core/ecs/frame_stepper.ts
+    from: |-
+      (options.requestFrame === undefined
+      				? frameGlobal.cancelAnimationFrame?.bind(globalThis)
+      				: undefined);
+    to: frameGlobal.cancelAnimationFrame?.bind(globalThis);
+PHASE-15:
+  - file: src/core/ecs/ecs.ts
+    from: keptTick = this._store.advanceChangeTick() - 1;
+    to: keptTick = 0;
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      				this._store.beginFrame();
+      				keepEvents();
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: if (events !== null) events.dropAfter(keptTick);
+    to: ""
+PHASE-16:
+  - file: src/core/ecs/ecs.ts
+    from: this._updateEndTick = this._store.advanceChangeTick() - 1;
+    to: this._updateEndTick = this._store.changeTick;
+PHASE-17:
+  - file: src/core/ecs/ecs.ts
+    from: this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
+    to: |-
+      try {
+      						this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
+      					} catch (error) {
+      						clock.accumulator += this._fixedTimestep;
+      						throw error;
+      					}
+  - file: src/core/ecs/ecs.ts
+    from: this._store.tick = clock.nextTick;
+    to: this._store.tick = clock.nextTick++;
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			clock.nextTick++;
+    to: ""

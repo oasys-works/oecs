@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heapAfterGc } from "../../../core/ecs/__tests__/memory_helpers";
+import { bytesAllocatedIn, heapAfterGc } from "../../../core/ecs/__tests__/memory_helpers";
 import { DEV } from "../../../dev_flag";
 import { SparseMap } from "../../sparse_map/sparse_map";
 import { SparseSet } from "../sparse_set";
@@ -173,6 +173,7 @@ describe.each(KINDS)("SAFE-110 a loop that deletes, %s", (_name, make) => {
 		expect(seen).toEqual(keys.order());
 	});
 
+	// contract: PRIMITIVE-4
 	it("random programs: each item that is there at its turn comes once", () => {
 		for (let seed = 1; seed <= 600; seed++) {
 			const rand = random(seed);
@@ -256,6 +257,7 @@ describe("SAFE-110 an iterator used by hand", () => {
 		expect(sorted(seen)).toEqual(upTo(6));
 	});
 
+	// contract: PRIMITIVE-4
 	it.each(iterators)("%s: stays at the end, and can be spread", (_name, open) => {
 		const { at, keys } = open(3);
 		expect(sorted([...(at as unknown as Iterable<number>)])).toEqual(upTo(3));
@@ -298,6 +300,7 @@ describe("SAFE-110 a loop that ends early", () => {
 		expect(open(map)).toBe(0);
 	});
 
+	// contract: PRIMITIVE-5
 	it("an iterator that nobody finishes doesn't collect the deletes", async () => {
 		const set = new SparseSet();
 		for (const key of upTo(5)) set.add(key);
@@ -312,6 +315,51 @@ describe("SAFE-110 a loop that ends early", () => {
 		const before = await heapAfterGc();
 		churn(100_000);
 		expect((await heapAfterGc()) - before).toBeLessThan(500_000);
+	});
+});
+
+describe("the memory of a loop", () => {
+	// contract: PRIMITIVE-6
+	it("lets go of the deletes it has read while moved members still wait", async () => {
+		const set = new SparseSet();
+		for (const key of upTo(4000)) set.add(key);
+		const at = set[Symbol.iterator]();
+		for (let i = 0; i < 2000; i++) at.next();
+		for (const key of upTo(2000)) set.delete(key);
+		const step = (n: number) => {
+			for (let i = 0; i < n; i++) {
+				expect(at.next().done).toBe(false);
+				for (let k = 0; k < 200; k++) {
+					set.add(9000);
+					set.delete(9000);
+				}
+			}
+		};
+		step(100);
+		const before = await heapAfterGc();
+		step(1000);
+		expect((await heapAfterGc()) - before).toBeLessThan(2_000_000);
+		expect(at.next().done).toBe(false);
+	});
+
+	// contract: PRIMITIVE-12
+	it("a warm loop over a SparseSet allocates nothing for a step", async () => {
+		const set = new SparseSet();
+		for (const key of upTo(100)) set.add(key);
+		const warmLoop = () => {
+			let sum = 0;
+			for (const key of set as Iterable<number>) sum ^= key;
+			return sum;
+		};
+		for (let round = 0; round < 4; round++) {
+			for (let i = 0; i < 20_000; i++) warmLoop();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		const runs = 300;
+		const bytes = await bytesAllocatedIn(["warmLoop", "next"], () => {
+			for (let i = 0; i < runs; i++) warmLoop();
+		});
+		expect(bytes / (runs * 100)).toBeLessThan(10);
 	});
 });
 

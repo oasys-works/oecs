@@ -1,0 +1,246 @@
+RESTORE-1:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: const sparse = this._checkSparse(sections.sparse);
+    to: |-
+      this._loadRows(saved, this._host.archetypesFor(saved.archetypes.map((a) => a.mask), saved.archetypes.map((a) => a.ids.length), saved.generations.length) as number[]);
+      		const sparse = this._checkSparse(sections.sparse);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		const ids = this._host.archetypesFor(
+    to: |
+      		this._host.archetypes().forEach((a) => a.loadRows(undefined));
+      		const ids = this._host.archetypesFor(
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		const checked = this._checkSparse(sections);
+    to: |
+      		for (const store of this._host.sparseStores()) store.loadMembers(undefined);
+      		const checked = this._checkSparse(sections);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: provider.validate(entries[i].bytes);
+    to: void 0;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		const events = sections.events === null ? null : parseSavedEvents(sections.events);
+    to: |
+      		this._host.restoreEvents(null);
+      		const events = sections.events === null ? null : parseSavedEvents(sections.events);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |-
+      		const order =
+      			sections.order === null ? null
+    to: |-
+      		this._host.setTick(host.tick + 1);
+      		const order =
+      			sections.order === null ? null
+RESTORE-2:
+  - file: src/plugins/snapshots/visit_order.ts
+    from: "\t\tif (off + words * 4 > bytes.byteLength)"
+    to: "\t\tif (off + words * 4 < 0)"
+  - file: src/plugins/snapshots/visit_order.ts
+    from: "\tif (off !== bytes.byteLength) {"
+    to: "\tif (off > bytes.byteLength) {"
+  - file: src/plugins/snapshots/saved_events.ts
+    from: check(at + n <= bytes.byteLength, `truncated, ${what} needs ${n} bytes at ${at}`);
+    to: check(n >= 0, `truncated, ${what} needs ${n} bytes at ${at}`);
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: "throw new ECSRestoreError(`dense section layout is corrupt or truncated: ${why}`);"
+    to: "throw e instanceof RangeError ? e : new ECSRestoreError(why);"
+  - file: src/plugins/snapshots/resume.ts
+    from: if (!(clock.accumulator >= 0) || clock.accumulator === Infinity) {
+    to: if (clock.accumulator < 0) {
+  - file: src/plugins/snapshots/resume.ts
+    from: "\tif (off !== end) {"
+    to: "\tif (off > end) {"
+  - file: src/plugins/snapshots/resume.ts
+    from: "\tif (total !== bytes.byteLength) {"
+    to: "\tif (total > bytes.byteLength) {"
+  - file: src/plugins/snapshots/resume.ts
+    from: "\tif (total !== bytes.byteLength) {"
+    to: "\tif (total < bytes.byteLength) {"
+  - file: src/plugins/snapshots/resume.ts
+    from: 'const utf8Decoder = new TextDecoder("utf-8", { fatal: true });'
+    to: const utf8Decoder = new TextDecoder("utf-8");
+  - file: src/plugins/snapshots/resume.ts
+    from: "\tif (at !== bytes.byteLength) {"
+    to: "\tif (at > bytes.byteLength) {"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "throw new ECSRestoreError(`storage '${provider.name}' refused its section: ${why}`);"
+    to: "throw new Error(`storage '${provider.name}' refused its section: ${why}`);"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (8 + sparseLen + relLen !== bytes.byteLength) {
+    to: if (8 + sparseLen + relLen > bytes.byteLength) {
+RESTORE-3:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (entityArchetypes[i] !== UNASSIGNED) entityArchetypes[i] = ids[entityArchetypes[i]];
+    to: if (entityArchetypes[i] !== UNASSIGNED) entityArchetypes[i] = entityArchetypes[i] + 1;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "\t\t) as number[];"
+    to: "\t\t).map((_, i) => i + 1);"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: this._host.regionBytes().forEach((live, i) => live.set(regions[i]));
+    to: void regions;
+RESTORE-4:
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: |
+      saved.typeTag !== type
+    to: |
+      saved.typeTag < 0
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: "\tif (columns.length !== desc.columns.length) {"
+    to: "\tif (columns.length < 0) {"
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (savedLimit !== limit || capacity > MAX_INDEX + 1) {
+    to: if (capacity > MAX_INDEX + 1) {
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: for (let i = 0; same && i < live.length; i++) same = entries[i].name === live[i].name;
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (sizes(saved) !== sizes(live)) {
+    to: if (saved.length !== live.length) {
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (sizes(saved) !== sizes(live)) {
+    to: if (saved.length < live.length) {
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: |-
+      		return refuse(
+      			`archetype ${desc.archetypeId} holds a component
+    to: |-
+      		return [].concat(
+      			`archetype ${desc.archetypeId} holds a component
+RESTORE-5:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		this._loadRows(saved, ids);
+    to: |
+      		for (const { provider, bytes: own } of storageSections) provider.restore!(own);
+      		if (ids.length >= 0) storageSections.length = 0;
+      		this._loadRows(saved, ids);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: provider.validate(entries[i].bytes);
+    to: void 0;
+RESTORE-6:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "\t\t\tif (storages[i].capture === undefined) {"
+    to: |-
+      			if (storages[i].capture === undefined) continue;
+      			if (storages[i].name === "") {
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (provider.capture === undefined) continue;
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: if (capture !== undefined) continue;
+    to: if (name !== "" || capture !== undefined) continue;
+RESTORE-7:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "freeIndices: this._allocator.snapshotFreeIndices(),"
+    to: "freeIndices: this._allocator.snapshotFreeIndices().sort((x, y) => x - y),"
+RESTORE-8:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: clock.accumulator = host.clock.accumulator;
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "\t\t\tclock: this._host.frameClock()"
+    to: "\t\t\tclock: { nextTick: this._host.frameClock().nextTick, accumulator: 0 }"
+RESTORE-9:
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (generation < 0 || generation > MAX_LIVE_GENERATION)
+    to: if (generation < 0)
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: "\tif (alive !== host.entityAliveCount) {"
+    to: "\tif (alive < 0) {"
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (index >= archetypes.length || archetypes[index] !== UNASSIGNED || seen[index] === 1)
+    to: if (index >= archetypes.length || archetypes[index] !== UNASSIGNED)
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (index >= archetypes.length || archetypes[index] !== UNASSIGNED || seen[index] === 1)
+    to: if (index >= archetypes.length || seen[index] === 1)
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (masks.size !== descriptors.length) refuse("two archetypes hold the same components");
+    to: ""
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (ids === undefined || (!rowless && ids[row] !== UNASSIGNED)) {
+    to: if (ids === undefined) {
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (placed !== rows) refuse(`the snapshot has ${rows} rows and ${placed} entities in them`);
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "!order.members.every((list, s) => same(list, sparse.members[s]))"
+    to: "!order.members.every((list, s) => same(list, list) && s >= 0)"
+RESTORE-10:
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: return new Int32Array(dense.slice(at, at + issued * 4).buffer);
+    to: return new Int32Array(dense.buffer, dense.byteOffset + at, issued);
+RESTORE-11:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "if (end === 0 || end >= bytes.byteLength) return { sections: bytes, generations: null };"
+    to: "if (end === 0) return { sections: bytes, generations: null };"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: const same = saved === null || saved.getUint32(at, true) === gens[index];
+    to: const same = true;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: view.setUint32(at, gens[index], true);
+    to: view.setUint32(at, gens[index] + 1, true);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: const alive = index < this._allocator.highWater && archetypes[index] !== UNASSIGNED;
+    to: const alive = archetypes.length > 0;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		this._checkMembersAlive(checked.members, generations);
+    to: ""
+RESTORE-12:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: this._host.publishRowCounts();
+    to: ""
+RESTORE-13:
+  - file: src/plugins/snapshots/transaction.ts
+    from: Object.assign(host.frameClock(), { nextTick, accumulator });
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: |
+      			scheduling();
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: host.regionBytes().map((bytes) => bytes.slice());
+    to: host.regionBytes();
+  - file: src/plugins/snapshots/transaction.ts
+    from: for (const [storage, bytes] of storages) attempt(() => storage.restore!(bytes));
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: "stores[i].loadMembers(i < sparseCount ? this._members[i] : undefined);"
+    to: "if (i < 0) stores[i].loadMembers(i < sparseCount ? this._members[i] : undefined);"
+  - file: src/plugins/snapshots/transaction.ts
+    from: allocator.restoreHostState(free, aliveCount);
+    to: allocator.restoreHostState(free.reverse(), aliveCount);
+  - file: src/plugins/snapshots/transaction.ts
+    from: host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
+    to: void regions;
+RESTORE-14:
+  - file: src/plugins/snapshots/transaction.ts
+    from: host.rowCapacities(this._rowCapacities);
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: const moved = host.shrinkColumns(this._rowCapacities);
+    to: const moved = false;
+RESTORE-15:
+  - file: src/plugins/snapshots/transaction.ts
+    from: if (moved) attempt(host.notifyLayoutMoved);
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: |-
+      				} catch (err) {
+      					failed.push(err);
+    to: |-
+      				} catch (err) {
+      					if (failed.length >= 0) throw err;
+      					failed.push(err);
+  - file: src/plugins/snapshots/transaction.ts
+    from: if (failed.length === 0) throw err;
+    to: if (failed.length >= 0) throw err;
+RESTORE-16:
+  - file: src/plugins/snapshots/transaction.ts
+    from: "\t\tif (this._active) {"
+    to: "\t\tif (this._active && DEV === undefined) {"
+  - file: src/plugins/snapshots/transaction.ts
+    from: "\t\t\tthis._active = false;"
+    to: "\t\t\tthis._active = this._rows.length < 0 || this._active;"

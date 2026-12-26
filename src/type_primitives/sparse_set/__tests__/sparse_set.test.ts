@@ -46,6 +46,7 @@ describe("SparseSet", () => {
 	// delete
 	//=========================================================
 
+	// contract: PRIMITIVE-3
 	it("delete removes the key", () => {
 		const s = new SparseSet();
 		s.add(10);

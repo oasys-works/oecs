@@ -30,6 +30,7 @@ function system(world: World, phase: SCHEDULE, fn: (ctx: SystemContext, dt: numb
 
 describe("seam: host to frame", () => {
 	for (const bad of [NaN, -1, -STEP, Infinity, -Infinity]) {
+		// contract: WORLD-2
 		it(`update(${bad}) throws and leaves the world and its clock as they were`, () => {
 			const world = makeWorld();
 			let steps = 0;
@@ -106,6 +107,7 @@ describe("seam: frame to fixed loop", () => {
 });
 
 describe("seam: system to system, and phase to phase", () => {
+	// contract: DEFER-1
 	it("a field write is visible at once, a command only after the phase", () => {
 		const world = makeWorld();
 		const P = world.registerComponent({ x: "i32" });
@@ -254,6 +256,7 @@ describe("seam: capture and restore", () => {
 		expect(run()).toEqual(first);
 	}
 
+	// contract: RESTORE-8
 	it("a replay takes its fixed steps on the same frames", () => {
 		const { world, P, e } = counted();
 		system(world, SCHEDULE.FIXED_UPDATE, (ctx) => {
@@ -263,6 +266,7 @@ describe("seam: capture and restore", () => {
 		replayMatches(world, () => world.getField(e, P, "x"), STEP * 0.625, 3);
 	});
 
+	// contract: RESTORE-8
 	it("restore returns fixedAlpha to its captured value", () => {
 		const { world } = counted();
 		system(world, SCHEDULE.FIXED_UPDATE, () => {});
@@ -281,6 +285,7 @@ describe("seam: capture and restore", () => {
 		replayMatches(world, () => world.getField(e, P, "t"), STEP, 3);
 	});
 
+	// contract: PHASE-10
 	it("a replay runs a runEveryNTicks system on the same frames", () => {
 		const { world, P, e } = counted();
 		const sys = world.registerSystem({
@@ -322,6 +327,7 @@ describe("seam: capture and restore", () => {
 		}
 	});
 
+	// contract: DEFER-19
 	it("capture throws while a command is pending, and works after flush", () => {
 		const { world, P, e } = counted();
 		const Q = world.registerComponent({ y: "i32" });
@@ -391,6 +397,7 @@ describe("seam: capture and restore", () => {
 		expect(world.events.read(K).length).toBe(0);
 	});
 
+	// contract: CHANGE-4
 	it("an onSet observer does not report a write that restore undid", () => {
 		const { world, P, e } = counted();
 		const seen: number[] = [];
@@ -463,6 +470,7 @@ describe("seam: a frame that throws", () => {
 		return { world, P, q, landed };
 	}
 
+	// contract: QUERY-10
 	it("a cached query agrees with the entities after a flush hits the memory cap", () => {
 		const { world, P, q, landed } = cappedFlush();
 		const matched: EntityID[] = [];
@@ -525,6 +533,7 @@ describe("seam: a frame that throws", () => {
 		expect(world.getField(e, P, "x")).toBe(1);
 	});
 
+	// contract: DEFER-16
 	it("every committed add reaches the observer when one callback throws", () => {
 		const world = makeWorld();
 		const P = world.registerComponent({ x: "i32" });
@@ -571,5 +580,28 @@ describe("seam: command order inside one phase", () => {
 		world.update(STEP);
 		expect(world.hasComponent(e, P)).toBe(true);
 		expect(world.getField(e, P, "x")).toBe(7);
+	});
+});
+
+describe("seam: a restore over commands that wait", () => {
+	// contract: DEFER-19
+	it("drops a command that an observer queued after the last flush", () => {
+		const world = ECS.create({ deterministic: true, plugins: [snapshots(), observers()] });
+		const P = world.registerComponent({ x: "i32" });
+		const Q = world.registerComponent({ y: "i32" });
+		const e = world.spawn(world.template(P({ x: 1 })));
+		world.observe(P, {
+			onSet: (id, ctx) => void ctx.commands.add(id, Q, { y: 5 }),
+			granularity: "entity",
+			access: { reads: [P], writes: [Q] }
+		});
+		world.startup();
+		world.update(STEP);
+		const save = world.snapshots.capture();
+		world.setField(e, P, "x", 2);
+		world.update(STEP);
+		world.snapshots.restore(save);
+		world.update(STEP);
+		expect([world.getField(e, P, "x"), world.hasComponent(e, Q)]).toEqual([1, false]);
 	});
 });

@@ -79,6 +79,7 @@ async function attach(ecs: WorkersPlugin, count: number) {
 }
 
 describe("the row threshold", () => {
+	// contract: BACKEND-1
 	it("runs fn below it and the kernel above it", async () => {
 		const below = integrateWorld(512, 1_000_000, "markKernel");
 		await attach(below.ecs, 2);
@@ -111,6 +112,7 @@ describe("the row threshold", () => {
 });
 
 describe("a system registered after the attach", () => {
+	// contract: WORKER-6
 	it("runs fn until the workers hold its kernel, then runs the kernel", async () => {
 		const world = buildWorld({ entities: 512, backing: "shared" });
 		const { ecs, Pos, Vel, Frozen } = world;
@@ -180,6 +182,7 @@ describe("the join stamp", () => {
 		expect(seen).toBe(matched);
 	});
 
+	// contract: CHANGE-10, WORKER-24
 	it("fires an entity-level onSet for the rows the kernel wrote", async () => {
 		const world = ECS.create({
 			deterministic: true,

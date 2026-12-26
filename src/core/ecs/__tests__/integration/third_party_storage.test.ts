@@ -157,6 +157,7 @@ describe("a plugin store, registered through the host", () => {
 		}
 	});
 
+	// contract: ENTITY-10
 	it("purges every store that purges, on both paths, not the first alone", () => {
 		const w = world();
 		const one = w.aos.define("one", ["x"]);
@@ -267,6 +268,7 @@ describe("the digest folds a plugin store", () => {
 		expect(a.snapshots.stateHash()).toBe(b.snapshots.stateHash());
 	});
 
+	// contract: HASH-8
 	it("moves the digest for a store whose hash folds no word", () => {
 		const bare = ECS.create({ deterministic: true, plugins: [snapshots()] });
 		const w = ECS.create({
@@ -276,6 +278,7 @@ describe("the digest folds a plugin store", () => {
 		expect(w.snapshots.stateHash()).not.toBe(bare.snapshots.stateHash());
 	});
 
+	// contract: HASH-8
 	it("keeps one word apart from the store that folded it", () => {
 		// Two stores fold the same one word between them. Only the position of
 		// each store tells the two worlds apart.
@@ -346,6 +349,7 @@ describe("the world snapshot carries a plugin store", () => {
 		expect(dst.kin.members()).toEqual(src.kin.members());
 	});
 
+	// contract: RESTORE-5
 	it("restores the store after the world, so the store reads the restored entities", () => {
 		const w = ECS.create({ deterministic: true, plugins: [snapshots()] });
 		const e = w.spawn();
@@ -365,6 +369,7 @@ describe("the world snapshot carries a plugin store", () => {
 		expect(seen).toEqual([true]);
 	});
 
+	// contract: RESTORE-6
 	it("refuses a restore into a world whose store supplies no capture", () => {
 		const data = new Map<EntityID, string>();
 		const w = ECS.create({
@@ -410,6 +415,7 @@ describe("the world snapshot carries a plugin store", () => {
 		}
 	});
 
+	// contract: RESTORE-4
 	it("refuses stores registered in another order", () => {
 		const a = world();
 		a.aos.define("one", ["x"]);
@@ -435,6 +441,7 @@ describe("the world snapshot carries a plugin store", () => {
 		);
 	});
 
+	// contract: RESTORE-1, RESTORE-2, RESTORE-5
 	it("carries a store's own refusal as an ECSRestoreError, with the world untouched", () => {
 		const { w, kin, es } = scene();
 		const bytes = w.snapshots.capture();
@@ -576,6 +583,7 @@ describe("an access domain holds a system to its declaration", () => {
 		);
 	});
 
+	// contract: ACCESS-1
 	it("lets a declared writer read too", () => {
 		const { w, kin, e } = setup();
 		w.addSystems(
@@ -594,6 +602,7 @@ describe("an access domain holds a system to its declaration", () => {
 		expect(kin.get(e, "x")).toBe(2);
 	});
 
+	// contract: ACCESS-8
 	it("keys on identity, so a second domain of one name authorises nothing", () => {
 		const { w, kin, e } = setup();
 		const twin = accessDomain("kin");
@@ -612,6 +621,7 @@ describe("an access domain holds a system to its declaration", () => {
 		expect(() => run(w)).toThrow(/performed read on access domain 'kin'/);
 	});
 
+	// contract: ACCESS-2
 	it("passes an exclusive system and a call outside every system", () => {
 		const { w, kin, e } = setup();
 		w.addSystems(
@@ -643,6 +653,7 @@ describe("an access domain holds a system to its declaration", () => {
 		expect(() => run(w)).toThrow(/performed read on access domain 'kin'/);
 	});
 
+	// contract: ACCESS-5
 	it("holds a run condition to domainReads, and never lets it write", () => {
 		const cases = [
 			{ label: "declared", declare: true, write: false, fault: null },
@@ -682,6 +693,7 @@ describe("an access domain holds a system to its declaration", () => {
 		}
 	});
 
+	// contract: ACCESS-6
 	it("carries domainReads through a condition combinator", () => {
 		const { w, kin, e } = setup();
 		const reads: RunCondition = {
@@ -735,5 +747,25 @@ describe("an access domain holds a system to its declaration", () => {
 				expect(() => run(w)).toThrow(/performed write on access domain 'kin'/);
 			}
 		}
+	});
+});
+
+describe("the place of a plugin store in the digest", () => {
+	// contract: HASH-8
+	it("tells two worlds apart when another store of the list has no hash", () => {
+		const hashOf = (first: boolean) => {
+			const hash: StorageProvider["hash"] = (fold) => fold(5);
+			const ecs = ECS.create({
+				deterministic: true,
+				plugins: [
+					snapshots(),
+					raw(first ? { name: "a", hash } : { name: "a" }, "pa"),
+					raw(first ? { name: "b" } : { name: "b", hash }, "pb")
+				]
+			});
+			return ecs.snapshots.stateHash();
+		};
+		expect(hashOf(true)).not.toBe(hashOf(false));
+		expect(hashOf(true)).toBe(hashOf(true));
 	});
 });

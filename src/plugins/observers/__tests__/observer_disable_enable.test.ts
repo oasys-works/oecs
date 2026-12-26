@@ -72,6 +72,7 @@ describe("Observers, onDisable and onEnable", () => {
 		expect(disabled).toEqual([e as number]); // unchanged
 	});
 
+	// contract: DEFER-20
 	it("an immediate (host-side) disable does not fire onDisable", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -112,6 +113,7 @@ describe("Observers, onDisable and onEnable", () => {
 		expect(onV).toEqual([e as number]);
 	});
 
+	// contract: DEFER-14
 	it("net effect, disable+enable in one tick fires nothing, disable+enable+disable fires one onDisable", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -237,6 +239,7 @@ describe("Observers, onDisable and onEnable", () => {
 		expect(build(true)).toBe(build(false));
 	});
 
+	// contract: OBSERVER-14
 	it("yieldExisting seeds enabled members only, a disabled entity is absent", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -295,6 +298,7 @@ describe("Observers, onDisable and onEnable", () => {
 		expect(sets).toEqual([e as number]);
 	});
 
+	// contract: DEFER-12
 	it("a destroyed entity does not fire onDisable even if a disable was queued for it", () => {
 		const world = ECS.create({
 			deterministic: true,

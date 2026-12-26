@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import {
 	columnKey,
 	createColumnStore,
+	growColumnStore,
 	isValidStoreHeader,
 	readLayoutDescriptorRegion,
 	readStoreHeader,
@@ -35,7 +36,7 @@ const BINDINGS_BYTES = 128;
 // directly so the 2³¹ overflow guard can be pinned without allocating
 // a 2 GiB SharedArrayBuffer.
 import { alignUp, StoreLayoutOverflowError, planLayout } from "../column_store";
-import { STORE_MAX_BYTE_OFFSET } from "../allocator";
+import { STORE_MAX_BYTE_OFFSET, wasmMemoryAllocator } from "../allocator";
 
 // Single-archetype spec with three columns of mixed widths so alignment
 // padding actually matters (u32 lands after a u8, exercises `alignUp`).
@@ -155,6 +156,7 @@ describe("createColumnStore. SAB allocation + layout", () => {
 		for (let i = 0; i < f64.length; i++) expect(f64[i]).toBe(Math.PI);
 	});
 
+	// contract: STORE-12
 	it("every column view is fixed-length and never tracks the buffer", () => {
 		// A TypedArray built with no length argument tracks its buffer's length.
 		// Measurement puts that shape far behind a fixed-length view on every
@@ -183,6 +185,29 @@ describe("createColumnStore. SAB allocation + layout", () => {
 		expect(checked).toBe(SPEC_MULTI.reduce((n, sp) => n + sp.columns.length, 0));
 	});
 
+	// contract: STORE-12
+	it("a view of every column type has the length of its rows", () => {
+		const tags = Object.values(TYPE_TAG);
+		const store = createColumnStore([
+			{
+				archetypeId: 0,
+				componentMask: [1, 0, 0, 0],
+				rowCapacity: 3,
+				columns: tags.map((typeTag, fieldId) => ({ componentId: 0, fieldId, typeTag }))
+			},
+			{
+				archetypeId: 1,
+				componentMask: [2, 0, 0, 0],
+				rowCapacity: 64,
+				columns: [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.f64 }]
+			}
+		]);
+		const columns = store.archetypes.get(0)!.columnsInOrder;
+		expect(columns.map((c) => c.typeTag)).toEqual(tags);
+		expect(columns.map((c) => c.view.length)).toEqual(tags.map(() => 3));
+	});
+
+	// contract: STORE-10
 	it("f64 columns get 8-byte alignment", () => {
 		// f64's TypedArray ctor throws on a non-8-aligned byte offset. This
 		// pins that the alignment math in `planLayout` does what it claims.
@@ -291,6 +316,37 @@ describe("createColumnStore, sim-bindings region (opt-in)", () => {
 	});
 });
 
+describe("bindings region on memory that is used already", () => {
+	function dirtyStore() {
+		const memory = new WebAssembly.Memory({ initial: 4, maximum: 8, shared: true });
+		new Uint8Array(memory.buffer).fill(0xaa);
+		const allocator = wasmMemoryAllocator(memory);
+		const store = createColumnStore([SPEC_SINGLE], allocator, {
+			bindingsRegionBytes: BINDINGS_BYTES
+		});
+		return { allocator, store };
+	}
+	const region = (store: ReturnType<typeof createColumnStore>) => {
+		const { bindingsOff, layoutDescriptorOff } = readStoreHeader(store.view);
+		return [...new Uint8Array(store.buffer, bindingsOff, layoutDescriptorOff - bindingsOff)];
+	};
+	const zeros = new Array<number>(BINDINGS_BYTES).fill(0);
+
+	// contract: STORE-18
+	it("starts zeroed", () => {
+		expect(region(dirtyStore().store)).toEqual(zeros);
+	});
+
+	// contract: STORE-18, STORE-19
+	it("keeps its size and is zeroed again when the whole store moves", () => {
+		const { allocator, store } = dirtyStore();
+		new Uint8Array(store.buffer, store.header.bindingsOff, BINDINGS_BYTES).fill(7);
+		const { store: next, viewsPreserved } = growColumnStore(store, { archetypes: [] }, allocator);
+		expect(viewsPreserved).toBe(false);
+		expect(region(next)).toEqual(zeros);
+	});
+});
+
 describe("createColumnStore, command ring", () => {
 	it("command_ring_off is 0 when option is omitted (legacy layout)", () => {
 		const store = createColumnStore([SPEC_SINGLE]);
@@ -362,6 +418,7 @@ describe("alignUp, 2³¹ overflow guard", () => {
 		expect(aligned).toBeGreaterThan(0); // not wrapped negative
 	});
 
+	// contract: STORE-7
 	it("throws StoreLayoutOverflowError instead of wrapping past 2³¹", () => {
 		// Before the fix, `alignUp(2³¹, 8)` returned -2147483648 (signed-32
 		// wrap) and that negative offset reached `new Uint8Array(buffer, off, …)`.
@@ -394,6 +451,7 @@ describe("planLayout, 2³¹ overflow guard", () => {
 		columns: [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.f64 }]
 	};
 
+	// contract: STORE-7
 	it("throws StoreLayoutOverflowError when a column region crosses 2³¹", () => {
 		expect(() => planLayout([over2gibSpec], 0)).toThrow(StoreLayoutOverflowError);
 	});

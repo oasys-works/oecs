@@ -50,6 +50,7 @@ describe("ACC-2 markChanged on a component without row ticks", () => {
 		expect(frame()).toEqual([0, 0]);
 	});
 
+	// contract: CHANGE-7
 	it("records nothing for a tag, a dead entity or one without the component", () => {
 		const { ecs, P, Tag } = world();
 		const e = ecs.spawnBundle(P({ x: 1 }), Tag);
@@ -92,6 +93,7 @@ describe("ACC-2 markChanged on a component without row ticks", () => {
 describe("SAFE-122 a column taken after a flush in the loop", () => {
 	for (const changed of [false, true])
 		for (const how of ["mut", "ticksMut"] as const)
+			// contract: CHANGE-6
 			it(`cols.${how} in ${changed ? "changed()" : "a plain walk"} reaches the observer of that flush`, () => {
 				const { ecs, P, Tag } = world();
 				if (how === "ticksMut") ecs.trackRows(P);

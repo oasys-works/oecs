@@ -158,6 +158,7 @@ describe("relations wildcard, determinism", () => {
 	// other regardless of the fold. Cross-world + `stateHash` determinism
 	// is covered by `relations_canonical_fold.test.ts`.
 
+	// contract: RELATION-4
 	it("(R, *) folds scrambled inserts to canonical source order (exclusive)", () => {
 		const { ecs, ents } = makeWorld(5);
 		const r = ecs.relations.register();
@@ -175,6 +176,7 @@ describe("relations wildcard, determinism", () => {
 		]);
 	});
 
+	// contract: RELATION-4
 	it("(R, *) folds scrambled inserts to canonical source+target order (multi)", () => {
 		const { ecs, ents } = makeWorld(5);
 		const r = ecs.relations.register({ multi: true });

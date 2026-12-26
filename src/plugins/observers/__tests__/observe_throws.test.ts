@@ -43,6 +43,7 @@ describe("a yieldExisting callback that throws", () => {
 		expect(calls).toBe(3);
 	});
 
+	// contract: OBSERVER-13
 	it("leaves no observer, and gives the error once", () => {
 		const { ecs, P, frame, flags } = build();
 		const before = flags(P);
@@ -129,6 +130,7 @@ describe("a component that this world doesn't have yet", () => {
 		sparse: { storage: "sparse", config: (onSet) => ({ onSet, granularity: "entity" }) }
 	};
 
+	// contract: OBSERVER-13
 	it.each(Object.entries(KINDS))(
 		"%s: the refused observer hears nothing when the id is taken",
 		(_name, { storage, config }) => {

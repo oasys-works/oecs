@@ -46,6 +46,7 @@ describe("SAFE-141 the lists of an addSystems entry", () => {
 		expect(runs({ set: [off] }, () => {}, off)).toBe(0);
 	});
 
+	// contract: SYSTEM-11
 	it.each([0, 1])("a condition pushed to a list of %i later does nothing", (length) => {
 		const runIf = Array<RunCondition>(length).fill(always);
 		expect(runs({ runIf }, () => void runIf.push(never))).toBe(1);
@@ -111,6 +112,7 @@ describe("SAFE-142 the access lists of a system and an observer", () => {
 		return { got, body };
 	};
 
+	// contract: SYSTEM-11
 	it.runIf(DEV)("the access check of a system keeps what was declared", () => {
 		const { ecs, P, Q, e } = build();
 		const { got, body } = outcomes(e, P, Q);
@@ -122,6 +124,7 @@ describe("SAFE-142 the access lists of a system and an observer", () => {
 		expect(got).toEqual([null, "ACCESS_UNDECLARED"]);
 	});
 
+	// contract: OBSERVER-11
 	it.runIf(DEV)("the access check of an observer keeps what was declared", () => {
 		const { ecs, P, Q, e } = build();
 		const { got, body } = outcomes(e, P, Q);

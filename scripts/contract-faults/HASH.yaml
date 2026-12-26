@@ -1,0 +1,61 @@
+HASH-1:
+  - file: src/core/store/state_hash.ts
+    from: if (LITTLE_ENDIAN && (column.byteOffset & 3) === 0 && (bytes & 3) === 0) {
+    to: if (LITTLE_ENDIAN && (column.byteOffset & 3) === 0) {
+  - file: src/core/store/state_hash.ts
+    from: const n = Math.min(BLOCK_WORDS, count - start);
+    to: const n = Math.min(BLOCK_WORDS, count - start) & ~1;
+HASH-2:
+  - file: src/core/store/state_hash.ts
+    from: return Math.imul((h << 13) | (h >>> 19), PRIME_1);
+    to: return Math.imul(h, PRIME_1);
+HASH-3:
+  - file: src/core/store/state_hash.ts
+    from: return fnv1a32(columnStoreBytesView(store));
+    to: return fnv1a32(columnStoreBytesView(store).subarray(52));
+HASH-4:
+  - file: src/core/store/state_hash.ts
+    from: export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+    to: export const FNV1A_OFFSET_BASIS = 0x811c9dc4;
+  - file: src/core/store/state_hash.ts
+    from: return Math.imul(hash, FNV1A_PRIME) >>> 0;
+    to: return (Math.imul(hash, FNV1A_PRIME) ^ (hash >>> 16)) >>> 0;
+HASH-5:
+  - file: src/core/ecs/store.ts
+    from: if (len === 0) continue;
+    to: ""
+HASH-6:
+  - file: src/core/ecs/store.ts
+    from: for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
+    to: ""
+HASH-7:
+  - file: src/core/ecs/store.ts
+    from: h = mixWord(h, arch.enabledCount);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: h = mixWord(h, i);
+    to: ""
+HASH-8:
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: HASH-8
+      			h = mixWord(h, s);
+    to: "\t\t\t// contract: HASH-8\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: HASH-8
+      			h = mixWord(h, s);
+    to: |-
+      			// contract: HASH-8
+      			h = mixWord(h, 0);
+HASH-9:
+  - file: src/core/ecs/store.ts
+    from: if (!this._deterministic) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    build: production
+    from: if (!this._deterministic) {
+    to: if (DEV && !this._deterministic) {

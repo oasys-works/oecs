@@ -1,0 +1,36 @@
+SPAWN-1:
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (idx === undefined) {
+      			if (DEV)
+    to: |-
+      if (idx === undefined) {
+      			if (false)
+  - file: src/core/ecs/store.ts
+    from: if (idx === TEMPLATE_OVERRIDE_AMBIGUOUS) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: "overrideIndex.has(names[j]) ? TEMPLATE_OVERRIDE_AMBIGUOUS : sparseBase + j"
+    to: sparseBase + j
+  - file: src/core/ecs/store.ts
+    from: "overrideIndex.has(name) ? TEMPLATE_OVERRIDE_AMBIGUOUS : base + j"
+    to: base + j
+SPAWN-2:
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: SPAWN-2
+      			if (key === "__cols")
+    to: |-
+      			// contract: SPAWN-2
+      			if (false)
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: SPAWN-2
+      			if (v === undefined) continue;
+    to: "\t\t\t// contract: SPAWN-2\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: '				if (key === "__cols")'
+    to: "\t\t\t\tif (false)"
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\tif (v === undefined) continue;"
+    to: "\t\t\t\t"

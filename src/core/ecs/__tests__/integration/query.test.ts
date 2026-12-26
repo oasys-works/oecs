@@ -16,6 +16,7 @@ describe("ECS query (integration)", () => {
 	// Live query growth
 	//=========================================================
 
+	// contract: QUERY-1
 	it("live query result grows when new matching archetype is created", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);

@@ -211,6 +211,7 @@ describe.runIf(DEV)("a getter that changes the world while its values are read",
 	for (const [read, run] of READS) {
 		const inSystem = isCommand(read);
 		const changes = CHANGES.filter(([change]) => !inSystem || isCommand(change));
+		// contract: COMP-3
 		it.each(changes)(`${read} names the mistake of %s`, (_, change) => {
 			const w = build();
 			withCtx(w, inSystem, (ctx) => {
@@ -277,6 +278,7 @@ describe.runIf(DEV)("a getter that changes the world while its values are read",
 		expect(ecs.archetypeCount).toBe(archetypes);
 	});
 
+	// contract: COMP-3
 	it("a getter that catches the error gives its value, and the next call works", () => {
 		const w = build();
 		const refused = () => void caught(() => w.ecs.addComponent(w.f, w.P({ x: 3, y: 4 })));
@@ -297,6 +299,7 @@ describe.runIf(DEV)("a getter that changes the world while its values are read",
 		expect(isNamed(caught(() => w.ecs.addComponent(w.e, w.P(values(change)))))).toBe(true);
 	});
 
+	// contract: COMP-3
 	it.each([
 		["addComponent", (w: World, v: Vec) => void w.ecs.addComponent(w.e, w.Q(v))],
 		["addComponents", (w: World, v: Vec) => void w.ecs.addComponents(w.e, w.Mark, w.Q(v))]
@@ -312,6 +315,7 @@ describe.runIf(DEV)("a getter that changes the world while its values are read",
 		expect([w.pairOf(w.e, w.P), w.ecs.hasComponent(w.e, w.Q)]).toEqual([[99, 11], false]);
 	});
 
+	// contract: EVENT-12
 	it("emit names an emit on the same channel, and neither event stays", () => {
 		const w = build();
 		w.frame((ctx) => {

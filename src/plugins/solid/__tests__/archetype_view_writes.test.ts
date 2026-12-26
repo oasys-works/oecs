@@ -79,6 +79,7 @@ function expectQuiet(w: ReturnType<typeof build>, v: { projected: number }) {
 describe("SAFE-69 a view reports each write after its last publish", () => {
 	for (const granularity of ["entity", "archetype"] as const) {
 		describe(`${granularity} granularity`, () => {
+			// contract: SOLID-4
 			it("a host write right after the view is made", () => {
 				const w = build();
 				const v = w.view(w.P, granularity);
@@ -89,6 +90,23 @@ describe("SAFE-69 a view reports each write after its last publish", () => {
 				w.frames(1);
 				expect(v.x()).toBe(8);
 				expectQuiet(w, v);
+			});
+
+			// contract: SOLID-3
+			it("wakes no reader when the value stays the same", () => {
+				const w = build();
+				const v = w.view(w.P, granularity);
+				const seen: unknown[] = [];
+				createRoot(() => createEffect(() => void seen.push(v.x())));
+				const shown = seen.length;
+				const { projected } = v;
+				w.ecs.setField(w.e, w.P, "x", 1);
+				w.frames(1);
+				expect(v.projected).toBeGreaterThan(projected);
+				expect(seen.length).toBe(shown);
+				w.ecs.setField(w.e, w.P, "x", 2);
+				w.frames(1);
+				expect(seen.at(-1)).toBe(2);
 			});
 
 			it("a write in the system that made the view, after it made it", () => {
@@ -115,6 +133,7 @@ describe("SAFE-69 a view reports each write after its last publish", () => {
 				expectQuiet(w, q);
 			});
 
+			// contract: SOLID-4
 			it("a write in an effect to the component that woke it", () => {
 				const w = build();
 				const v = w.view(w.P, granularity);

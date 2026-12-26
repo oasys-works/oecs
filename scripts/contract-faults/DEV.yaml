@@ -1,0 +1,31 @@
+DEV-1:
+  - file: src/dev_flag.ts
+    from: 'typeof __DEV__ !== "undefined" ? __DEV__ : false'
+    to: "false"
+  - file: src/dev_flag.ts
+    from: 'typeof __DEV__ !== "undefined" ? __DEV__ : false'
+    to: "true"
+DEV-2:
+  - file: src/type_primitives/bitset/bitset.ts
+    from: if (DEV) assertBit(bit, "BitSet.has");
+    to: assertBit(bit, "BitSet.has");
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: if (DEV) assertKey(key, "SparseSet.add");
+    to: assertKey(key, "SparseSet.add");
+  - file: src/type_primitives/typed_arrays/typed_arrays.ts
+    from: if (DEV) assertWholeNumber(len
+    to: assertWholeNumber(len
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      if (template !== undefined) assertTemplate(template, "spawn");
+      		}
+    to: |-
+      }
+      		if (template !== undefined) assertTemplate(template, "spawn");
+DEV-3:
+  - file: src/dev_flag.ts
+    from: 'typeof __DEV__ !== "undefined" ? __DEV__ : false'
+    to: __DEV__
+  - file: src/dev_flag.ts
+    from: 'typeof __DEV__ !== "undefined" ? __DEV__ : false'
+    to: 'typeof __DEV__ !== "undefined" ? __DEV__ : true'

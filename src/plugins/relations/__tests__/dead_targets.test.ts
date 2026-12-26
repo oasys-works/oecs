@@ -22,6 +22,7 @@ function build(onDeleteTarget?: OnDeleteTarget) {
 }
 
 describe("a relation registered with no policy", () => {
+	// contract: RELATION-7
 	it("drops the link when the target dies", () => {
 		const { ecs, One, Many, src, other, dead, live } = build();
 		ecs.despawn(dead);
@@ -39,6 +40,7 @@ describe("a save that holds links to a dead entity", () => {
 		return { full: old.ecs.snapshots.capture(), sparse: old.ecs.snapshots.captureSparse() };
 	};
 
+	// contract: RELATION-9
 	it.each(["clear", "delete"] as const)("loads into a %s relation without them", (policy) => {
 		const { ecs, One, Many, src, other, dead, live } = build(policy);
 		ecs.snapshots.restore(save().full);
@@ -52,6 +54,7 @@ describe("a save that holds links to a dead entity", () => {
 		expect(ecs.relations.pairsOf(Many)).toEqual([[other, live]]);
 	});
 
+	// contract: RELATION-9
 	it("loads into a keep relation with them", () => {
 		const { ecs, One, Many, src, other, dead, live } = build("keep");
 		ecs.snapshots.restore(save().full);
@@ -59,6 +62,7 @@ describe("a save that holds links to a dead entity", () => {
 		expect(ecs.relations.targetsOf(other, Many)).toEqual([dead, live]);
 	});
 
+	// contract: RELATION-9, RELATION-12
 	it("restoreSparse drops them too", () => {
 		const { ecs, One, src, dead } = build("clear");
 		ecs.despawn(dead);

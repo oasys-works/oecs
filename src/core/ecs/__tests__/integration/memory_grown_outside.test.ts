@@ -95,6 +95,7 @@ function expectSameState(ecs: ECS, repeat: (world: ReturnType<typeof build>) => 
 }
 
 describe("SAFE-88 pages that a module adds stay the module's", () => {
+	// contract: STORE-21, MEMORY-2
 	it.each(NAMES)("when columns grow: %s", (name) => {
 		const { ecs, spawnIn } = build(WORLDS[name]());
 		const other = module(ecs.wasmMemory!);
@@ -131,6 +132,7 @@ describe("SAFE-88 pages that a module adds stay the module's", () => {
 		});
 	});
 
+	// contract: MEMORY-2
 	it.each(NAMES)("when the entity slots grow: %s", (name) => {
 		const { ecs, C, spawnIn } = build({ ...WORLDS[name](), entities: 1 });
 		const other = module(ecs.wasmMemory!);
@@ -147,6 +149,7 @@ describe("SAFE-88 pages that a module adds stay the module's", () => {
 		expect(ecs.getField(kept, C[0], "f0")).toBe(5);
 	});
 
+	// contract: STORE-21
 	it.each(NAMES)("when the descriptors move: %s", (name) => {
 		const { ecs, spawnIn } = build(WORLDS[name](), 1);
 		const other = module(ecs.wasmMemory!);
@@ -158,6 +161,7 @@ describe("SAFE-88 pages that a module adds stay the module's", () => {
 		expect(ecs.entityCount).toBe(count + 1);
 	});
 
+	// contract: STORE-21
 	it.each(NAMES.filter((name) => name !== SMALL))("when a transact goes back: %s", (name) => {
 		const { ecs, C, spawnIn } = build(WORLDS[name]());
 		const other = module(ecs.wasmMemory!);
@@ -191,6 +195,7 @@ describe("SAFE-88 pages that a module adds stay the module's", () => {
 		expect(other.changed()).toBe(0);
 	});
 
+	// contract: STORE-21
 	it.each(NAMES.filter((name) => name !== SMALL))(
 		"when a transact goes back over columns on both sides: %s",
 		(name) => {

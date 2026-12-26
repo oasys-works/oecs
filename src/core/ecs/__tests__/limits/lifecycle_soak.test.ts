@@ -129,6 +129,7 @@ describe("Lifecycle and duration soak", () => {
 		}
 	});
 
+	// contract: ENTITY-6
 	it("high-water stays flat across a slot's live generations, then advances by exactly one when the slot retires", () => {
 		// Immediate-destroy Store so the slot recycles without a flush round.
 		const store = new Store();

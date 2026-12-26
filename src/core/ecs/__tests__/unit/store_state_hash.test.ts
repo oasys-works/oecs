@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { Store } from "../../store";
 import { ARCHETYPE_DESCRIPTOR_OFFSETS, columnStoreStateHash } from "../../../store";
 import { ECS_ERROR } from "../../utils/error";
+import { DEV } from "../../../../dev_flag";
 
 const Position = { x: "i32", y: "i32" } as const;
 const Velocity = { vx: "i32", vy: "i32" } as const;
@@ -199,6 +200,7 @@ describe("determinism surface is opt-in", () => {
 		expect(new Store({ deterministic: true }).deterministic).toBe(true);
 	});
 
+	// contract: HASH-9
 	it("stateHash throws DETERMINISM_DISABLED when determinism is off", () => {
 		const s = new Store();
 		seed(s);
@@ -207,6 +209,7 @@ describe("determinism surface is opt-in", () => {
 		);
 	});
 
+	// contract: HASH-9
 	it("snapshotSparse and restoreSparse throw DETERMINISM_DISABLED when off", () => {
 		const s = new Store();
 		s.registerSparseComponent(Position);
@@ -227,5 +230,14 @@ describe("determinism surface is opt-in", () => {
 		seed(a);
 		seed(b);
 		expect(a.stateHash()).toBe(b.stateHash());
+	});
+});
+
+describe("Store.stateHash in production", () => {
+	// contract: HASH-9
+	it.runIf(!DEV)("throws when the world is not deterministic", () => {
+		expect(() => new Store().stateHash()).toThrow(
+			expect.objectContaining({ category: ECS_ERROR.DETERMINISM_DISABLED })
+		);
 	});
 });

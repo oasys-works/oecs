@@ -319,6 +319,30 @@ describe("import graph", () => {
 		expect(found, found.join("\n")).toEqual([]);
 	});
 
+	// contract: PACKAGE-1
+	it("declares no global type in a published file", () => {
+		const global = files.filter((file) => {
+			const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext);
+			return (
+				!ts.isExternalModule(source) ||
+				source.statements.some((node) => node.flags & ts.NodeFlags.GlobalAugmentation)
+			);
+		});
+		expect(global.map(label)).toEqual([]);
+	});
+
+	// contract: PACKAGE-7
+	it("awaits nothing at the top level of a module", () => {
+		const waits = (node: ts.Node): boolean =>
+			ts.isAwaitExpression(node) ||
+			(ts.isForOfStatement(node) && node.awaitModifier !== undefined) ||
+			(!ts.isFunctionLike(node) && ts.forEachChild(node, waits) === true);
+		const waiting = files.filter((file) =>
+			waits(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext))
+		);
+		expect(waiting.map(label)).toEqual([]);
+	});
+
 	it("lets no new module join a type cycle", () => {
 		const graph = graphOf(files, edges, false);
 		const components = cyclicComponents(graph);

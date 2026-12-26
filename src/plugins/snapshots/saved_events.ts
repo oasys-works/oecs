@@ -1,13 +1,15 @@
 /***
- * The events section of a world snapshot: the waiting events, the position of
- * each reader, and the state of a pause. Little-endian, with `u32` counts and
- * places, `f64` values and length-prefixed utf-8 names. Layout:
+ * The events section of a world save: the waiting events, the place of each reader
+ * and the state of a pause. `snapshot_service.ts` puts it into the frame, and
+ * `../events/event_registry.ts` gives and takes the content.
  *
+ * Little-endian, with u32 counts and places, f64 values and utf-8 names that have
+ * their length in front:
  *   [ranks][flags][lastStep][floor][pausedAfter]
- *   [n] n × channel: [name][n] n × [field] 3 × rows [hostRead][hostStart]
- *         rows: [count][n] n × ([rank][start]) then a column per field
- *   [n] n × system: [key][rank]
- *   [n] n × observer: [key][rank]
+ *   [n] n x channel: [name][n] n x [field] 3 x rows [hostRead][hostStart]
+ *         rows: [count][n] n x ([rank][start]) then a column per field
+ *   [n] n x system: [key][rank]
+ *   [n] n x observer: [key][rank]
  ***/
 
 import { ECSRestoreError } from "../../core/ecs/utils/error";
@@ -26,6 +28,7 @@ const F64 = 8;
 const ROWS_PER_CHANNEL = 3;
 
 const encoder = new TextEncoder();
+// contract: EVENT-21, RESTORE-2
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function serializeSavedEvents(saved: SavedEvents): Uint8Array {
@@ -86,7 +89,7 @@ export function serializeSavedEvents(saved: SavedEvents): Uint8Array {
 	return out;
 }
 
-/** Throws `ECSRestoreError` on bytes that `serializeSavedEvents` does not write. */
+// contract: RESTORE-1, RESTORE-2
 export function parseSavedEvents(bytes: Uint8Array): SavedEvents {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	let at = 0;
@@ -110,7 +113,6 @@ export function parseSavedEvents(bytes: Uint8Array): SavedEvents {
 			throw new ECSRestoreError(`events section: ${what} is not valid UTF-8`);
 		}
 	};
-	/** Each entry takes `size` bytes or more, so a wrong count ends here. */
 	const list = <T>(what: string, size: number, read: (i: number) => T): T[] => {
 		const n = get(`the count of ${what}`);
 		need(n * size, what);

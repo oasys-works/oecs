@@ -163,6 +163,7 @@ const ADDS: [string, (w: World, es: EntityID[]) => void][] = [
 
 describe("SAFE-17 an entity keeps its disabled state without a component", () => {
 	for (const [removal, remove] of REMOVALS) {
+		// contract: ROW-4
 		it.each(ADDS)(`${removal}, then %s`, (_, add) => {
 			const w = build();
 			const { ecs, make } = w;
@@ -182,6 +183,7 @@ describe("SAFE-17 an entity keeps its disabled state without a component", () =>
 		});
 	}
 
+	// contract: ROW-4
 	it("a replacement in one frame keeps the state", () => {
 		const w = build();
 		const [on, off] = [w.make(1), w.make(2)];
@@ -256,6 +258,7 @@ describe("SAFE-17 an entity keeps its disabled state without a component", () =>
 		expect(ecs.query(Next).entityCount).toBe(3);
 	});
 
+	// contract: ROW-5, ENTITY-7
 	it("a query over a sparse component skips it, and includeDisabled does not", () => {
 		const { ecs, on, off, Spark, Glow, Mark, Pos } = bare();
 		ecs.addComponent(ecs.spawn(), Glow);
@@ -323,6 +326,7 @@ describe("SAFE-17 an entity keeps its disabled state without a component", () =>
 		]);
 	});
 
+	// contract: HASH-7
 	it("the hash tells it from an enabled one", () => {
 		const { ecs, off, Pos } = bare();
 		const disabled = ecs.snapshots.stateHash();
@@ -454,6 +458,7 @@ const TOGGLES: [string, (w: World, e: EntityID, disable: boolean) => void][] = [
 
 describe("disable takes an entity with no component", () => {
 	for (const [kind, spawn] of BARE) {
+		// contract: ENTITY-7
 		it.each(TOGGLES)(`${kind}, through %s`, (_, toggle) => {
 			const w = build();
 			const { ecs, Next } = w;
@@ -512,6 +517,7 @@ describe("disable takes an entity with no component", () => {
 		expect(ids.map((e) => w.ecs.isDisabled(e))).toEqual([true, true]);
 	});
 
+	// contract: ENTITY-7
 	it("every walk skips it, and includeDisabled gives it", () => {
 		const { ecs, Spark, Glow, Child, Mark, Pos, make } = build();
 		const root = ecs.spawnBundle(Pos({ x: 0 }));
@@ -562,6 +568,7 @@ describe("disable takes an entity with no component", () => {
 		expect(seen).toEqual([on]);
 	});
 
+	// contract: ROW-5
 	it.each([
 		["the same world", false],
 		["a new world", true]
@@ -643,5 +650,16 @@ describe("disable takes an entity with no component", () => {
 		for (const { ecs } of [live, again])
 			expect(ids.map((e) => ecs.isDisabled(e))).toEqual([false, true]);
 		expect(again.ecs.snapshots.stateHash()).toBe(live.ecs.snapshots.stateHash());
+	});
+});
+
+describe("SAFE-17 a hash of a disabled entity with no component", () => {
+	// contract: ROW-5
+	it("stays the same when it is asked twice", () => {
+		const { ecs, off } = bare();
+		const first = ecs.snapshots.stateHash();
+		expect(ecs.snapshots.stateHash()).toBe(first);
+		ecs.enable(off);
+		expect(ecs.snapshots.stateHash()).not.toBe(first);
 	});
 });

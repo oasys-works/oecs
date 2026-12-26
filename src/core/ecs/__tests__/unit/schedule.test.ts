@@ -120,6 +120,7 @@ describe("Schedule", () => {
 		expect(schedule.hasFixedSystems()).toBe(true);
 	});
 
+	// contract: PHASE-5
 	it("hasFixedSystems returns false after removing the only system", () => {
 		const schedule = new Schedule();
 		const sys = makeSystem();
@@ -193,6 +194,7 @@ describe("Schedule", () => {
 		expect(seen[1]).toBeGreaterThan(0);
 	});
 
+	// contract: SYSTEM-5
 	it("does not recycle the slot of a system that removes itself mid-phase", () => {
 		const schedule = new Schedule();
 		const ctx = makeCtx();
@@ -231,6 +233,37 @@ describe("Schedule", () => {
 		schedule.runUpdate(ctx, 0.016);
 		expect(seen).toEqual([0, 3, 0]);
 	});
+
+	// contract: SYSTEM-5
+	it("a system that takes the place of one that removed itself starts at tick 0", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const once: SystemDescriptor = makeSystem({ fn: () => schedule.removeSystem(once) });
+		schedule.addSystems(SCHEDULE.UPDATE, once);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.addSystems(SCHEDULE.UPDATE, makeSystem({ fn: () => seen.push(ctx.lastRunTick) }));
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
+
+	// contract: SYSTEM-5
+	it("a system that is added after clear() in the same phase starts at tick 0", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const late = makeSystem({ fn: () => seen.push(ctx.lastRunTick) });
+		const reset = makeSystem({
+			fn: () => {
+				schedule.clear();
+				schedule.addSystems(SCHEDULE.UPDATE, late);
+			}
+		});
+		schedule.addSystems(SCHEDULE.UPDATE, reset);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
 });
 
 describe("Schedule, system sets", () => {
@@ -243,6 +276,7 @@ describe("Schedule, system sets", () => {
 	// Set ordering expands to per-member edges
 	//=========================================================
 
+	// contract: SYSTEM-2
 	it("configureSet before: every member of A runs before every member of B", () => {
 		const schedule = new Schedule();
 		const order: string[] = [];
@@ -313,6 +347,7 @@ describe("Schedule, system sets", () => {
 		expect(idx("anchor")).toBeLessThan(idx("g2"));
 	});
 
+	// contract: SYSTEM-2
 	it("a self-referential single-member set is a no-op, not a cycle", () => {
 		const schedule = new Schedule();
 		const order: string[] = [];
@@ -326,6 +361,7 @@ describe("Schedule, system sets", () => {
 		expect(order).toEqual(["solo"]);
 	});
 
+	// contract: SYSTEM-9
 	it("configureSet after addSystems invalidates the sort cache", () => {
 		const schedule = new Schedule();
 		const A = systemSet("A");

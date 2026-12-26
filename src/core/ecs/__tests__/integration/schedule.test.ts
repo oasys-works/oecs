@@ -136,6 +136,7 @@ describe("Schedule (integration)", () => {
 		expect(order).toEqual(["a", "b"]);
 	});
 
+	// contract: SYSTEM-1
 	it("insertion order is used as tiebreaker when no constraints", () => {
 		const schedule = new Schedule();
 		const ctx = makeCtx();
@@ -151,6 +152,7 @@ describe("Schedule (integration)", () => {
 		expect(order).toEqual(["a", "b", "c"]);
 	});
 
+	// contract: SYSTEM-1
 	it("complex ordering chain: a -> b -> c", () => {
 		const schedule = new Schedule();
 		const ctx = makeCtx();
@@ -172,6 +174,7 @@ describe("Schedule (integration)", () => {
 		expect(order).toEqual(["a", "b", "c"]);
 	});
 
+	// contract: SYSTEM-2
 	it("constraints referencing systems in different phases are ignored", () => {
 		const schedule = new Schedule();
 		const ctx = makeCtx();
@@ -202,6 +205,7 @@ describe("Schedule (integration)", () => {
 		return { schedule: new Schedule((message) => logs.push(message)), logs };
 	}
 
+	// contract: SYSTEM-3
 	it("warns when a before-target is registered in no phase", () => {
 		const { schedule, logs } = makeCapturingSchedule();
 		const ctx = makeCtx();
@@ -237,6 +241,7 @@ describe("Schedule (integration)", () => {
 		expect(logs[0]).toContain("after");
 	});
 
+	// contract: SYSTEM-3
 	it("does not warn when the target is registered in a different phase", () => {
 		const { schedule, logs } = makeCapturingSchedule();
 		const ctx = makeCtx();
@@ -379,6 +384,7 @@ describe("Schedule (integration)", () => {
 	// Deferred destruction flush
 	//=========================================================
 
+	// contract: DEFER-1
 	it("entities destroyed in a system are flushed before the next phase runs", () => {
 		const schedule = new Schedule();
 		const store = new Store();

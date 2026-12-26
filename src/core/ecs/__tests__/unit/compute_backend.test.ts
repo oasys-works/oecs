@@ -53,6 +53,7 @@ describe("ComputeBackend seam", () => {
 		expect(ran).toBe(1);
 	});
 
+	// contract: BACKEND-4
 	it("attach seeds the layout immediately (setLayout(0))", () => {
 		const ecs = new ECS();
 		const backend = new FakeBackend();
@@ -61,6 +62,7 @@ describe("ComputeBackend seam", () => {
 		expect(backend.runCalls).toEqual([]);
 	});
 
+	// contract: BACKEND-1
 	it("a system with a backendHandle routes to backend.run instead of fn", () => {
 		const ecs = new ECS();
 		const backend = new FakeBackend();
@@ -76,6 +78,7 @@ describe("ComputeBackend seam", () => {
 		expect(fnRan).toBe(0); // fn body NOT run
 	});
 
+	// contract: BACKEND-1
 	it("falls back to fn when a handle is set but no backend is attached", () => {
 		const ecs = new ECS();
 		let fnRan = 0;
@@ -103,6 +106,7 @@ describe("ComputeBackend seam", () => {
 		expect(backend.runCalls).toEqual([handle(1)]);
 	});
 
+	// contract: BACKEND-4
 	it("republishes the layout to the backend after a SAB grow", () => {
 		const ecs = new ECS({ memory: { columnCapacity: 4 } });
 		const backend = new FakeBackend();
@@ -155,5 +159,26 @@ describe("ComputeBackend seam", () => {
 		const detach = ecs.attachBackend(new FakeBackend());
 		detach();
 		expect(() => ecs.attachBackend(new FakeBackend())).not.toThrow();
+	});
+});
+
+describe("the detach of a backend", () => {
+	// contract: BACKEND-5
+	it("ends its own attach, and leaves the backend that came after it", () => {
+		const ecs = new ECS();
+		const first = new FakeBackend();
+		const second = new FakeBackend();
+		let own = 0;
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem(config(() => own++, handle(1))));
+		ecs.startup();
+		const detachFirst = ecs.attachBackend(first);
+		detachFirst();
+		const detachSecond = ecs.attachBackend(second);
+		detachFirst();
+		ecs.update(0);
+		expect([first.runCalls.length, second.runCalls.length, own]).toEqual([0, 1, 0]);
+		detachSecond();
+		ecs.update(0);
+		expect([first.runCalls.length, second.runCalls.length, own]).toEqual([0, 1, 1]);
 	});
 });

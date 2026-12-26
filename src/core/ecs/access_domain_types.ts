@@ -1,6 +1,6 @@
 /***
- * The access domain type. A leaf, so `access_domain.ts` and `access_check.ts`
- * do not form an import cycle.
+ * The type of an access domain. It stands apart from `access_domain.ts`, so
+ * `access_check.ts` can use it without an import cycle.
  ***/
 
 /** Plugin state that a system declares access to. Make one with

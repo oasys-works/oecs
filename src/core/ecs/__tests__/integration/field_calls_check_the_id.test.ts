@@ -9,6 +9,7 @@ import {
 	type SystemContext
 } from "../../../../index";
 import { snapshots } from "../../../../plugins/snapshots";
+import { DEV } from "../../../../dev_flag";
 
 function build() {
 	const ecs = ECS.create({
@@ -77,6 +78,7 @@ describe.each(Object.keys(HOSTS))("%s", (host) => {
 			expect(ran).toHaveBeenCalledTimes(1);
 		};
 
+		// contract: ENTITY-12
 		it.each(Object.keys(CALLS))("%s refuses each bad id and changes nothing", (call) => {
 			for (const [name, idOf] of Object.entries(BAD)) {
 				const w = build();
@@ -102,6 +104,7 @@ describe.each(Object.keys(HOSTS))("%s", (host) => {
 			expect(fn).not.toHaveBeenCalled();
 		});
 
+		// contract: ENTITY-12
 		it("control: the ids are what they say, and live ones work", () => {
 			const w = build();
 			expect(getEntityIndex(w.old)).toBe(getEntityIndex(w.heir));
@@ -115,5 +118,18 @@ describe.each(Object.keys(HOSTS))("%s", (host) => {
 				expect(on.tryGetField(w.old, def, "x")).toBe(undefined);
 			});
 		});
+	});
+});
+
+describe("a dead id in production", () => {
+	// contract: ENTITY-12
+	it.runIf(!DEV)("a read and a write of a field throw", () => {
+		const { ecs, P, S, gone } = build();
+		for (const def of [P, S])
+			for (const call of [
+				() => ecs.getField(gone, def, "x"),
+				() => ecs.setField(gone, def, "x", 2)
+			])
+				expect(call).toThrow(expect.objectContaining({ category: ECS_ERROR.ENTITY_NOT_ALIVE }));
 	});
 });

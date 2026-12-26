@@ -53,6 +53,7 @@ describe("SparseMap", () => {
 	// delete
 	//=========================================================
 
+	// contract: PRIMITIVE-3
 	it("delete removes the entry", () => {
 		const m = new SparseMap<string>();
 		m.set(10, "hello");

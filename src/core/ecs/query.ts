@@ -1,65 +1,12 @@
 /***
- * Query and QueryBuilder. The read side of the system-facing interface.
+ * Query and QueryBuilder. A query names a set of entities by its terms, and walks
+ * the archetypes or the entities that match.
  *
- * Query<Defs> is a live, cached view over all archetypes matching a
- * component mask. Iterate with forEachArchetype(), which yields non-empty
- * archetypes. Use arch.getColumnRead() to access SoA columns, then
- * write the inner loop over arch.entityCount.
- *
- * QueryBuilder is the entry point for creating queries inside
- * registerSystem(fn, qb => qb.and(Pos, Vel)).
- *
- * The write side is `system_context.ts`. A system reaches this file for the
- * rows it iterates and that one for the values it changes.
- *
- * A query carries two kinds of term. A dense term sets a bit in the component
- * mask and picks the archetypes. Every other term rides in one `QueryTerms`
- * record, leaves the mask alone, and lets a derived query share the parent's
- * live archetype list. Read `QueryTerms` before adding a term.
- *
- * Usage (inside a system):
- *
- *   q.forEach((arch) => {
- *     const px = arch.getColumnRead(Pos, "x");
- *     const py = arch.getColumnRead(Pos, "y");
- *     const vx = arch.getColumnRead(Vel, "vx");
- *     const vy = arch.getColumnRead(Vel, "vy");
- *     for (let i = 0; i < arch.entityCount; i++) {
- *       // reads only. Mutate with ctx.ref or ctx.setField (bumps change tick)
- *       sum += px[i] + py[i] + vx[i] + vy[i];
- *     }
- *   });
- *
- * Three words name every connective, in every form. `and` requires, `not`
- * excludes, `or` requires one of a set. A term outside the archetype takes the
- * same word with the storage after it:
- *
- *   q.and(Energy)             require Energy
- *   q.not(Frozen)             exclude archetypes with Frozen
- *   q.or(Sprite, Mesh)        require one of these, or both
- *   q.and(Selected)           require sparse membership
- *   q.not(Selected)           exclude sparse membership
- *   q.andRelation(ChildOf)    require any (R, *) pair
- *   q.notRelation(ChildOf)    exclude a source of any (R, *) pair
- *   q.optional(Vel)           fetch Vel if present. Match either way
- *
- * `and`, `not` and `or` are functionally complete over archetype membership.
- * Every predicate over a component mask is one of their compositions, thus no
- * fourth connective exists and none is coming.
- *
- * The free `and`, `or` and `not` build a nested expression for `where`, over
- * the same three words: `q.where(or(and(Pos, Vel), Frozen))`. An expression
- * judges the dense component mask alone. Sparse membership and relation
- * membership are per entity, outside the archetype, so they stay on
- * `and`, `not`, `andRelation` and `notRelation`.
- *
- * An optional term (Bevy `Option<&T>`, flecs `?`) does not narrow the
- * matched set. It stays at the required terms, spanning archetypes that hold
- * `T` and archetypes that do not. Read the column per archetype span via
- * `arch.getOptionalColumnRead(T, field)`, which returns the column or
- * `undefined` (absent span). Like the sparse terms, it doesn't touch the dense
- * mask, so the derived query reuses this one's live archetype list.
- *
+ * `ecs.query` and `QueryBuilder` make one through the resolver that `ECS`
+ * implements. The component mask picks the archetypes, and `query_terms.ts` holds
+ * every other term. `changed_query.ts` wraps a query, and `chunk_columns.ts` gives
+ * the columns to a chunk walk. The walks over entities are in `store.ts` and in the
+ * relations plugin.
  ***/
 
 import type { Archetype, ArchetypeView } from "./archetype";
@@ -94,7 +41,6 @@ import type { QueryResolver } from "./query_cache";
 import { ChunkColumns } from "./chunk_columns";
 import { ChangedQuery } from "./changed_query";
 
-// The low part of a key in `_derived`. The rest is a component or relation id.
 const AND = 0;
 const NOT = 1;
 const OR = 2;
@@ -103,46 +49,27 @@ const CHANGED = 4;
 const AND_RELATION = 5;
 const NOT_RELATION = 6;
 const HIERARCHY = 7;
+// contract: QUERY-3
 const VERBS = 8;
 
 export class Query<Defs extends readonly ComponentDef[]> {
+	// contract: QUERY-1
 	private readonly _archetypes: Archetype[];
-	// Public-readonly, as `include` and `id` below are, so a run
-	// condition built via `runIfAnyMatch(query)` can declare the query's
-	// component defs as its read surface. Not part of the documented API.
 	public readonly defs: Defs;
 	private readonly _resolver: QueryResolver;
 	public readonly include: BitSet;
 	private readonly _exclude: BitSet | null;
 	private readonly _anyOf: BitSet | null;
 	private _nonEmptyArchetypes: Archetype[] = [];
-	// Epoch counter rather than a dirty bit. The Store bumps its
-	// `_queryDirtyEpoch` on every membership change. This query rebuilds
-	// when its observed epoch is stale. Lets `Store._mark_queries_dirty`
-	// coalesce O(num_queries) walks into a single increment, startup that
-	// does N immediate `addComponent` calls used to write N×Q dirty bits,
-	// now writes N integers.
 	private _lastSeenEpoch: number = -1;
-	// Stable id minted by the resolver. No cache uses it as a key.
 	public readonly id: number;
-	// Kept here and not in a map of the world, so a dropped query frees them.
 	private _derived: Map<number, Query<any> | ChangedQuery<any>> | null = null;
+	// contract: QUERY-4
 	private _derivedWhere: WeakMap<ArchetypeTerm, Query<any>> | null = null;
 	private _derivedToDepth: Map<RelationDef, Map<number, Query<any>>> | null = null;
 	private _derivedDisabled: Query<any> | null = null;
 	private readonly _filter: ArchetypeFilter;
-	// The non-dense terms, one frozen record (see `QueryTerms`). A query that
-	// declares none holds the shared `NO_TERMS`, which is the identity
-	// `_carryNondense` tests. No term here touches the dense mask, so a derived
-	// query reuses this one's live `_archetypes` array: the store keeps pushing
-	// newly-created archetypes into it, and both queries stay live off one
-	// `registerQuery`.
 	public readonly terms: QueryTerms;
-	// `terms.includesDisabled`, copied out at construction. The iteration bound
-	// is chosen from it on every `entityCount`, `firstEntity` and `forEachArchetype`
-	// call, and reading it through `terms` there costs a second load on a very
-	// short path. The constructor is the only writer and `terms` is frozen, so
-	// the copy cannot drift.
 	public readonly includesDisabled: boolean;
 
 	constructor(
@@ -172,15 +99,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return query;
 	}
 
-	/** Guard the dense-only methods `entityCount`, `archetypeCount`, `forEachArchetype`,
-	 * `forEachColumns` and `some` against a query carrying sparse terms. These
-	 * walk the dense archetype
-	 * list and never consult `sparseIncludes` or `sparseExcludes`, so on a
-	 * sparse-derived query they would fail open, returning the unfiltered dense
-	 * result instead of the sparse-filtered one. Throw in `DEV` (compiled
-	 * out of prod) steering the caller to `forEachEntity`, the only path that
-	 * honors sparse membership. Mirrors `ChangedQuery`'s dev-guard on its
-	 * include-mask invariant. */
+	// contract: QUERY-6
 	private _assertDenseOnly(method: string): void {
 		if (
 			this.terms.sparseIncludes.length > 0 ||
@@ -196,10 +115,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 	}
 
-	/** Refuse a reader that answers from the unfiltered dense list. Three do:
-	 * `archetypeCount`, `archetypes` and `excludeWords`. Each would report the
-	 * archetypes the mask picked and not the ones the term kept, which is a
-	 * wider set and a wrong answer. Dev-only, and prod keeps the reader. */
+	// contract: QUERY-7
 	private _assertNoArchetypeTerm(method: string): void {
 		const terms = this.terms.archetypeTerms;
 		if (terms.length === 0) return;
@@ -209,8 +125,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		);
 	}
 
-	/** Whether this query carries only dense terms, the precondition for the
-	 * archetype-walk fast paths (`entityCount`, `firstEntity`, `singleEntity`). */
+	// contract: QUERY-6
 	private _isDenseOnly(): boolean {
 		return (
 			this.terms.sparseIncludes.length === 0 &&
@@ -271,7 +186,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** Number of matching archetypes (including empty ones). */
 	public get archetypeCount(): number {
+		// contract: QUERY-6, QUERY-17
 		if (DEV) this._assertDenseOnly("archetypeCount");
+		// contract: QUERY-7
 		if (DEV) this._assertNoArchetypeTerm("archetypeCount");
 		return this._archetypes.length;
 	}
@@ -279,6 +196,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** Total entity count across all matching archetypes, enabled rows only by
 	 * default, or all rows when `includeDisabled`. */
 	public get entityCount(): number {
+		// contract: QUERY-6, QUERY-17
 		if (DEV) this._assertDenseOnly("entityCount");
 		const archs = this.nonEmptyArchs();
 		let total = 0;
@@ -289,36 +207,24 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		}
 		return total;
 	}
-	/** @internal The exclude-mask as raw words, or `null` when the query has no
-	 * `not` term. A worker resolves the matched archetypes from the masks
-	 * alone, so the parallel plan carries these words to the pool. */
+	/** @internal */
 	public get excludeWords(): readonly number[] | null {
+		// contract: QUERY-7
 		if (DEV) this._assertNoArchetypeTerm("excludeWords");
 		return this._exclude === null ? null : this._exclude.words;
 	}
 
 	public get archetypes(): readonly ArchetypeView<Defs>[] {
+		// contract: QUERY-7
 		if (DEV) this._assertNoArchetypeTerm("archetypes");
 		if (this.includesDisabled) return this._archetypes.map(allRowsOf);
 		return this._archetypes;
 	}
 
-	/** Carry this query's non-dense terms, optional fetch-if-present and
-	 * sparse membership, onto a freshly composed dense query. `and`,
-	 * `not` and `or` build the new dense mask via `resolveQuery`, which is
-	 * keyed on the mask alone and so hands back a query carrying none of these
-	 * terms. An earlier version silently dropped them, which made composition
-	 * order-dependent (`q.optional(V).and(H)` lost `V`, `q.and(H).optional(V)`
-	 * kept it). When this query carries no non-dense terms (the common case)
-	 * `base` is already correct and returned as-is, preserving the mask-cached
-	 * singleton with zero allocation. Otherwise re-derive on top of `base`'s dense
-	 * state, threading the terms forward so composition is symmetric regardless of
-	 * order. Reading `base`'s private fields is allowed, same-class instance. */
 	private _carryNondense(base: Query<any>): Query<any> {
-		// One reference comparison. `deriveTerms` collapses an empty result back
-		// to the shared `NO_TERMS`, so this identity holds for a query that
-		// derived its way back to declaring no term, not only for a fresh one.
+		// contract: QUERY-3
 		if (this.terms === NO_TERMS) return base;
+		// contract: QUERY-5
 		return new Query(
 			base._archetypes,
 			base.defs,
@@ -340,22 +246,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			if (cached !== undefined) return cached as Query<[...Defs, ...D]>;
 			return this._andMiss(comps[0], cid, key) as Query<[...Defs, ...D]>;
 		}
-		// Multi-arg: fold through the single-arg cached path one id at a time, so
-		// every prefix is cached and `and(A, B)` is the same instance as the chained
-		// `and(A).and(B)`. Without the fold a receiver carrying non-dense terms
-		// (optional and sparse) mints a fresh Query on every call via
-		// `_carryNondense`.
+		// contract: QUERY-3
 		let q: Query<any> = this;
 		for (let i = 0; i < comps.length; i++) q = q.and(comps[i]);
 		return q as Query<[...Defs, ...D]>;
 	}
 
-	/** @internal, cold cache-miss path for single-arg `and`, split out so
-	 * the hot `and` body is only key-compute + cache hit. The miss path runs once
-	 * per unique composition, then every repeat is a cache hit. Keeping it out of
-	 * line shrinks `and`'s inlined footprint when several composes share one hot
-	 * function (the `query_compose` shape). Same rationale for `_notMiss`,
-	 * `_orMiss` and `_changedMiss`. */
+	/** @internal */
 	private _andMiss(def: ComponentDef, cid: number, key: number): Query<any> {
 		if (isSparseDef(def)) {
 			return this._remember(
@@ -366,6 +263,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 				)
 			);
 		}
+		// contract: QUERY-2
 		const newInclude = this.include.copy();
 		const newDefs = this.defs.slice() as ComponentDef[];
 		if (!newInclude.has(cid)) {
@@ -387,14 +285,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			if (cached !== undefined) return cached as Query<Defs>;
 			return this._notMiss(comps[0], cid, key);
 		}
-		// Fold through the single-arg cached path, mirroring `and`, keeps the
-		// result stable and avoids minting query-ids on a non-dense receiver.
+		// contract: QUERY-3, QUERY-13
 		let q: Query<Defs> = this;
 		for (let i = 0; i < comps.length; i++) q = q.not(comps[i]);
 		return q;
 	}
 
-	/** @internal, cold cache-miss path for single-arg `not`. See `_andMiss`. */
+	/** @internal */
 	private _notMiss(def: ComponentDef, cid: number, key: number): Query<Defs> {
 		if (isSparseDef(def)) {
 			return this._remember(
@@ -405,6 +302,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 				)
 			);
 		}
+		// contract: QUERY-2
 		const newExclude = this._exclude ? this._exclude.copy() : new BitSet();
 		newExclude.set(cid);
 		const result = this._carryNondense(
@@ -413,12 +311,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return this._remember(key, result);
 	}
 
-	/** Build a derived query carrying new sparse terms. Reuses this query's
-	 * dense state by reference, the masks are never mutated in place (`and`,
-	 * `not` and `or` copy before mutating), and `_archetypes` is the same
-	 * live array the store appends to, so the derived query stays live too.
-	 * Carries the existing `optionalTerms` terms through unchanged (the two axes
-	 * compose). */
 	private _deriveSparse(
 		sparseIncludes: readonly SparseComponentID[],
 		sparseExcludes: readonly SparseComponentID[]
@@ -461,6 +353,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 *
 	 * Cached per (term, parent query), so a repeated call gives one instance. */
 	public where(term: ArchetypeTerm): Query<Defs> {
+		// contract: QUERY-4
 		const cached = this._derivedWhere?.get(term);
 		if (cached !== undefined) return cached as Query<Defs>;
 		const result = new Query<Defs>(
@@ -489,6 +382,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * Cached per `(parent_id, relation_id)` like the sparse terms. */
 	public andRelation(...defs: RelationDef[]): Query<Defs> {
 		if (defs.length === 1) return this._andRelationOne(defs[0]);
+		// contract: QUERY-3
 		let q: Query<Defs> = this;
 		for (let i = 0; i < defs.length; i++) q = q._andRelationOne(defs[i]);
 		return q;
@@ -513,6 +407,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * backing sparse id onto `sparseExcludes`). */
 	public notRelation(...defs: RelationDef[]): Query<Defs> {
 		if (defs.length === 1) return this._notRelationOne(defs[0]);
+		// contract: QUERY-3
 		let q: Query<Defs> = this;
 		for (let i = 0; i < defs.length; i++) q = q._notRelationOne(defs[i]);
 		return q;
@@ -532,10 +427,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return this._remember(key, result);
 	}
 
-	/** Build a derived query carrying new relation-wildcard terms. Threads the
-	 * backing-sparse ids (which the driver actually consumes) plus the relation
-	 * ids (which only the `DEV` access check consumes), reusing the dense,
-	 * optional and disabled state by reference, same rationale as `_deriveSparse`. */
 	private _deriveRelation(
 		sparseIncludes: readonly SparseComponentID[],
 		sparseExcludes: readonly SparseComponentID[],
@@ -590,10 +481,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 					`hierarchy() is already set on this query, a query carries a single depth ordering`
 				);
 			}
-			// `maxDepth` is a depth (root = 0), so it must be `HIERARCHY_UNBOUNDED` or
-			// a non-negative integer. Catch a caller typo loudly here, rather than as
-			// empty or odd output. `-1` silently yields nothing, and a fractional
-			// limit floors oddly in the `d > maxDepth` band test. Prod is a no-op.
 			if (maxDepth !== HIERARCHY_UNBOUNDED && (!Number.isInteger(maxDepth) || maxDepth < 0)) {
 				throw new ECSError(
 					ECS_ERROR.HIERARCHY_INVALID_MAX_DEPTH,
@@ -607,6 +494,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			if (cached !== undefined) return cached as Query<Defs>;
 			return this._remember(key, this._deriveHierarchy({ relation, maxDepth }));
 		}
+		// contract: QUERY-3
 		const byRelation = (this._derivedToDepth ??= new Map());
 		let byDepth = byRelation.get(relation);
 		if (byDepth === undefined) byRelation.set(relation, (byDepth = new Map()));
@@ -616,9 +504,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return result as Query<Defs>;
 	}
 
-	/** Build a derived query carrying a hierarchy ordering term. Reuses this
-	 * query's dense, sparse, optional, disabled and relation-wildcard state by
-	 * reference (the matched set is unchanged), same rationale as `_deriveSparse`. */
 	private _deriveHierarchy(hierarchyTerm: HierarchyTerm): Query<Defs> {
 		return new Query<Defs>(
 			this._archetypes,
@@ -632,11 +517,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		);
 	}
 
-	/** Assert every `(R, *)` wildcard term on this query was declared in the
-	 * system's `relationReads`. Iteration-time (`forEachEntity` and
-	 * `forEachRelatedTo`), not construction-time, so it is robust to queries
-	 * built outside a system, same rationale as the data-op checks. `DEV` only
-	 * outside a system `assertRelationRead` is a no-op. */
 	private _assertRelationAccess(): void {
 		for (let i = 0; i < this.terms.relationIncludes.length; i++) {
 			accessCheck.assertRelationRead(this.terms.relationIncludes[i]);
@@ -682,15 +562,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	public optional(...defs: ComponentDef[]): Query<Defs> {
 		if (DEV) assertDenseDefs(defs, "optional");
 		if (defs.length === 1) return this._optionalOne(defs[0].id);
-		// Multi-arg folds through the single-term cache one id at a time, so every
-		// prefix is cached and `optional(A, B)` is the same instance as the chained
-		// `optional(A).optional(B)` (mirrors `and`).
+		// contract: QUERY-3
 		let q: Query<Defs> = this;
 		for (let i = 0; i < defs.length; i++) q = q._optionalOne(defs[i].id);
 		return q;
 	}
 
-	/** One-id `optional` composition, cached like the `and`, `not` and `or` ones. */
 	private _optionalOne(cid: number): Query<Defs> {
 		const key = cid * VERBS + OPTIONAL;
 		const cached = this._derived?.get(key);
@@ -698,9 +575,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return this._remember(key, this._deriveOptional(appendOptional(this.terms.optionalTerms, cid)));
 	}
 
-	/** Build a derived query carrying new optional terms. Reuses this query's
-	 * dense state by reference (the matched set is unchanged) and carries the
-	 * existing sparse terms through unchanged, same rationale as `_deriveSparse`. */
 	private _deriveOptional(optionalTerms: readonly ComponentID[]): Query<Defs> {
 		return new Query<Defs>(
 			this._archetypes,
@@ -742,23 +616,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
-		// Kept off the default hot path entirely.
 		if (this.includesDisabled) {
 			this._forEachAllRows(cb);
 			return;
 		}
-		// Default path: its own body, not a shared delegate.
-		// `forEachArchetype` is a megamorphic call site (every system passes a distinct
-		// `cb`), so V8 will not inline the delegate, the extra stack frame is a
-		// real per-call cost on `forEachArchetype`-call-bound loops. Do not "dry it
-		// up" back into a delegate hop (that hop is exactly the regression this
-		// restores).
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
 			this._assertDenseOnly("forEachArchetype");
-			// Publish this query's optional terms as the active scope so
-			// `getOptionalColumnRead` can verify each fetch was declared via
-			// `.optional(T)`. Dev-only, prod runs the bare loop below
-			// byte-for-byte. The `finally` keeps the scope balanced if `cb` throws.
 			accessCheck.enterOptionalScope(this.terms.optionalTerms);
 			try {
 				const archs = this.nonEmptyArchs();
@@ -811,17 +675,13 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		cb: ((cols: ChunkColumns<Defs>, count: number) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
-		// The `ChunkColumns` cursor is allocated per call (a small object whose
-		// cost does not scale with the per-row work) rather than cached on the query, so
-		// a nested `forEachColumns` on the same query gets its own cursor instead of
-		// re-pointing the outer pass's `arch` and `tick`. The per-(archetype, component)
-		// column-group caches that actually matter for allocation live on the
-		// `Archetype`, untouched.
 		const all = this.includesDisabled;
+		// contract: QUERY-11
 		const view = new ChunkColumns<Defs>();
 		view.tick = this._resolver.getChangeTick();
 		view.since = this._resolver.getLastRunTick();
 		view.resolver = this._resolver;
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
 			this._assertDenseOnly("forEachColumns");
 			accessCheck.enterOptionalScope(this.terms.optionalTerms);
@@ -830,6 +690,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
 					view["_arch"] = arch;
+					// contract: ROW-3
 					view.arch = all ? allRowsOf(arch) : arch;
 					arch.iterDepth++;
 					try {
@@ -847,6 +708,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
 			view["_arch"] = arch;
+			// contract: ROW-3
 			view.arch = all ? allRowsOf(arch) : arch;
 			cb(view, all ? arch.length : arch.enabledCount);
 		}
@@ -865,8 +727,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	public some(cb: ((arch: ArchetypeView<Defs>) => boolean) & DenseOnly<Defs[number]>): boolean;
 	public some(cb: (arch: ArchetypeView<Defs>) => boolean): boolean {
 		const all = this.includesDisabled;
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
-			// Same optional-term scope as `forEachArchetype`.
 			this._assertDenseOnly("some");
 			accessCheck.enterOptionalScope(this.terms.optionalTerms);
 			try {
@@ -892,14 +754,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return false;
 	}
 
-	/** @internal, `forEachArchetype` for an `includeDisabled` query. */
+	/** @internal */
+	// contract: ROW-3
 	private _forEachAllRows(cb: (arch: ArchetypeView<Defs>) => void): void {
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
 			this._assertDenseOnly("forEachArchetype");
-			// Publish this query's optional terms as the active scope so
-			// `getOptionalColumnRead` can verify each fetch was declared via
-			// `.optional(T)`. Dev-only, prod runs the bare loop below
-			// byte-for-byte. The `finally` keeps the scope balanced if `cb` throws.
 			accessCheck.enterOptionalScope(this.terms.optionalTerms);
 			try {
 				const archs = this.nonEmptyArchs();
@@ -941,13 +801,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * so unlike a deferred dense `addComponent` the mutation lands in the live
 	 * array at once. Buffer such edits and apply them after the walk. */
 	public forEachEntity(cb: (entityId: EntityID) => void): void {
-		// A `(R, *)` term reads relation structure, assert `relationReads: [R]`.
-		// `DEV` only. Prod runs the bare match below byte-for-byte.
 		if (DEV) this._assertRelationAccess();
-		// A `.hierarchy(R)` term reorders the matched set into depth order
-		// over R, so it routes to the dedicated depth-ordered driver rather than the
-		// insertion-order sparse-match path. The relation is read, so it needs the
-		// same `relationReads: [R]` assertion as a `(R, *)` term.
 		if (this.terms.hierarchyTerm !== null) {
 			if (DEV) accessCheck.assertRelationRead(this.terms.hierarchyTerm.relation);
 			this._resolver.forEachHierarchyMatch(
@@ -989,47 +843,23 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		this._resolver.forEachSparseIds(this._filter, this.nonEmptyArchs(), cb);
 	}
 
-	/** @internal, used by ChangedQuery. Rebuild non-empty archetype list if the
-	 * Store has bumped its dirty epoch since our last rebuild, return cached result.
-	 *
-	 * Rebuild allocates a *fresh* array and swaps it in rather than truncating
-	 * the cached one in place. `forEachArchetype`, `entityCount` and `ChangedQuery.forEachArchetype`
-	 * bind the returned array once and walk it. An in-place `dst.length = 0` +
-	 * re-push would corrupt that walk if the query is re-entrantly iterated,
-	 * i.e. the callback runs an immediate-mode mutation that crosses a
-	 * 0↔non-zero entity boundary on the *same* Query (bumping the epoch) and
-	 * then re-enters here via a nested `forEachArchetype` or `entityCount`. Building fresh hands
-	 * the inner call its own array and leaves the outer iterator's snapshot
-	 * intact, so each archetype is visited exactly once. Cost is one array
-	 * allocation per epoch advance, and only on a boundary crossing. The
-	 * steady-state path returns the cached array with zero allocation. In-system
-	 * iteration never triggers a rebuild mid-loop: deferred mutations settle the
-	 * epoch during `flushStructural`, between systems. */
+	/** @internal */
+	// contract: QUERY-10
 	public nonEmptyArchs(): Archetype[] {
 		const epoch = this._resolver.getQueryDirtyEpoch();
 		if (this._lastSeenEpoch !== epoch) this._rebuildNonEmpty(epoch);
 		return this._nonEmptyArchetypes;
 	}
 
-	/** @internal, cold rebuild path for `nonEmptyArchs`, split out so the
-	 * hot `nonEmptyArchs` body is only an epoch check + cached return. Keeping the
-	 * filter loops here shrinks `nonEmptyArchs`'s inlined bytecode footprint, which
-	 * matters when several composed queries iterate inside one hot function (the
-	 * `query_compose` shape): the leaner `nonEmptyArchs` keeps `forEachArchetype` under V8's
-	 * per-function cumulative inlining budget. */
+	/** @internal */
 	private _rebuildNonEmpty(epoch: number): void {
-		// A plugin term narrows the set, and it takes its own body. One
-		// predicted test keeps the loops below exactly as they were for every
-		// query the core builds.
 		if (this.terms.archetypeTerms.length !== 0) {
 			this._rebuildFiltered(epoch);
 			return;
 		}
 		const src = this._archetypes;
+		// contract: QUERY-9
 		const dst: Archetype[] = [];
-		// Filter on the partition field directly: a default query keeps archetypes with
-		// ≥1 *enabled* row. An `includeDisabled` query keeps any with ≥1 row
-		// (so an all-disabled archetype still iterates). Independent of order.
 		if (this.includesDisabled) {
 			for (let i = 0; i < src.length; i++) {
 				if (src[i].totalCount > 0) dst.push(src[i]);
@@ -1043,14 +873,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		this._lastSeenEpoch = epoch;
 	}
 
-	/** @internal, the rebuild of a query that carries plugin archetype terms.
-	 * Same non-empty filter as `_rebuildNonEmpty`, with every term consulted
-	 * for each surviving archetype. Separate body so a query with no term
-	 * never loads a term list. */
+	/** @internal */
 	private _rebuildFiltered(epoch: number): void {
 		const src = this._archetypes;
 		const terms = this.terms.archetypeTerms;
 		const all = this.includesDisabled;
+		// contract: QUERY-9
 		const dst: Archetype[] = [];
 		outer: for (let i = 0; i < src.length; i++) {
 			const arch = src[i];
@@ -1074,17 +902,15 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			if (cached !== undefined) return cached as Query<Defs>;
 			return this._orMiss(cid, key);
 		}
-		// Fold through the single-arg cached path. Successive `or` calls
-		// union into one anyOf mask (single-arg copies the mask and adds the bit),
-		// so `or(A, B)` ≡ `or(A).or(B)`, "match at least one of {A,B}",
-		// and is cached and stable.
+		// contract: QUERY-3
 		let q: Query<Defs> = this;
 		for (let i = 0; i < comps.length; i++) q = q.or(comps[i]);
 		return q;
 	}
 
-	/** @internal, cold cache-miss path for single-arg `or`. See `_andMiss`. */
+	/** @internal */
 	private _orMiss(cid: number, key: number): Query<Defs> {
+		// contract: QUERY-2, QUERY-12
 		const newAnyOf = this._anyOf ? this._anyOf.copy() : new BitSet();
 		newAnyOf.set(cid);
 		const result = this._carryNondense(
@@ -1123,27 +949,27 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		return new ChangedQuery(this, ids);
 	}
 
-	/** @internal, cold cache-miss path for single-arg `changed`. See `_andMiss`. */
+	/** @internal */
 	private _changedMiss(cid: number, key: number): ChangedQuery<Defs> {
 		return this._remember(key, new ChangedQuery<Defs>(this, [cid]));
 	}
 
-	/** @internal, reads lastRunTick from the resolver (ECS). */
+	/** @internal */
 	public lastRunTick(): number {
 		return this._resolver.getLastRunTick();
 	}
 
-	/** @internal, the change tick, for a `ChangedQuery` chunk pass. */
+	/** @internal */
 	public changeTick(): number {
 		return this._resolver.getChangeTick();
 	}
 
-	/** @internal, the resolver, for a `ChangedQuery` chunk pass. */
+	/** @internal */
 	public resolver(): QueryResolver {
 		return this._resolver;
 	}
 
-	/** @internal, the dense-only guard, for a `ChangedQuery` chunk pass. */
+	/** @internal */
 	public assertDenseOnly(op: string): void {
 		this._assertDenseOnly(op);
 	}

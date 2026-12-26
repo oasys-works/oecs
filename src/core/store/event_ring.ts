@@ -1,61 +1,19 @@
 /**
- * Event ring. SPSC ring buffer for ECS signal and event payloads shared
- * between TS and a compute backend.
+ * Event ring. It carries event payloads between the host and a compiled
+ * module, in the shared store.
  *
- * Same byte layout as the command ring (`command_ring.ts`). The two
- * could share a primitive, but keeping them separate makes the
- * direction of flow explicit. The command ring is WASM→TS, and carries
- * structural intents to drain post-tick. The event ring is bidirectional during
- * a tick. A module's systems push events, and TS readers or sibling module
- * systems drain.
- *
- * Layout (identical to command ring):
- *
- *   [ write_head:    u32 ]   slot 0..N-1, monotonic (not slot-modulo)
- *   [ read_head:     u32 ]   slot 0..N-1, monotonic
- *   [ capacity:      u32 ]   slot count, power-of-two
- *   [ overflow_flag: u32 ]   0 = OK, 1 = sticky overflow witness
- *   [ slot 0:        16 B ]  opCode: u8, payload: [15]u8
- *   [ slot 1:        16 B ]  ...
- *
- * Op codes: event-def ids, assigned when an event is registered. The 0
- * op-code is reserved as the empty-slot marker so a zero-initialised SAB does
- * not appear to hold a valid event. Event-def registration starts numbering
- * from 1 to honour this.
- *
- * SPSC contract (single host thread):
- *   - Producer: a WASM tick, or the TS host (a test producer, or an
- *     existing JS-side emitter bridged into the ring).
- *   - Consumer: the TS host drain, or a module system that reads
- *     queued events from a sibling system.
- *   - The two never run concurrently (one host thread orchestrates
- *     both). A later worker offload promotes the head
- *     bumps to `Atomics.store`. That's an additive change without
- *     altering the layout.
- *
- * Payload size: fixed 15 bytes per slot. Every event the engine carries today
- * fits, because an event holds a few numeric fields at most. A larger payload
- * needs a separate variable-size ring design, out of scope here.
- *
- * Region placement: between the entity-index region and the descriptor
- * region so its offset is stable across descriptor and column growth.
- * `header.event_ring_off` (the field promoted out of `_reserved0`)
- * carries the offset, 0 means absent.
+ * `column_store.ts` places it and `header.ts` points at it. The layout is that
+ * of `command_ring.ts`.
  */
 
-/** Total bytes for the ring header. Matches command ring exactly. */
+// contract: STORE-2
 export const EVENT_RING_HEADER_BYTES = 16;
 
-/** Fixed slot size, 1-byte opCode + 15-byte payload. Matches
- * command ring exactly. */
 export const EVENT_RING_SLOT_BYTES = 16;
 
-/** Default ring capacity in slots. 256 × 16 B = 4 KiB of slot data
- * plus 16 B header. Mirrors `COMMAND_RING_DEFAULT_CAPACITY_SLOTS`. */
 export const EVENT_RING_DEFAULT_CAPACITY_SLOTS = 256;
 
-/** Byte offsets within the ring header. A reader on the module side mirrors
- * these offsets, so a change here is an ABI change. */
+// contract: STORE-2
 export const EVENT_RING_HEADER_OFFSETS = {
 	write_head: 0,
 	read_head: 4,
@@ -63,16 +21,14 @@ export const EVENT_RING_HEADER_OFFSETS = {
 	overflow_flag: 12
 } as const;
 
-/** Op-code `0` is reserved across the SAB layer as "empty slot"
- * (see file header). Event-def ids start at 1, so a SAB-backed channel never
- * writes a code that reads as an empty slot. */
+// contract: RING-1
 export const EVENT_OP_EMPTY = 0;
 
-/** Total bytes the ring occupies for `capacity_slots` slots. */
 export function eventRingBytes(capacitySlots: number): number {
 	return EVENT_RING_HEADER_BYTES + capacitySlots * EVENT_RING_SLOT_BYTES;
 }
 
+// contract: RING-3
 function isPow2(n: number): boolean {
 	return n > 0 && (n & (n - 1)) === 0;
 }
@@ -84,10 +40,6 @@ export class EventRingError extends Error {
 	}
 }
 
-/** Initialise the ring header at `ringOff` in the SAB. Zeroes
- * `write_head`, `read_head`, and `overflow_flag`. Sets `capacity_slots`.
- * Slot bytes are left as-is (callers normally allocate the ring on a
- * fresh, zero-initialised SAB). */
 export function initEventRing(view: DataView, ringOff: number, capacitySlots: number): void {
 	if (!isPow2(capacitySlots)) {
 		throw new EventRingError(
@@ -113,14 +65,12 @@ export function eventRingOverflow(view: DataView, ringOff: number): boolean {
 	return view.getUint32(ringOff + EVENT_RING_HEADER_OFFSETS.overflow_flag, true) !== 0;
 }
 
-/** Pending event count = `(write_head - read_head) mod 2^32`. */
+// contract: RING-3
 export function pendingEventCount(view: DataView, ringOff: number): number {
 	return (eventRingWriteHead(view, ringOff) - eventRingReadHead(view, ringOff)) >>> 0;
 }
 
-/** Push an event into the ring. Returns `false` on overflow and sets
- * the (sticky) overflow flag. `opCode` must be > 0, 0 is reserved as
- * the empty-slot marker. Payload must be exactly 15 bytes. */
+// contract: RING-1, RING-2, RING-5
 export function pushEvent(
 	view: DataView,
 	ringOff: number,
@@ -148,10 +98,7 @@ export function pushEvent(
 	const slotIdx = writeHead & (capacity - 1);
 	const slotOff = ringOff + EVENT_RING_HEADER_BYTES + slotIdx * EVENT_RING_SLOT_BYTES;
 	view.setUint8(slotOff, opCode);
-	// boundary: TypedArray interop. Materialise a payload-sized view at
-	// the slot's payload region and copy in. Mirrors `pushCommand`.
-	// `slotOff` indexes `view`, which starts at the store base, so the copy
-	// view has to add that base back.
+	// contract: STORE-1
 	const dest = new Uint8Array(
 		view.buffer,
 		view.byteOffset + slotOff + 1,
@@ -162,9 +109,6 @@ export function pushEvent(
 	return true;
 }
 
-/** Read one event from the ring. Returns opCode (0 = empty, no event)
- * and fills `outPayload` with 15 bytes. When 0 is returned,
- * `outPayload` is untouched. */
 export function popEvent(view: DataView, ringOff: number, outPayload: Uint8Array): number {
 	if (outPayload.byteLength !== EVENT_RING_SLOT_BYTES - 1) {
 		throw new EventRingError(
@@ -184,9 +128,7 @@ export function popEvent(view: DataView, ringOff: number, outPayload: Uint8Array
 	return opCode;
 }
 
-/** Drain every pending event, calling `handler` for each. Yields a
- * freshly-copied 15-byte Uint8Array per event so handlers can hold the
- * payload past the next iteration. Returns the count drained. */
+// contract: RING-4
 export function drainEventRing(
 	view: DataView,
 	ringOff: number,

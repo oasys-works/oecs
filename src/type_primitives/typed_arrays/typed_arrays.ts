@@ -1,14 +1,10 @@
 /***
- * GrowableTypedArray. TypedArray wrapper with amortised O(1) append.
+ * GrowableTypedArray. A typed array with a length of its own, and one subclass for
+ * each number type. `TypedArrayFor` gives the subclass of a type tag.
  *
- * TypedArrays have fixed length, resizing requires allocating a new
- * buffer and copying. GrowableTypedArray wraps one with a separate
- * logical length and doubles the backing buffer on overflow.
- *
- * Named subclasses (GrowableFloat32Array etc.) are provided for each
- * numeric type. TypedArrayFor maps TypeTag strings to their class so
- * component columns can be allocated by tag.
- *
+ * `ColumnBacking` is what an archetype asks of a column. `GrowableTypedArray`
+ * implements it on a buffer of its own, and `core/store/buffer_backed_column.ts`
+ * on the shared store.
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -29,13 +25,6 @@ export type AnyTypedArray =
 	| Uint16Array
 	| Uint32Array;
 
-/**
- * Common surface of a row-addressable column buffer. `GrowableTypedArray<T>`
- * implements it over a heap-allocated TypedArray. SAB-backed columns (see
- * `@oasys/oecs/shared`) implement it over a
- * `SharedArrayBuffer` view at a known offset. Archetype column storage
- * targets this interface so a single code path serves both backings.
- */
 export interface ColumnBacking<T extends AnyTypedArray> {
 	readonly length: number;
 	readonly buf: T;
@@ -44,19 +33,12 @@ export interface ColumnBacking<T extends AnyTypedArray> {
 	swapRemove(i: number): number;
 	clear(): void;
 	view(): T;
-	/** Guarantee room for `capacity` elements, or throw. An implementation that
-	 * owns its buffer grows to fit. One that views a buffer it does not own
-	 * cannot grow, so it throws when `capacity` passes the view. Neither name
-	 * promises growth, thus a caller plans for the throw. */
+	// contract: PRIMITIVE-11
 	reserve(capacity: number): void;
 	bulkAppend(src: T, srcOffset: number, count: number): void;
 	bulkAppendZeroes(count: number): void;
 	bulkAppendValue(value: number, count: number): void;
-	/** Set the logical length directly, declaring that `[0, len)` already holds
-	 * valid data. The snapshot-mount path (`Archetype.restoreHostRows`)
-	 * uses this: a restored SAB carries the column bytes, but the column's logical
-	 * length is host state that must be re-synced with `Archetype.length`. Throws
-	 * if `len` exceeds capacity. Not a hot-path method, push and pop track length. */
+	// contract: PRIMITIVE-11
 	setLength(len: number): void;
 }
 
@@ -127,6 +109,7 @@ export class GrowableTypedArray<T extends AnyTypedArray> implements ColumnBackin
 	 * needed so the length is always representable. */
 	public setLength(len: number): void {
 		if (DEV) assertWholeNumber(len, "GrowableTypedArray.setLength", "len");
+		// contract: PRIMITIVE-11
 		this.reserve(len);
 		this._len = len;
 	}
@@ -145,9 +128,6 @@ export class GrowableTypedArray<T extends AnyTypedArray> implements ColumnBackin
 	 * Shares the backing buffer, invalidated if a subsequent push() grows.
 	 */
 	public view(): T {
-		// TypedArray interop: `subarray` returns the same concrete constructor
-		// as `_buf` at runtime, but the lib.dom signature widens to the base
-		// TypedArray. Narrow back to the caller's `T`.
 		return this._buf.subarray(0, this._len) as unknown as T;
 	}
 
@@ -168,6 +148,7 @@ export class GrowableTypedArray<T extends AnyTypedArray> implements ColumnBackin
 	public reserve(capacity: number): void {
 		if (DEV) assertWholeNumber(capacity, "GrowableTypedArray.reserve", "capacity");
 		if (capacity <= this._buf.length) return;
+		// contract: PRIMITIVE-8, PRIMITIVE-11
 		let newCap = this._buf.length || 1;
 		while (newCap < capacity) newCap *= GROWTH_FACTOR;
 		const next = new this._ctor(newCap);
@@ -190,8 +171,6 @@ export class GrowableTypedArray<T extends AnyTypedArray> implements ColumnBackin
 				);
 		}
 		this.reserve(this._len + count);
-		// TypedArray interop: `_buf` and `src` share constructor `T` at runtime
-		// the lib.dom `set()` overloads can't see that, hence the cast.
 		this._buf.set(src.subarray(srcOffset, srcOffset + count) as any, this._len);
 		this._len += count;
 	}
@@ -214,6 +193,7 @@ export class GrowableTypedArray<T extends AnyTypedArray> implements ColumnBackin
 	}
 
 	private _grow(): void {
+		// contract: PRIMITIVE-8
 		const next = new this._ctor(this._buf.length * GROWTH_FACTOR || 1);
 		next.set(this._buf);
 		this._buf = next;

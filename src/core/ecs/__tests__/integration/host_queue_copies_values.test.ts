@@ -45,6 +45,7 @@ const SOURCES: Record<string, (w: World) => { values: { x: number; y: number }; 
 
 describe("SAFE-16 the host queue keeps the values of the call", () => {
 	describe.each(Object.keys(SOURCES))("%s", (name) => {
+		// contract: COMMAND-4
 		it("spawn", () => {
 			const w = build();
 			const { values, spoil } = SOURCES[name](w);
@@ -56,6 +57,7 @@ describe("SAFE-16 the host queue keeps the values of the call", () => {
 			expect(w.read(e)).toEqual([1, 2]);
 		});
 
+		// contract: COMMAND-4
 		it("add", () => {
 			const w = build();
 			const e = w.ecs.spawn();
@@ -65,6 +67,28 @@ describe("SAFE-16 the host queue keeps the values of the call", () => {
 			w.ecs.startup();
 			w.ecs.update(1);
 			expect(w.read(e)).toEqual([1, 2]);
+		});
+
+		// contract: COMMAND-4
+		it("push of a spawn and of an add", () => {
+			const w = build();
+			const old = w.ecs.spawn();
+			const { values, spoil } = SOURCES[name](w);
+			let e = -1 as EntityID;
+			w.queue
+				.push({
+					kind: "spawn",
+					components: [spawnEntry(w.P, values)],
+					onSpawned: (id) => void (e = id)
+				})
+				.push({ kind: "add_component", eid: old, def: w.P, values });
+			spoil();
+			w.ecs.startup();
+			w.ecs.update(1);
+			expect([w.read(e), w.read(old)]).toEqual([
+				[1, 2],
+				[1, 2]
+			]);
 		});
 	});
 });

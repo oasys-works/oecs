@@ -21,6 +21,7 @@ function expectIterationGuard(fn: () => void): void {
 }
 
 describe("host iteration guard (STRUCTURAL_DURING_ITERATION)", () => {
+	// contract: ROW-11
 	it("despawning a walked entity inside a host forEachArchetype throws instead of skipping rows", () => {
 		const ecs = new ECS();
 		const Pos = ecs.registerComponent(["x"] as const);
@@ -60,6 +61,7 @@ describe("host iteration guard (STRUCTURAL_DURING_ITERATION)", () => {
 		});
 	});
 
+	// contract: ROW-11
 	it("disable of a walked entity throws inside forEachColumns", () => {
 		const ecs = new ECS();
 		const Pos = ecs.registerComponent(["x"] as const);
@@ -132,4 +134,53 @@ describe("host iteration guard (STRUCTURAL_DURING_ITERATION)", () => {
 		ecs.update(0);
 		expect(ecs.isAlive(e)).toBe(true);
 	});
+});
+
+describe("a refused move during a walk", () => {
+	// contract: ROW-11
+	it("a refused move out of a walked archetype changes no archetype", () => {
+		const ecs = new ECS();
+		const Pos = ecs.registerComponent({ x: "f64" });
+		const Vel = ecs.registerComponent({ v: "f64" });
+		const Tag = ecs.registerTag();
+		const Other = ecs.registerTag();
+		const placed = ecs.spawnBundle(Pos({ x: 1 }));
+		const tagged = ecs.spawnBundle(Tag);
+		const asleep = ecs.spawnBundle(Tag);
+		ecs.disable(asleep);
+		const lengths = () =>
+			ecs["_store"]["_archGraph"].archetypes.map((arch) => arch.length).filter((n) => n > 0);
+		for (const [def, move] of [
+			[Pos, () => ecs.addComponent(placed, Vel, { v: 1 })],
+			[Pos, () => ecs.addComponents(placed, Vel({ v: 1 }), Other)],
+			[Pos, () => ecs.removeComponent(placed, Pos)],
+			[Tag, () => ecs.addComponent(tagged, Other)],
+			[Tag, () => ecs.removeComponent(tagged, Tag)],
+			[Tag, () => ecs.disable(tagged)],
+			[Tag, () => ecs.enable(asleep)]
+		] as const) {
+			expectIterationGuard(() => ecs.query(def).includeDisabled().forEachArchetype(move));
+			expect(lengths()).toEqual([1, 2]);
+		}
+		expect(ecs.isDisabled(asleep)).toBe(true);
+	});
+
+	// contract: ROW-11
+	it.each([false, true])(
+		"every walk refuses a despawn inside it, includeDisabled %s",
+		(disabled) => {
+			const ecs = new ECS();
+			const Pos = ecs.registerComponent(["x"] as const);
+			const e = ecs.spawnBundle(Pos({ x: 1 }));
+			const q = disabled ? ecs.query(Pos).includeDisabled() : ecs.query(Pos);
+			const despawn = () => void ecs.despawn(e);
+			expectIterationGuard(() => q.forEachArchetype(despawn));
+			expectIterationGuard(() => q.forEachColumns(despawn));
+			expectIterationGuard(() => void q.some(() => (despawn(), false)));
+			expectIterationGuard(() => q.changed(Pos).forEachArchetype(despawn));
+			expectIterationGuard(() => q.changed(Pos).forEachColumns(despawn));
+			ecs.despawn(e);
+			expect(q.entityCount).toBe(0);
+		}
+	);
 });

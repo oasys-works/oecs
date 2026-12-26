@@ -100,12 +100,14 @@ const STAGES = {
 };
 
 describe("control: a pool that starts and stops in order", () => {
+	// contract: PACKAGE-6, WORKER-7
 	it("attaches, detaches and attaches again", async () => {
 		const w = world();
 		await expectWorkingPool(w);
 		expect(threads.started.length).toBe(2);
 	});
 
+	// contract: WORKER-17
 	it("refuses a second attach once the first has ended", async () => {
 		const w = world();
 		const pool = await w.attach();
@@ -123,8 +125,21 @@ describe("control: a pool that starts and stops in order", () => {
 	});
 });
 
+describe("a dispose with no detach", () => {
+	// contract: WORKER-16
+	it("ends the threads of the pool", async () => {
+		const w = world();
+		await w.attach();
+		w.ecs.dispose();
+		const limit = performance.now() + 5000;
+		await until(() => threads.running() === 0 || performance.now() > limit);
+		expect(threads.running()).toBe(0);
+	});
+});
+
 describe("two attaches at once", () => {
 	for (const stage of Object.keys(STAGES) as (keyof typeof STAGES)[]) {
+		// contract: WORKER-17
 		it(`refuses the second ${stage}`, async () => {
 			const w = world();
 			const { starting } = await STAGES[stage](w);
@@ -153,6 +168,7 @@ describe("two attaches at once", () => {
 
 describe("a stop during attach", () => {
 	for (const stage of Object.keys(STAGES) as (keyof typeof STAGES)[]) {
+		// contract: WORKER-18
 		it(`detach ${stage}`, async () => {
 			const w = world();
 			const { starting } = await STAGES[stage](w);
@@ -166,6 +182,7 @@ describe("a stop during attach", () => {
 			if (stage !== "while a kernel loads") await expectWorkingPool(w);
 		});
 
+		// contract: WORKER-18
 		it(`dispose ${stage}`, async () => {
 			const w = world();
 			const { starting } = await STAGES[stage](w);
@@ -196,6 +213,7 @@ describe("a stop during attach", () => {
 	});
 
 	for (const reply of ["ready", "kernel"]) {
+		// contract: WORKER-18
 		it(`at every step after the last "${reply}" reply`, async () => {
 			for (let turns = 0; turns < 24; turns++) {
 				const w = world();
@@ -243,6 +261,7 @@ describe("two detaches at once", () => {
 		["pool and pool", (w) => w.ecs.workers.pool!.detach(), (w) => w.ecs.workers.pool!.detach()]
 	];
 	for (const [name, first, second] of callers) {
+		// contract: WORKER-17
 		it(`${name}: the second also waits for the threads`, async () => {
 			const w = world();
 			await w.attach();
@@ -257,6 +276,7 @@ describe("two detaches at once", () => {
 		});
 	}
 
+	// contract: WORKER-18
 	it("during an attach", async () => {
 		const w = world();
 		const result = outcome(w.attach());
@@ -270,6 +290,7 @@ describe("two detaches at once", () => {
 });
 
 describe("a system registered while attach runs", () => {
+	// contract: WORKER-20
 	it("gets its kernel", async () => {
 		const w = world();
 		const late = gate();
@@ -284,6 +305,7 @@ describe("a system registered while attach runs", () => {
 		late.close();
 	});
 
+	// contract: WORKER-20
 	it("loads its kernel once when the threads aren't ready yet", async () => {
 		const w = world();
 		const start = gate();
@@ -311,6 +333,7 @@ describe("a system registered while attach runs", () => {
 		expect([first.fn, second.fn]).toEqual([0, 0]);
 	});
 
+	// contract: WORKER-18, WORKER-19
 	it("doesn't crash the process when attach fails", async () => {
 		const w = world();
 		const late = gate();

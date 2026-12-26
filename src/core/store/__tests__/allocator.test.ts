@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
 	DEFAULT_SAB_ALLOCATOR,
+	fixedSabAllocator,
 	growableSabAllocator,
 	heapArrayBufferAllocator,
 	wasmMemoryAllocator,
+	SabUnavailableError,
 	StoreCapExceededError
 } from "../allocator";
 
@@ -111,6 +113,7 @@ describe("wasmMemoryAllocator, rejections", () => {
 		expect(() => wasmMemoryAllocator(memory)).toThrow(/shared/);
 	});
 
+	// contract: MEMORY-5
 	it("throws a contextual error when a needed grow fails (cap reached)", () => {
 		// initial 1 page, maximum 2 pages → a request needing 3 pages forces
 		// the grow to fail. The JS API throws a RangeError (it does not return
@@ -184,6 +187,7 @@ describe.each([
 		expect(buffer.byteLength).toBeGreaterThanOrEqual(64);
 	});
 
+	// contract: MEMORY-1
 	it("returns the same buffer instance across grows (in-place contract)", () => {
 		const alloc = factory(256);
 		const first = alloc(64);
@@ -206,6 +210,7 @@ describe.each([
 		expect(view[3]).toBe(7);
 	});
 
+	// contract: MEMORY-5
 	it("throws StoreCapExceededError past the cap, with the cap attached", () => {
 		const alloc = factory(64);
 		alloc(64); // exactly at cap is fine
@@ -239,6 +244,7 @@ describe.each([
 // shape directly. If you're here because these fail after "optimizing" the heap
 // allocator back to a resizable buffer: don't, see `heapArrayBufferAllocator`.
 describe("heapArrayBufferAllocator, fixed-buffer fast-path invariant (0.5.3)", () => {
+	// contract: MEMORY-3
 	it("reserves the full cap up front, not the requested size", () => {
 		const cap = 4 * 1024 * 1024;
 		// Request a tiny 64 bytes. A resizable buffer would hand back byteLength 64.
@@ -247,6 +253,7 @@ describe("heapArrayBufferAllocator, fixed-buffer fast-path invariant (0.5.3)", (
 		expect(buffer.byteLength).toBe(cap);
 	});
 
+	// contract: MEMORY-3
 	it("is non-resizable, the property that keeps col[i] on V8's fast path", () => {
 		const cap = 2 * 1024 * 1024;
 		// ES2024 `resizable` and `maxByteLength` aren't in the project's ES2022 lib
@@ -266,5 +273,18 @@ describe("heapArrayBufferAllocator, fixed-buffer fast-path invariant (0.5.3)", (
 	it("contrast: growableSabAllocator is growable, the shape heap must not have", () => {
 		const sab = growableSabAllocator(4 * 1024 * 1024)(1024) as unknown as { growable: boolean };
 		expect(sab.growable).toBe(true);
+	});
+});
+
+describe("shared allocators in a runtime without SharedArrayBuffer", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	// contract: MEMORY-7
+	it("each throws SabUnavailableError, and the heap allocator works", () => {
+		vi.stubGlobal("SharedArrayBuffer", undefined);
+		expect(() => DEFAULT_SAB_ALLOCATOR(64)).toThrow(SabUnavailableError);
+		expect(() => growableSabAllocator(64)).toThrow(SabUnavailableError);
+		expect(() => fixedSabAllocator(64)).toThrow(SabUnavailableError);
+		expect(heapArrayBufferAllocator(64)(64).byteLength).toBe(64);
 	});
 });

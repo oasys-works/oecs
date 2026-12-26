@@ -1,8 +1,7 @@
 /**
- * Gives the entity index more slots. The region moves to the tail of the store,
- * because the regions behind it cannot move while views are open over them. The
- * old region stays behind as a hole. Callers double the capacity, so all holes
- * together are smaller than the last region.
+ * Grow index. It gives the entity index of a store more slots, in place.
+ *
+ * `resize.ts` calls it for a world. `entity_index.ts` holds the layout of the table.
  */
 
 import { isColumnStoreInternal, type ColumnStore, type ColumnStoreInternal } from "./column_store";
@@ -18,27 +17,28 @@ function inPlaceStore(old: ColumnStore): ColumnStoreInternal {
 	return old;
 }
 
-/** The store span after a growth to `capacity` slots. */
 export function grownIndexSpan(old: ColumnStore, capacity: number): number {
 	const spanFrom = indexSpanFrom(capacity);
 	return spanFrom(tailCursor(inPlaceStore(old), spanFrom));
 }
 
+// contract: STORE-8, STORE-9, STORE-10
 export const indexSpanFrom =
 	(capacity: number) =>
 	(cursor: number): number =>
 		Math.ceil(cursor / REGION_ALIGN) * REGION_ALIGN + entityIndexRegionBytes(capacity);
 
-/** Every column view stays valid. The entity-index views do not. */
 export function growEntityIndex(old: ColumnStore, capacity: number): ColumnStore {
 	const store = inPlaceStore(old);
 	const { newTotal: span, grownBuffer, newView: view } = claimTail(store, indexSpanFrom(capacity));
+	// contract: STORE-3
 	const to = span - entityIndexRegionBytes(capacity);
 
 	const from = view.getUint32(STORE_HEADER_OFFSETS.entity_index_off, true);
 	initEntityIndexRegion(view, to, capacity);
 	copyEntityIndex(view, to, view, from);
 
+	// contract: STORE-4
 	const viewStamp = (view.getUint32(STORE_HEADER_OFFSETS.view_stamp, true) + 1) >>> 0;
 	view.setUint32(STORE_HEADER_OFFSETS.entity_index_off, to, true);
 	view.setUint32(STORE_HEADER_OFFSETS.view_stamp, viewStamp, true);

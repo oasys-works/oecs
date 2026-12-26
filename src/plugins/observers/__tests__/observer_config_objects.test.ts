@@ -135,6 +135,7 @@ class Getters {
 }
 
 describe.each(Object.entries(FORMS))("%s", (_name, form) => {
+	// contract: OBSERVER-11, OBSERVER-12
 	it.each([undefined, "entity"] as const)("runs each hook with its config (grain: %s)", (grain) => {
 		const w = build();
 		const config = form(grain);
@@ -154,6 +155,7 @@ describe.each(Object.entries(FORMS))("%s", (_name, form) => {
 		]);
 	});
 
+	// contract: OBSERVER-12
 	it("yieldExisting runs onAdd with its config", () => {
 		const { ecs, P } = build();
 		const config = Object.assign(form(), { yieldExisting: true });
@@ -161,6 +163,7 @@ describe.each(Object.entries(FORMS))("%s", (_name, form) => {
 		expect(config.log).toEqual(["onAdd"]);
 	});
 
+	// contract: OBSERVER-12
 	it("a sparse component runs onSet with its config", () => {
 		const w = build();
 		const { log, onSet } = form();
@@ -203,6 +206,7 @@ describe("the access of an observer", () => {
 			}) as unknown as Access
 	};
 
+	// contract: OBSERVER-11
 	it.each(Object.entries(ACCESS))("%s: a declared write and despawn pass", (_name, make) => {
 		const w = build();
 		const { ecs, P, Q, e } = w;
@@ -221,6 +225,7 @@ describe("the access of an observer", () => {
 		expect(got).toEqual([5]);
 	});
 
+	// contract: OBSERVER-11
 	it("orders the observers when it is inherited", () => {
 		for (const wrap of [(a: Access) => a, (a: Access) => Object.create(a) as Access]) {
 			const { ecs, P, Q, e, frame } = build();

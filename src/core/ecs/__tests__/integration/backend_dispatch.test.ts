@@ -99,6 +99,7 @@ describe("the schedule dispatches to a compute backend", () => {
 		ecs.dispose();
 	});
 
+	// contract: BACKEND-2
 	it("publishes the rows a host spawned before startup, before a startup system runs", () => {
 		const ecs = wasmWorld();
 		const Pos = ecs.registerComponent({ x: "f32", y: "f32" });
@@ -121,6 +122,7 @@ describe("the schedule dispatches to a compute backend", () => {
 		ecs.dispose();
 	});
 
+	// contract: BACKEND-2
 	it("publishes the rows a run condition spawned, before the system it gates runs", () => {
 		const ecs = wasmWorld();
 		const Pos = ecs.registerComponent({ x: "f32", y: "f32" });
@@ -180,6 +182,55 @@ describe("the schedule dispatches to a compute backend", () => {
 		// phase sees four rows and the reader in the next phase sees five.
 		expect(backend.runs[0].counts).toEqual([4]);
 		expect(backend.runs[1].counts).toEqual([5]);
+		ecs.dispose();
+	});
+
+	// contract: BACKEND-2
+	it("publishes the rows of the last flush of an update, with no backend run after it", () => {
+		const ecs = wasmWorld();
+		const Pos = ecs.registerComponent({ x: "f32" });
+		let headerOff = 0;
+		ecs.attachBackend({ setLayout: (off) => void (headerOff = off), run: () => {} });
+		ecs.spawnBundle(Pos({ x: 1 }));
+		ecs.addSystems(
+			SCHEDULE.POST_UPDATE,
+			ecs.registerSystem({
+				exclusive: true,
+				reads: [],
+				writes: [],
+				fn: (ctx) => void ctx.commands.spawn(Pos({ x: 2 }))
+			})
+		);
+		ecs.startup();
+		for (const rows of [2, 3]) {
+			ecs.update(1 / 60);
+			expect(publishedCounts(ecs.wasmMemory!.buffer, headerOff)).toEqual([rows]);
+		}
+		ecs.dispose();
+	});
+
+	// contract: BACKEND-2
+	it("publishes the rows that the host changed between two updates, before the first phase runs", () => {
+		const ecs = wasmWorld();
+		const Pos = ecs.registerComponent({ x: "f32" });
+		let headerOff = 0;
+		ecs.attachBackend({ setLayout: (off) => void (headerOff = off), run: () => {} });
+		const seen: number[][] = [];
+		ecs.addSystems(
+			SCHEDULE.PRE_UPDATE,
+			ecs.registerSystem({
+				exclusive: true,
+				reads: [],
+				writes: [],
+				fn: () => void seen.push(publishedCounts(ecs.wasmMemory!.buffer, headerOff))
+			})
+		);
+		const ids = ecs.spawnMany(ecs.template(Pos), 3);
+		ecs.startup();
+		ecs.update(0);
+		ecs.despawn(ids[0]);
+		ecs.update(0);
+		expect(seen).toEqual([[3], [2]]);
 		ecs.dispose();
 	});
 });

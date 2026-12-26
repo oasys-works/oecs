@@ -31,6 +31,7 @@ function setup() {
 }
 
 describe("Deferred queue memory", () => {
+	// contract: PRIMITIVE-9
 	it("queues commands in warm frames without allocating", async () => {
 		const { world, Pos, Mark, spawn, frame } = setup();
 		const ids = spawn(PER_FRAME);
@@ -67,6 +68,7 @@ describe("Deferred queue memory", () => {
 		expect(bytes / (cycles * PER_FRAME)).toBeLessThan(1);
 	});
 
+	// contract: PRIMITIVE-9
 	it("applies commands in warm frames without allocating a list of archetypes", async () => {
 		const { world, Mark, spawn, frame } = setup();
 		const [e] = spawn(2);
@@ -113,6 +115,7 @@ describe("Deferred queue memory", () => {
 		expect(ref.deref()).toBeUndefined();
 	});
 
+	// contract: PRIMITIVE-9
 	it("gives back the memory of one very large frame", async () => {
 		const { Pos, spawn, frame } = setup();
 		const [e] = spawn(1);
@@ -130,6 +133,7 @@ describe("Deferred queue memory", () => {
 		expect((await heapAfterGc()) - before).toBeLessThan(2_000_000);
 	});
 
+	// contract: PRIMITIVE-9
 	it("gives back the buffers of one very large frame that adds and removes one component", async () => {
 		const { Mark, spawn, frame } = setup();
 		const [e] = spawn(1);
@@ -156,6 +160,7 @@ describe("Deferred queue memory", () => {
 });
 
 describe("Deferred queues after a longer frame", () => {
+	// contract: DEFER-18
 	it("applies only the commands of the current frame", () => {
 		const { world, Pos, Mark, spawn, frame } = setup();
 		const ids = spawn(50);
@@ -234,5 +239,48 @@ describe("Deferred queues after a longer frame", () => {
 		fail = false;
 		world.update(0);
 		expect(ids.filter((e) => world.hasComponent(e, Mark))).toEqual([]);
+	});
+});
+
+describe("Deferred queue memory, the values", () => {
+	// contract: PRIMITIVE-9
+	it("gives back the buffer of one very large frame that adds fields", async () => {
+		const { Pos, spawn, frame } = setup();
+		const [e] = spawn(1);
+		const values = { x: 1 };
+		const burst = (n: number): void =>
+			frame((ctx) => {
+				for (let i = 0; i < n; i++) ctx.commands.add(e, Pos, values);
+			});
+		const buffers = async (): Promise<number> => {
+			await heapAfterGc();
+			return process.memoryUsage().arrayBuffers;
+		};
+		burst(100);
+		const before = await buffers();
+		burst(300_000);
+		burst(1);
+		let kept = (await buffers()) - before;
+		for (let i = 0; i < 40 && kept >= 500_000; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			kept = (await buffers()) - before;
+		}
+		expect(kept).toBeLessThan(500_000);
+	});
+});
+
+describe("Deferred queues, a removal of a longer frame", () => {
+	// contract: DEFER-18
+	it("does not come back when a later frame removes less", () => {
+		const { world, Pos, Mark, spawn, frame } = setup();
+		const ids = spawn(3);
+		for (const e of ids) world.addComponent(e, Mark);
+		frame((ctx) => {
+			for (const e of ids) ctx.commands.remove(e, Pos);
+		});
+		for (const e of ids) world.addComponent(e, Pos, { x: 1 });
+		frame((ctx) => void ctx.commands.remove(ids[0], Mark));
+		expect(ids.map((e) => world.hasComponent(e, Pos))).toEqual([true, true, true]);
+		expect(ids.map((e) => world.hasComponent(e, Mark))).toEqual([false, true, true]);
 	});
 });

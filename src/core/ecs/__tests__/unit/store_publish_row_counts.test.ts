@@ -24,6 +24,8 @@ import {
 	STORE_HEADER_OFFSETS,
 	readLayoutDescriptorRegion
 } from "../../../store";
+import { ECS } from "../../ecs";
+import { snapshots } from "../../../../plugins/snapshots";
 
 const Position = { x: "f64", y: "f64" } as const;
 const Velocity = { vx: "f64", vy: "f64" } as const;
@@ -39,6 +41,7 @@ function rowCountByArchId(store: Store): Map<number, number> {
 }
 
 describe("Store.publishRowCounts", () => {
+	// contract: STORE-13
 	it("stamps live archetype length into every SAB descriptor's row_count", () => {
 		const store = new Store(8);
 		const Pos = store.registerComponent(Position);
@@ -114,6 +117,7 @@ describe("Store.publishRowCounts", () => {
 		}
 	});
 
+	// contract: BACKEND-2
 	it("re-marks dirty after deferred destroy + flush, re-stamps on next publish", () => {
 		const store = new Store(8);
 		const Pos = store.registerComponent(Position);
@@ -134,6 +138,7 @@ describe("Store.publishRowCounts", () => {
 		expect(rowCountByArchId(store).get(store.getEntityArchetype(entities[2]).id as number)).toBe(3);
 	});
 
+	// contract: BACKEND-2
 	it("re-marks dirty after immediate destroyEntity, re-stamps on next publish", () => {
 		const store = new Store(8);
 		const Pos = store.registerComponent(Position);
@@ -154,5 +159,70 @@ describe("Store.publishRowCounts", () => {
 		store.destroyEntity(entities[0]);
 		store.publishRowCounts();
 		expect(rowCountByArchId(store).get(archId)).toBe(3);
+	});
+});
+
+describe("Store.publishRowCounts, the changes that move no row", () => {
+	const enabledOf = (store: Store, archId: number): number[] => {
+		const { view } = store.columnStore;
+		const off = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
+		const count = view.getUint32(STORE_HEADER_OFFSETS.archetype_count, true);
+		return readLayoutDescriptorRegion(view, off, count)
+			.filter((d) => d.archetypeId === archId)
+			.flatMap((d) => [d.rowCount, d.enabledCount]);
+	};
+
+	// contract: BACKEND-2
+	it("writes the enabled count again after a disable and after an enable", () => {
+		const store = new Store(8);
+		const Pos = store.registerComponent(Position);
+		const [a, b] = [store.createEntity(), store.createEntity()];
+		for (const e of [a, b]) store.addComponent(e, Pos, { x: 0, y: 0 });
+		const archId = store.getEntityArchetype(a).id as number;
+		store.publishRowCounts();
+		expect(enabledOf(store, archId)).toEqual([2, 2]);
+		store.disableEntity(a);
+		store.publishRowCounts();
+		expect(enabledOf(store, archId)).toEqual([2, 1]);
+		store.enableEntity(a);
+		store.publishRowCounts();
+		expect(enabledOf(store, archId)).toEqual([2, 2]);
+	});
+
+	// contract: ROW-6, BACKEND-2
+	it("writes the counts again after a restore and after the columns leave their memory", () => {
+		const world = ECS.create({ deterministic: true, plugins: [snapshots()] });
+		const Pos = world.registerComponent({ x: "i32" });
+		const ids = [1, 2, 3].map((x) => world.spawnBundle(Pos({ x })));
+		const store = (world as unknown as { _store: Store })._store;
+		const arch = store.getEntityArchetype(ids[0]);
+		world.startup();
+		world.update(0);
+		const save = world.snapshots.capture();
+		world.despawn(ids[2]).despawn(ids[1]);
+		world.update(0);
+		expect(enabledOf(store, arch.id as number)).toEqual([1, 1]);
+		world.snapshots.restore(save);
+		store.publishRowCounts();
+		expect(enabledOf(store, arch.id as number)).toEqual([3, 3]);
+
+		store.leaveColumns([arch]);
+		store.publishRowCounts();
+		expect(enabledOf(store, arch.id as number)).toEqual([3, 3]);
+		world.setField(ids[0], Pos, "x", 9);
+		for (let i = 0; i < 5000; i++) world.spawnBundle(Pos({ x: 0 }));
+		expect(world.getField(ids[0], Pos, "x")).toBe(9);
+	});
+
+	// contract: ROW-7
+	it("writes 0 for an archetype with rows and no columns", () => {
+		const store = new Store(8);
+		const Mark = store.registerComponent({});
+		const e = store.createEntity();
+		store.addComponent(e, Mark);
+		store.publishRowCounts();
+		const arch = store.getEntityArchetype(e);
+		expect(arch.length).toBe(1);
+		expect(enabledOf(store, arch.id as number)).toEqual([0, 0]);
 	});
 });

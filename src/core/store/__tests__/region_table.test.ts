@@ -21,6 +21,7 @@ import {
 	assertRegionSpecs,
 	RegionRegistryError,
 	REGION_TABLE_ENTRY_BYTES,
+	REGION_TABLE_ENTRY_OFFSETS,
 	STORE_HEADER_OFFSETS,
 	TYPE_TAG,
 	type ArchetypeSpec,
@@ -51,6 +52,13 @@ const ARCH: ArchetypeSpec = {
 };
 
 describe("generic consumer region table", () => {
+	// contract: STORE-2
+	it("the size and the field offsets of an entry are locked", () => {
+		expect(REGION_TABLE_ENTRY_BYTES).toBe(12);
+		expect(REGION_TABLE_ENTRY_OFFSETS).toEqual({ region_id: 0, byte_offset: 4, byte_length: 8 });
+	});
+
+	// contract: STORE-20
 	it("lays out a fabricated non-game region and resolves it by id", () => {
 		const store = createColumnStore([ARCH], undefined, {
 			regions: [fabricatedRegion(FABRICATED_ID, 64, 0xcafe_f00d)]
@@ -178,6 +186,7 @@ describe("consumer regions survive every grow and extend path", () => {
 		expect(result.store.view.getUint32(off1 + 8, true)).toBe(0xfeed_face); // live byte
 	});
 
+	// contract: STORE-17
 	it("snapshots and restores a consumer region across a growColumnStore realloc", () => {
 		const store = createColumnStore([ARCH], undefined, {
 			regions: [fabricatedRegion(FABRICATED_ID, 64, 0)]

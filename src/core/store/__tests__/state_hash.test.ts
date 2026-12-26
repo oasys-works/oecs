@@ -42,10 +42,12 @@ describe("fnv1a32, known vectors", () => {
 		expect(fnv1a32(new Uint8Array(0))).toBe(0x811c9dc5);
 	});
 
+	// contract: HASH-4
 	it('"a" hashes to 0xe40c292c', () => {
 		expect(fnv1a32(new Uint8Array([0x61]))).toBe(0xe40c292c);
 	});
 
+	// contract: HASH-4
 	it('"foobar" hashes to 0xbf9cf968', () => {
 		const bytes = new TextEncoder().encode("foobar");
 		expect(fnv1a32(bytes)).toBe(0xbf9cf968);
@@ -107,6 +109,7 @@ describe("columnStoreStateHash, determinism", () => {
 		expect(columnStoreStateHash(make())).toBe(columnStoreStateHash(make()));
 	});
 
+	// contract: HASH-3
 	it("agrees with fnv1a32 over the snapshot", () => {
 		const store = createColumnStore([
 			spec(0, 4, [
@@ -220,6 +223,7 @@ describe("columnStoreStateHash, page-rounding allocators", () => {
 		return s;
 	};
 
+	// contract: STORE-11
 	it("snapshot is sized to header.capacity, not the padded buffer.byteLength", () => {
 		const store = make(pageRoundingAllocator);
 		// The allocator handed back a full page. The canonical size is smaller.
@@ -252,6 +256,7 @@ describe("mixColumn", () => {
 	const bytes = (n: number) =>
 		Uint8Array.from({ length: n }, (_, i) => (i * 131 + (i >>> 8)) & 0xff);
 
+	// contract: HASH-1
 	it("gives one result for the same bytes at each alignment", () => {
 		for (const n of [
 			0, 1, 2, 3, 4, 5, 7, 8, 28, 31, 32, 33, 47, 4092, 4095, 4096, 4097, 4100, 8200
@@ -266,6 +271,7 @@ describe("mixColumn", () => {
 		}
 	});
 
+	// contract: HASH-1
 	it("reads each byte, and none after the last", () => {
 		for (const n of [1, 3, 4, 31, 32, 45, 4097]) {
 			const source = bytes(n + 4);
@@ -281,6 +287,7 @@ describe("mixColumn", () => {
 		}
 	});
 
+	// contract: HASH-2
 	it("sees two words that each change the top bit, and two that change places", () => {
 		for (const n of [2, 7, 8, 9, 13, 24]) {
 			const words = Uint32Array.from({ length: n }, (_, i) => i + 1);

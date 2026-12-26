@@ -50,6 +50,7 @@ describe("entity_id with generation", () => {
 		expect(getEntityGeneration(id)).toBe(y);
 	});
 
+	// contract: ENTITY-1
 	it("roundtrips: adversarial index × generation table", () => {
 		for (const index of ADVERSARIAL_INDICES) {
 			for (const generation of ADVERSARIAL_GENERATIONS) {

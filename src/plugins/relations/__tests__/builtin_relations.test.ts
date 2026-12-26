@@ -64,6 +64,7 @@ describe("registerIsA", () => {
 		);
 	});
 
+	// contract: RELATION-21
 	it("default policy ('clear'): destroying an exemplar drops the link but keeps instances", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const IsA = registerIsA(world); // default onDeleteTarget: "clear"
@@ -128,6 +129,7 @@ describe("registerChildOf", () => {
 		expect(world.relations.targetOf(c1, ChildOf)).toBe(parent);
 	});
 
+	// contract: RELATION-21
 	it("default policy ('delete'): destroying a parent cascade-destroys the subtree", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const ChildOf = registerChildOf(world); // default onDeleteTarget: "delete"

@@ -45,6 +45,7 @@ describe("addComponents batching", () => {
 		expect(viewStamp(world) - baseline).toBe(1);
 	});
 
+	// contract: ARCH-8
 	it("doesn't materialise intermediate archetypes", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["v"] as const);
@@ -94,6 +95,7 @@ describe("addComponents batching", () => {
 		expect(world.getField(e, B, "v")).toBe(200);
 	});
 
+	// contract: ARCH-8
 	it("mixed (some present, some new) only materialises the union archetype", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["v"] as const);
@@ -123,6 +125,7 @@ describe("addComponents batching", () => {
 });
 
 describe("removeComponents batching", () => {
+	// contract: ARCH-8
 	it("a single removeComponents dropping 3 components bumps view_stamp at most once", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["v"] as const);
@@ -286,5 +289,35 @@ describe("addComponents composite-add edge cache", () => {
 		expect(viewStamp(world)).toBe(stamp);
 		expect(world.getField(e, A, "v")).toBe(100);
 		expect(world.getField(e, B, "v")).toBe(200);
+	});
+});
+
+describe("addComponents never takes the archetype of another list", () => {
+	const world = () => {
+		const ecs = new ECS();
+		const defs = Array.from({ length: 12 }, () => ecs.registerTag());
+		const held = (list: readonly number[]) => {
+			const e = ecs.spawn();
+			ecs.addComponents(e, ...list.map((i) => defs[i]));
+			return defs.flatMap((def, i) => (ecs.hasComponent(e, def) ? [i] : []));
+		};
+		return held;
+	};
+
+	// contract: ARCH-7
+	it("for every two components, in both orders", () => {
+		const held = world();
+		for (let a = 0; a < 12; a++)
+			for (let b = 0; b < 12; b++)
+				if (a !== b) expect(held([a, b])).toEqual([a, b].sort((x, y) => x - y));
+	});
+
+	// contract: ARCH-7
+	it("for long lists that differ in the last component alone", () => {
+		const held = world();
+		for (let last = 9; last < 12; last++) {
+			const list = [0, 1, 2, 3, 4, 5, 6, 7, 8, last];
+			expect(held(list)).toEqual(list);
+		}
 	});
 });

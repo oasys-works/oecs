@@ -15,10 +15,12 @@ const BAD = [0, -1, -1 / 60, NaN, Infinity, -Infinity];
 
 describe("ECS, fixedTimestep validation", () => {
 	for (const bad of BAD) {
+		// contract: WORLD-2
 		it(`constructor rejects fixedTimestep = ${bad}`, () => {
 			expect(() => new ECS({ fixedTimestep: bad })).toThrow(/fixedTimestep must be/);
 		});
 
+		// contract: WORLD-2
 		it(`setter rejects fixedTimestep = ${bad}`, () => {
 			const w = new ECS();
 			const before = w.fixedTimestep;
@@ -64,6 +66,7 @@ const BAD_MAX_STEPS = [0, -1, 1.5, NaN, Infinity, -Infinity];
 
 describe("ECS, maxFixedSteps validation", () => {
 	for (const bad of BAD_MAX_STEPS) {
+		// contract: WORLD-2
 		it(`constructor rejects maxFixedSteps = ${bad}`, () => {
 			expect(() => new ECS({ maxFixedSteps: bad })).toThrow(/maxFixedSteps must be/);
 		});

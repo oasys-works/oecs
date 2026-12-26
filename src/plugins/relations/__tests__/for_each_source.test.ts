@@ -25,6 +25,7 @@ describe.each([
 	["exclusive", false],
 	["multi", true]
 ])("forEachSource, %s relation", (_, multi) => {
+	// contract: RELATION-5
 	it("visits the same sources as sourcesOf, in the order they were linked", () => {
 		const { world, R, spawn, seen } = setup(multi);
 		const [tgt, other, a, b, c] = spawn(5);
@@ -34,6 +35,7 @@ describe.each([
 		expect(seen(other)).toEqual([]);
 	});
 
+	// contract: ENTITY-10
 	it("follows a link that is removed and a source that dies", () => {
 		const { world, R, spawn, seen } = setup(multi);
 		const [tgt, a, b, c] = spawn(4);
@@ -43,6 +45,7 @@ describe.each([
 		expect(seen(tgt)).toEqual([c]);
 	});
 
+	// contract: RELATION-5
 	it("keeps the visit order after a restore", () => {
 		const { world, R, spawn, seen } = setup(multi);
 		const [tgt, a, b, c] = spawn(4);
@@ -51,6 +54,7 @@ describe.each([
 		expect(seen(tgt)).toEqual([c, a, b]);
 	});
 
+	// contract: RELATION-6
 	it("visits each source once when the callback links it again", () => {
 		const { world, R, spawn } = setup(multi);
 		const [tgt, ...srcs] = spawn(4);
@@ -64,6 +68,7 @@ describe.each([
 		expect(visited).toEqual(srcs);
 	});
 
+	// contract: RELATION-6
 	it("ends when the callback adds a new source each time", () => {
 		const { world, R, spawn } = setup(multi);
 		const [tgt, ...srcs] = spawn(4);

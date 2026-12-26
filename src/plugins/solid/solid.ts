@@ -1,37 +1,10 @@
 /***
- * The solid plugin. ECS state into Solid signals.
+ * The solid plugin. It shows the state of a world in Solid signals and stores.
  *
- * A view reads the store's change feed and writes Solid. Nothing sits between
- * them. The observers plugin is out of the path.
- *
- * A row is one Solid signal, made on the first `cell(id)` and kept. The first
- * design wrote a Solid store keyed by entity id, which gave a reader a nested
- * field read that tracked one field. A probe put that publish above the
- * signal-per-row publish at every density, so the store went. A signal per row
- * costs one setter call to publish and one node to track, and a reader tracks
- * the whole row rather than a field of it.
- *
- * Everything publishes at the settle point, the tail of `update()`. A
- * structural event arrives mid-tick and records an entity id into a per-view
- * pending set. Nothing reaches Solid inside the flush. At settle the whole
- * plugin publishes inside one Solid `batch`, so a tick is one Solid flush
- * whatever the number of views. An entity spawned and despawned in one tick
- * never appears, and a published value is the final value of the tick.
- *
- * What this module refuses. Dense components only: a sparse
- * component is outside the dense change feed, so every entry point throws a `TypeError` on one. Joins are out of
- * scope: a view subscribes to one component, so a projection that reads a
- * second component goes stale, because no change of that second component
- * republishes the row. A projection that returns a function: a Solid setter
- * reads a function argument as an updater, and the publish passes the value
- * straight through to keep the path free of a per-row closure.
- *
- * A bare world reserves no `solid` slot. TypeScript refuses `ecs.solid` on a
- * world that did not install the plugin, and that is the whole guard.
- *
- * Hot path at settle. The readers, the cursor, the pending set and the value
- * map are built once for each view and reused, so the per-entity path allocates
- * nothing of its own. What a projection allocates is the caller's choice.
+ * `SolidViews` is `ecs.solid` and owns the views. A `ComponentView` holds one signal
+ * for each entity, and a `SingletonView` holds one Solid store. Both read the change
+ * feed of the store, which `core/ecs/plugin.ts` gives them, at the settle hook of an
+ * update.
  ***/
 
 import { batch, createSignal, getOwner, onCleanup, type Accessor } from "solid-js";
@@ -68,8 +41,6 @@ export interface RowReader<S extends ComponentSchema> {
 	field<K extends string & keyof S>(name: K): number;
 }
 
-/** This plugin's key in the store's per-consumer observation records. It
- * is the plugin name, which is what keeps two consumers apart. */
 const SOLID_CONSUMER = "solid";
 
 /** Per-component granularity of the set half of a view. */
@@ -160,28 +131,16 @@ export interface ECSSolid {
 	): SolidSingletonView<{ [K in F[number]]: number }>;
 }
 
-/** What the plugin drives at the settle point, and what it merges flags
- * over. A component view and a singleton view both answer this. */
 interface InstalledView {
 	readonly cid: number;
-	/** True when this view needs the row grain, which turns on the row tick
-	 * plane and the dirty list of its component. */
 	readonly wantsSet: boolean;
-	/** Entity ids the structural hook recorded this tick, resolved and cleared
-	 * at settle. */
 	readonly pending: Set<EntityID>;
 	readonly ended: boolean;
 	publish(run: number): void;
-	/** Make the view equal to the world, whatever it published before. */
 	resync(): void;
 	dispose(): void;
 }
 
-/**
- * Reader over one entity, backed by a read-only cursor the view holds. `at`
- * re-resolves the archetype and the row, so a field read is a property read on
- * the cursor. One instance for each view, reused by mutable fields.
- */
 class CursorRowReader<S extends ComponentSchema> implements RowReader<S> {
 	public eid: EntityID = 0 as EntityID;
 	private readonly _cols: Readonly<Record<string, number>>;
@@ -193,11 +152,6 @@ class CursorRowReader<S extends ComponentSchema> implements RowReader<S> {
 	}
 }
 
-/**
- * Reader over one archetype's columns, the archetype view's row sweep. `bind`
- * drops the previous column cache, so a field read after the first row of an
- * archetype is a map lookup and an array index.
- */
 class ColumnRowReader<S extends ComponentSchema> implements RowReader<S> {
 	public eid: EntityID = 0 as EntityID;
 	public row = 0;
@@ -221,13 +175,10 @@ class ColumnRowReader<S extends ComponentSchema> implements RowReader<S> {
 	}
 }
 
-// Typed by the core constant, because a value import adds a chunk to the bundle.
+// contract: PACKAGE-10
 const FIRST_SPARSE_ID: typeof SPARSE_ID_BASE = 128;
 
-/** The component id of a dense definition, or a fault naming the call.
- *
- * The types refuse a sparse definition, so only an untyped call site reaches
- * this with one. */
+// contract: SOLID-10
 function denseCid(def: unknown, api: string): number {
 	const id = (def as { id?: unknown } | null | undefined)?.id;
 	if (typeof id !== "number" || id >= FIRST_SPARSE_ID) {
@@ -254,12 +205,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	private readonly _entityReader: CursorRowReader<S>;
 	private readonly _columnReader: ColumnRowReader<S> | null;
 	private readonly _setKeys: (value: readonly EntityID[]) => void;
-	/** What the view holds now, and the seed of a cell made later. The key set
-	 * is derived from it, so a publish or a delete that changes its size marks
-	 * the key signal dirty. */
 	private readonly _values = new Map<EntityID, V>();
-	/** The cells a caller asked for. Two maps rather than one of pairs, so the
-	 * publish takes one lookup and the accessor lookup stays off that path. */
 	private readonly _cellGet = new Map<EntityID, Accessor<V | undefined>>();
 	private readonly _cellSet = new Map<EntityID, (value: V | undefined) => void>();
 	private readonly _equals: ((a: V | undefined, b: V | undefined) => boolean) | undefined;
@@ -287,16 +233,12 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._hasFields = host.store.componentFieldNames(def).length > 0;
 		this._entityReader = new CursorRowReader<S>(this._cursor);
 		this._columnReader = granularity === "archetype" ? new ColumnRowReader<S>(def) : null;
-		// A cell also holds `undefined`, which the caller's `eq` never sees. The
-		// identity compare in front answers the absent-to-absent case and leaves
-		// `eq` the two-value case it was written for. Built once for the view.
+		// contract: SOLID-3
 		this._equals =
 			eq === undefined
 				? undefined
 				: (a, b) => a === b || (a !== undefined && b !== undefined && eq(a, b));
-		// Everything the seed publishes is current, so the archetype view starts
-		// above every stamp the plane already holds. A baseline of zero would
-		// republish each archetype the world ever touched at the first settle.
+		// contract: SOLID-4
 		this._baseline = host.store.advanceChangeTick() - 1;
 		const [keys, setKeys] = createSignal<readonly EntityID[]>([]);
 		this.keys = keys;
@@ -304,31 +246,27 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	}
 
 	cell(id: EntityID): Accessor<V | undefined> {
-		// The call refuses a value that is no id.
+		// contract: SOLID-12
 		if (DEV) this._changes.hasComponent(id, this._def);
+		// contract: SOLID-2
 		let get = this._cellGet.get(id);
 		if (get === undefined) {
 			const seed = this._values.get(id);
-			// The options object goes in only with an `eq` in it. Solid merges the
-			// argument over its own defaults, so `{ equals: undefined }` would drop
-			// the identity compare instead of asking for it.
+			// contract: SOLID-3
 			const [read, write] =
 				this._equals === undefined
 					? createSignal<V | undefined>(seed)
 					: createSignal<V | undefined>(seed, { equals: this._equals });
 			get = read;
 			this._cellGet.set(id, read);
-			// A Solid setter reads a function argument as an updater, so the cast
-			// states what the module refuses: a projection that returns a function.
 			this._cellSet.set(id, write as unknown as (value: V | undefined) => void);
 		}
 		return get;
 	}
 
-	/** Publish every current enabled member. Cold path, and the caller wraps it
-	 * in a `batch`. */
 	seed(): void {
 		const eids = this._changes.collectEnabledWith(this.cid);
+		// contract: SOLID-7
 		for (let i = 0; i < eids.length && !this.ended; i++) this._publishOne(eids[i]);
 		this._flushKeys();
 	}
@@ -336,11 +274,11 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	publish(run: number): void {
 		if (this._columnReader !== null) {
 			this._changes.forEachChangedArchetype(this.cid, this._baseline, this._onArchetype);
-			// The publish closes its tick, so a later write stamps above it.
+			// contract: SOLID-4
 			this._baseline = this._store.advanceChangeTick() - 1;
 		} else {
 			const res = this._changes.drainSet(this.cid, run);
-			// An observer can have taken the entity away since the drain.
+			// contract: CHANGE-9, SOLID-7
 			const { scanned, listed } = res;
 			for (let i = 0; i < scanned.length && !this.ended; i++)
 				if (this._isPublishable(scanned[i])) this._publishOne(scanned[i]);
@@ -366,13 +304,12 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._owner._remove(this);
 	}
 
-	/** One archetype of the archetype view. Bound once, so the sweep allocates no
-	 * closure per tick. */
 	private readonly _onArchetype = (arch: ArchetypeView): void => {
 		const reader = this._columnReader!;
 		reader.bind(arch);
 		const eids = arch.entityIds;
 		const n = arch.entityCount;
+		// contract: SOLID-7
 		for (let i = 0; i < n && !this.ended; i++) {
 			reader.row = i;
 			const eid = eids[i] as EntityID;
@@ -381,9 +318,8 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		}
 	};
 
-	/** One entity the structural hook recorded. Bound once, for the same
-	 * reason as `_onArchetype`. */
 	private readonly _resolvePending = (eid: EntityID): void => {
+		// contract: SOLID-7
 		if (this.ended) return;
 		if (this._isPublishable(eid)) this._publishOne(eid);
 		else this._deleteOne(eid);
@@ -395,14 +331,13 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	}
 
 	private _publishOne(eid: EntityID): void {
+		// contract: SOLID-5
 		if (this._hasFields) this._cursor.at(eid);
 		this._entityReader.eid = eid;
 		this._writeRow(eid, this._project(this._entityReader));
 	}
 
 	private _writeRow(eid: EntityID, value: V): void {
-		// One hash, not two. A `set` that grew the map added a key, which is the
-		// membership change the key signal reports.
 		const before = this._values.size;
 		this._values.set(eid, value);
 		if (this._values.size !== before) this._keysDirty = true;
@@ -410,12 +345,11 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		if (set !== undefined) set(value);
 	}
 
-	/** Drop the row. A row the view never held writes nothing, so a spawn and a
-	 * despawn inside one tick leave Solid untouched. */
 	private _deleteOne(eid: EntityID): void {
 		if (!this._values.delete(eid)) return;
 		this._keysDirty = true;
 		const set = this._cellSet.get(eid);
+		// contract: SOLID-2
 		if (set !== undefined) set(undefined);
 	}
 
@@ -439,9 +373,6 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	private readonly _def: ComponentDef<S>;
 	private readonly _eid: EntityID;
 	private readonly _fields: readonly string[];
-	/** The values the store held at creation, the reset target of a remove and
-	 * of a disable. A Solid store has no row to delete here, so the channel
-	 * states its empty value instead of a blind zero. */
 	private readonly _defaults: readonly number[];
 	private readonly _cursor: ReadonlyComponentCursor<S>;
 	private readonly _hasFields: boolean;
@@ -476,8 +407,6 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		this._defaults = defaults;
 	}
 
-	/** Publish the target's current fields, when it is there to read. Cold
-	 * path, and the caller wraps it in a `batch`. */
 	seed(): void {
 		if (this._isPublishable()) this._publish();
 	}
@@ -487,6 +416,7 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		let hit = false;
 		for (let i = 0; i < scanned.length; i++) if (scanned[i] === this._eid) hit = true;
 		for (let i = 0; i < listed.length; i++) if (listed[i] === this._eid) hit = true;
+		// contract: CHANGE-9
 		if (hit && this._isPublishable()) this._publish();
 		if (this.pending.size !== 0) {
 			if (this.pending.has(this._eid)) {
@@ -516,23 +446,21 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	private _publish(): void {
+		// contract: SOLID-5
 		if (this._hasFields) this._cursor.at(this._eid);
 		const fields = this._fields;
 		for (let i = 0; i < fields.length; i++) this._write(fields[i], this._cols[fields[i]]);
 	}
 
+	// contract: SOLID-9
 	private _reset(): void {
 		const fields = this._fields;
 		for (let i = 0; i < fields.length; i++) this._write(fields[i], this._defaults[i]);
 	}
 }
 
-/** The service behind `ecs.solid`. It owns the live views, the merged
- * observation ask of each component, and the one settle hook of the
- * plugin. */
 class SolidViews implements ECSSolid {
 	private readonly _host: PluginHost;
-	// Replaced, not changed: a projection can end a view while a loop runs over the list.
 	private _views: readonly InstalledView[] = [];
 	private readonly _byCid = new Map<number, InstalledView[]>();
 	private _settled = false;
@@ -541,12 +469,14 @@ class SolidViews implements ECSSolid {
 		this._host = host;
 		host.changes.addStructuralHook(this._onStructural);
 		host.onSettle(this._onSettle);
+		// contract: SOLID-8
 		host.store.onTransact(() => {
 			this._settled = false;
 			return () => {
 				if (this._settled) this._resync();
 			};
 		});
+		// contract: SOLID-8
 		host.store.onRestore(() => this._resync());
 	}
 
@@ -582,16 +512,11 @@ class SolidViews implements ECSSolid {
 		opts: SolidViewOptions<{ [K in F[number]]: number }> = {}
 	): SolidComponentView<{ [K in F[number]]: number }> {
 		type V = { [K in F[number]]: number };
-		// One fresh record per published entity. Named in the doc comment, so a
-		// caller on a high-churn component reaches for a scalar projection.
 		const project = (row: RowReader<S>): V => {
 			const out: Record<string, number> = {};
 			for (let i = 0; i < fields.length; i++) out[fields[i]] = row.field(fields[i]);
 			return out as V;
 		};
-		// The listed fields, compared by name. A fresh record per publish would
-		// wake every reader every tick under Solid's `===`, and a key walk would
-		// pay for names this list already holds.
 		const eq =
 			opts.eq ??
 			((a: V, b: V): boolean => {
@@ -629,9 +554,8 @@ class SolidViews implements ECSSolid {
 		return view;
 	}
 
-	/** Drop a view and recompute its component's ask. Idempotent through the
-	 * view's own disposed flag. */
 	_remove(view: InstalledView): void {
+		// contract: SOLID-7
 		const views = this._views.slice();
 		views.splice(views.indexOf(view), 1);
 		this._views = views;
@@ -654,13 +578,12 @@ class SolidViews implements ECSSolid {
 		bucket.push(view);
 		this._reconfigure(view.cid);
 		if (getOwner() === null) return;
-		// Weak, because Solid keeps the clean-ups of a root without `dispose` forever.
+		// contract: SOLID-6
 		const ref = new WeakRef(view);
 		onCleanup(() => ref.deref()?.dispose());
 	}
 
-	/** The OR of every live view's ask for `cid`. All-false on the last
-	 * dispose, which is the same as never asking. Cold path. */
+	// contract: SOLID-11
 	private _reconfigure(cid: number): void {
 		const bucket = this._byCid.get(cid);
 		let live = false;
@@ -681,9 +604,7 @@ class SolidViews implements ECSSolid {
 		this._host.changes.configureObservation(SOLID_CONSUMER, cid, flags);
 	}
 
-	/** Record the round's structural events, and write nothing. A view resolves
-	 * them at settle, so an entity that arrives and leaves inside one tick
-	 * never reaches Solid. */
+	// contract: SOLID-1
 	private readonly _onStructural = (ev: StructuralObserverEvents): void => {
 		if (this._views.length === 0) return;
 		this._record(ev.addComp, ev.addEid, ev.addLen);
@@ -701,18 +622,16 @@ class SolidViews implements ECSSolid {
 		}
 	}
 
-	/** The run tick of the settle in progress. It reaches `_publishAll` through
-	 * a field so the batched body can be bound once. */
 	private _run = 0;
 
 	private readonly _publishAll = (): void => {
 		const views = this._views;
 		const run = this._run;
+		// contract: SOLID-7
 		for (let i = 0; i < views.length; i++) if (!views[i].ended) views[i].publish(run);
 	};
 
-	/** One Solid flush for the whole plugin, whatever the number of views.
-	 * A world with no view calls `batch` never. */
+	// contract: SOLID-1
 	private readonly _onSettle = (run: number): void => {
 		if (this._views.length === 0) return;
 		this._run = run;

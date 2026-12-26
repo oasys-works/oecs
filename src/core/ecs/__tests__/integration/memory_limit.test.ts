@@ -133,6 +133,7 @@ function columnOffsets({ ecs }: World) {
 }
 
 describe("SAFE-88 memory.maxBytes stops every backing", () => {
+	// contract: MEMORY-6
 	it.each(CASES)("$backing, sized by $size", ({ backing, size }) => {
 		const memory = () => ({ maxBytes: LIMIT, ...SIZES[size], backing: ALL[backing]() });
 		const world = build(memory());
@@ -213,6 +214,7 @@ describe("SAFE-88 memory.maxBytes stops every backing", () => {
 		expect(usedEnd(world)).toBeLessThanOrEqual(16 * PAGE);
 	});
 
+	// contract: MEMORY-6
 	it("asks an allocator for nothing above the limit", () => {
 		const { allocator, asked } = oversized();
 		const world = build({ maxBytes: LIMIT, storeBase: PAGE, backing: { allocator } });
@@ -225,6 +227,7 @@ describe("SAFE-88 memory.maxBytes stops every backing", () => {
 		const planFor = (memory: WebAssembly.Memory, options: ECSMemoryOptions = {}) =>
 			resolveECSMemory({ ...options, backing: { wasm: { memory } } });
 
+		// contract: MEMORY-5
 		it("is limited by its own maximum, and by the 2 GiB that a store can address", () => {
 			const memory = ownMemory(2, 4);
 			const plan = planFor(memory, { entities: 1000 });
@@ -253,6 +256,7 @@ describe("SAFE-88 memory.maxBytes stops every backing", () => {
 			for (const line of world.ecs.memoryPlan.derivation) expect(line).not.toMatch(/cap = /);
 		});
 
+		// contract: MEMORY-13
 		it.each([
 			[PAGE, undefined, 1 << 20],
 			[300 * MIB, undefined, 1 << 20],
@@ -397,6 +401,7 @@ describe("SAFE-126 your own memory that cannot grow has room for a world in its 
 		expect(calls.refused).toBe(0);
 	});
 
+	// contract: STORE-3
 	it("entity slots", () => {
 		const { ecs, Small, small } = build({
 			entities: 1,
@@ -435,6 +440,7 @@ describe("SAFE-126 your own memory that cannot grow has room for a world in its 
 		expect(memory.buffer.byteLength).toBeGreaterThan(8 * PAGE);
 	});
 
+	// contract: STORE-5
 	it("control: after a refusal, a smaller archetype has the place it had before", () => {
 		const offsets = [false, true].map((refuses) => {
 			const memory = ownMemory(4, 20);
@@ -479,6 +485,7 @@ describe("SAFE-88 the store stays inside its part of your own memory", () => {
 		expect(stateOf(world)).toEqual(stateOf(clean));
 	});
 
+	// contract: STORE-6
 	it("a column starts zeroed on memory that held other bytes", () => {
 		const memory = marked(40);
 		const world = build({ entities: 1000, maxBytes: LIMIT, backing: { wasm: { memory } } });
@@ -529,6 +536,7 @@ function retire(ecs: ECS, count: number) {
 }
 
 describe("SAFE-88 a limit too small for an empty world", () => {
+	// contract: MEMORY-8
 	it.each(Object.keys(ALL))("is STORE_CAP_EXCEEDED: %s", (backing) => {
 		for (const memory of [
 			{ entities: 1, maxBytes: 1024 },
@@ -595,6 +603,7 @@ describe("SAFE-88 the largest limit", () => {
 		expect(stateOf(world)).toEqual(before);
 	});
 
+	// contract: STORE-8, ENTITY-15
 	it.each([undefined, LARGEST])(
 		"slots past 2 GiB do not ask for a higher limit: %s",
 		(maxBytes) => {
@@ -720,6 +729,7 @@ describe("a world without maxBytes has no limit of our choice", () => {
 		expect(large({ backing: { allocator: make() } })).toBe(7);
 	});
 
+	// contract: MEMORY-4
 	it.each(["heap", "shared"] as const)("takes less when the runtime refuses, %s", (backing) => {
 		refuseAbove(300 * MIB);
 		const world = build({ backing });
@@ -738,12 +748,14 @@ describe("a world without maxBytes has no limit of our choice", () => {
 		expect(derivation.join("\n")).toContain("the runtime refused to reserve more");
 	});
 
+	// contract: MEMORY-4
 	it("control: the size that the developer gives is never changed", () => {
 		refuseAbove(300 * MIB);
 		expect(() => build({ maxBytes: 400 * MIB })).toThrow(RangeError);
 		expect(build({ maxBytes: 300 * MIB }).ecs.memoryPlan.capBytes).toBe(300 * MIB);
 	});
 
+	// contract: MEMORY-4
 	it("gives the runtime's error when it refuses every size", () => {
 		const asked = refuseAbove(MIB);
 		expect(() => build({})).toThrow(RangeError);
@@ -757,6 +769,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 			ecs.registerComponent({ x: "f32", y: "f32", z: "f32" }, { name: `C${i}` })
 		);
 
+	// contract: MEMORY-14
 	it.each([
 		["heap", 10_000, 12],
 		["heap", 100_000, 8],
@@ -801,6 +814,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 			expect(ecs.query(Data).entityCount).toBe(1000);
 		});
 
+		// contract: MEMORY-9
 		it("the first ones that outgrow their rows get their whole share at once", () => {
 			const { ecs, bundle, rows } = start({ entities: 32_000, archetypes: 2 });
 			for (let k = 0; k < 4; k++) {
@@ -811,6 +825,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 			expect(rows()).toEqual([16_384, 16_384, 2048, 2048, 1024]);
 		});
 
+		// contract: MEMORY-9
 		it("and so do the ones that outgrow them in one flush", () => {
 			const { ecs, bundle, rows } = start({ entities: 32_000, archetypes: 2 });
 			for (const k of [0, 1, 3, 7]) ecs.spawnMany(ecs.template(...bundle(k)), 1024);
@@ -838,6 +853,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 		});
 	});
 
+	// contract: MEMORY-14
 	it.each(["heap", "shared"] as const)("has the limit of a %s world without it", (backing) => {
 		for (const entities of [1, 1000, 1 << 20]) {
 			const plan = resolveECSMemory({ entities, backing });
@@ -855,6 +871,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 		}
 	);
 
+	// contract: MEMORY-10
 	it("refuses bytesPerEntity, which only shaped that limit, and names maxBytes", () => {
 		for (const more of [{}, { entities: 100 }, { entities: 100, maxBytes: MIB }]) {
 			const options: ECSMemoryOptions = Object.assign({ bytesPerEntity: 64 }, more);
@@ -863,5 +880,15 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 			expect(err.message).toContain("memory.bytesPerEntity");
 			expect(err.message).toContain("memory.maxBytes");
 		}
+	});
+});
+
+describe("SAFE-88 the text of a refused growth", () => {
+	// contract: MEMORY-5
+	it("names no number of bytes as the limit when the memory does not tell one", () => {
+		const own = build({ backing: { wasm: { memory: ownMemory(4, 30) } }, entities: 1000 });
+		expect(fill(own, 40_000).error?.message).toMatch(/exceeds the backing's ceiling/);
+		const capped = build({ maxBytes: 4 * MIB });
+		expect(fill(capped, 40_000).error?.message).toMatch(/exceeds the 4194304-byte cap/);
 	});
 });

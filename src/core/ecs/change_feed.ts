@@ -1,13 +1,9 @@
 /***
- * The change feed, as a type.
+ * The change feed. The interface through which a plugin reads what changed in a
+ * world.
  *
- * A leaf. It names the store shapes and the archetype window, and nothing that
- * builds one. `Store` implements it, several plugins drain it, and the observer
- * seam extends it, so every one of those files would otherwise import
- * `plugin.ts` and land in the same import component as the world itself.
- *
- * `plugin.ts` re-exports the name, so a caller outside the package sees no
- * move. `src/__tests__/import_graph.test.ts` pins what is left.
+ * `Store` implements it, and `plugin.ts` passes it to each plugin. The file has
+ * types only.
  ***/
 
 import type { ArchetypeView } from "./archetype_types";

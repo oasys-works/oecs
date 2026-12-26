@@ -1,0 +1,222 @@
+MEMORY-1:
+  - file: src/core/store/allocator.ts
+    from: "\t\t\tstrategy.growTo(buffer, bytes);"
+    to: "\t\t\tbuffer = strategy.create(bytes, maxBytes);"
+  - file: src/core/ecs/store.ts
+    from: isInPlace !== true
+    to: isInPlace === undefined && false
+  - file: src/core/ecs/ecs_memory.ts
+    from: if (backing.allocator.isInPlace !== true) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (this._bufferAllocator.isInPlace !== true) {
+    to: if (false) {
+MEMORY-2:
+  - file: src/core/store/layout_ops.ts
+    from: "grownBuffer !== old.buffer ? new DataView(grownBuffer, old.storeBase) : old.view;"
+    to: old.view;
+  - file: src/core/store/extend.ts
+    from: createArchetypeViews(grownBuffer, old.storeBase, newDescriptors);
+    to: createArchetypeViews(old.buffer, old.storeBase, newDescriptors);
+  - file: src/core/store/grow.ts
+    from: createArchetypeViews(grownBuffer, old.storeBase,
+    to: createArchetypeViews(old.buffer, old.storeBase,
+  - file: src/plugins/workers/worker_loop.ts
+    from: "return memory !== null ? memory.buffer : (sab as SharedArrayBuffer);"
+    to: |-
+      const at = start as { buffer?: ArrayBufferLike };
+      		return (at.buffer ??= memory !== null ? memory.buffer : (sab as SharedArrayBuffer));
+MEMORY-3:
+  - file: src/core/store/allocator.ts
+    from: "create: (_byteLength, maxByteLength) => new ArrayBuffer(maxByteLength),"
+    to: "create: (byteLength, maxByteLength) => new (ArrayBuffer as any)(byteLength, { maxByteLength }),"
+  - file: src/core/store/allocator.ts
+    from: "create: (_byteLength, maxByteLength) => new SharedArrayBuffer(maxByteLength),"
+    to: "create: (byteLength, maxByteLength) => new (SharedArrayBuffer as any)(byteLength, { maxByteLength }),"
+MEMORY-4:
+  - file: src/core/store/allocator.ts
+    from: maxBytes /= 2) {
+    to: maxBytes = 0) {
+  - file: src/core/store/allocator.ts
+    from: const most = givenMaxBytes === undefined ?
+    to: const most = true ?
+  - file: src/core/store/allocator.ts
+    from: if (!(error instanceof RangeError) || maxBytes <= LEAST_RESERVED_BYTES) throw error;
+    to: |-
+      if (!(error instanceof RangeError)) throw error;
+      			if (maxBytes <= LEAST_RESERVED_BYTES) throw new Error("no memory");
+  - file: src/core/ecs/ecs_memory.ts
+    from: growableSabAllocator(declaredCap);
+    to: growableSabAllocator(declaredCap ?? STORE_MAX_BYTE_OFFSET);
+  - file: src/core/ecs/ecs_memory.ts
+    from: heapArrayBufferAllocator(declaredCap);
+    to: heapArrayBufferAllocator(declaredCap ?? STORE_MAX_BYTE_OFFSET);
+MEMORY-5:
+  - file: src/core/store/allocator.ts
+    from: throw growFailed(cause);
+    to: throw cause;
+  - file: src/core/store/allocator.ts
+    from: |
+      				bytes,
+      				maxBytes
+    to: |
+      				bytes,
+      				null
+  - file: src/core/ecs/ecs_memory.ts
+    from: "capBytes: declaredCap ?? null,"
+    to: "capBytes: declaredCap ?? STORE_MAX_BYTE_OFFSET,"
+  - file: src/core/ecs/store.ts
+    from: "cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`"
+    to: "`the ${cause.capBytes}-byte cap.`"
+  - file: src/core/ecs/store.ts
+    from: "\t\treturn cause instanceof StoreCapExceededError || "
+    to: "\t\treturn cause === null || "
+MEMORY-6:
+  - file: src/core/store/allocator.ts
+    from: if (bytes > limitBytes) {
+    to: if (bytes > limitBytes + 65536) {
+  - file: src/core/store/allocator.ts
+    from: "\t\tif (bytes > limitBytes) {"
+    to: |-
+      		inner(bytes);
+      		if (bytes > limitBytes) {
+  - file: src/core/store/layout_ops.ts
+    from: old._allocator(old.storeBase + newTotal)
+    to: old._allocator(newTotal)
+  - file: src/core/ecs/ecs_memory.ts
+    from: |-
+      limitAllocator(
+      					wasmMemoryAllocator(arm.memory),
+      					declaredCap ?? storeBase + STORE_MAX_BYTE_OFFSET
+      				)
+    to: wasmMemoryAllocator(arm.memory)
+  - file: src/core/ecs/ecs_memory.ts
+    from: "cap !== null ? limitAllocator(backing.allocator, cap) : backing.allocator"
+    to: backing.allocator
+  - file: src/core/ecs/store.ts
+    from: "\t\tif (this._storeBase + "
+    to: "\t\tif ("
+MEMORY-7:
+  - file: src/core/store/allocator.ts
+    from: |-
+      if (typeof SharedArrayBuffer === "undefined") throw new SabUnavailableError();
+      	return new
+    to: return new
+  - file: src/core/store/allocator.ts
+    from: |-
+      if (typeof SharedArrayBuffer === "undefined") throw new SabUnavailableError();
+      	return createSingleBufferAllocator(
+      		"fixed
+    to: |-
+      return createSingleBufferAllocator(
+      		"fixed
+  - file: src/core/store/allocator.ts
+    from: |-
+      if (typeof SharedArrayBuffer === "undefined") throw new SabUnavailableError();
+      	return createSingleBufferAllocator(
+      		"grow
+    to: |-
+      return createSingleBufferAllocator(
+      		"grow
+  - file: src/core/store/allocator.ts
+    from: "export function heapArrayBufferAllocator(maxBytes?: number): InPlaceBufferAllocator {"
+    to: |-
+      export function heapArrayBufferAllocator(maxBytes?: number): InPlaceBufferAllocator {
+      	if (typeof SharedArrayBuffer === "undefined") throw new SabUnavailableError();
+  - file: src/core/ecs/ecs.ts
+    from: "return hasShared && buffer instanceof SharedArrayBuffer ? buffer : null;"
+    to: "return buffer instanceof SharedArrayBuffer ? buffer : null;"
+MEMORY-8:
+  - file: src/core/ecs/store.ts
+    from: (this._entityAllocator as EntityAllocator | undefined)?.aliveCount ?? 0
+    to: this._entityAllocator.aliveCount
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: MEMORY-8
+      			throw this._explainRefusal(cause);
+    to: |-
+      			// contract: MEMORY-8
+      			throw cause;
+MEMORY-9:
+  - file: src/core/ecs/ecs_memory.ts
+    from: if (columnCapacity < share && pinnedColumns === undefined)
+    to: if (false)
+  - file: src/core/ecs/store.ts
+    from: for (const spec of grown) if (spec.newRowCapacity >= share.rows) given++;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "return given < share.archetypes ? share.rows : doubled;"
+    to: return doubled;
+  - file: src/core/ecs/store.ts
+    from: arch.length + rows, grown)
+    to: arch.length + rows)
+MEMORY-10:
+  - file: src/core/ecs/ecs_memory.ts
+    from: if (hasOwn.call(opts, "bytesPerEntity")) {
+    to: if (false) {
+  - file: src/core/ecs/ecs_memory.ts
+    from: "\tif (found.length === 0) return;"
+    to: "\treturn;"
+  - file: src/core/ecs/ecs.ts
+    from: (hasOwn.call(options, "initial_capacity") || hasOwn.call(options, "buffer_allocator"))
+    to: hasOwn.call(options, "buffer_allocator")
+MEMORY-11:
+  - file: src/core/ecs/ecs_memory.ts
+    from: export const WASM_STORE_BASE_BYTES = WASM_PAGE_BYTES;
+    to: export const WASM_STORE_BASE_BYTES = 0;
+  - file: src/core/ecs/ecs_memory.ts
+    from: return Math.max(WASM_STORE_BASE_BYTES, above);
+    to: return above;
+  - file: src/core/ecs/ecs_memory.ts
+    from: "return wasmBacking ? WASM_STORE_BASE_BYTES : 0;"
+    to: return 0;
+  - file: src/core/ecs/ecs_memory.ts
+    from: if (wasmBacking && given === 0) {
+    to: if (false) {
+MEMORY-12:
+  - file: src/core/ecs/ecs_memory.ts
+    from: const above = Math.ceil((raw + extraBytes) / WASM_PAGE_BYTES) * WASM_PAGE_BYTES;
+    to: const above = (raw + extraBytes + WASM_PAGE_BYTES - 1) & ~(WASM_PAGE_BYTES - 1);
+  - file: src/core/ecs/ecs_memory.ts
+    from: Math.ceil((raw + extraBytes) / WASM_PAGE_BYTES)
+    to: Math.ceil(raw / WASM_PAGE_BYTES)
+  - file: src/core/ecs/ecs_memory.ts
+    from: Math.ceil((raw + extraBytes) / WASM_PAGE_BYTES)
+    to: Math.floor((raw + extraBytes) / WASM_PAGE_BYTES)
+MEMORY-13:
+  - file: src/core/ecs/ecs_memory.ts
+    from: clamp(floorPow2(cap / 4 / ENTITY_INDEX_BYTES_PER_SLOT), 1 << 12, ENTITY_INDEX_DEFAULT_CAPACITY);
+    to: ENTITY_INDEX_DEFAULT_CAPACITY + 0 * cap;
+  - file: src/core/ecs/ecs_memory.ts
+    from: |
+      		if (entities === undefined) entityIndexCapacity = indexFromCap(cap);
+    to: ""
+  - file: src/core/ecs/ecs_memory.ts
+    from: |
+      			if (entities === undefined) entityIndexCapacity = indexFromCap(roomForIndex);
+    to: ""
+  - file: src/core/ecs/ecs_memory.ts
+    from: |
+      			entityIndexCapacity = indexFromCap(Math.max(capBytes - storeBase, 0));
+    to: ""
+  - file: src/core/ecs/ecs_memory.ts
+    from: |
+      		if (entities === undefined && cap !== null) entityIndexCapacity = indexFromCap(cap);
+    to: ""
+MEMORY-14:
+  - file: src/core/ecs/ecs_memory.ts
+    from: growableSabAllocator(declaredCap);
+    to: "growableSabAllocator(declaredCap ?? (entities === undefined ? undefined : entities * 256 + 4 * MiB));"
+  - file: src/core/ecs/ecs_memory.ts
+    from: heapArrayBufferAllocator(declaredCap);
+    to: "heapArrayBufferAllocator(declaredCap ?? (entities === undefined ? undefined : entities * 256 + 4 * MiB));"
+  - file: src/core/ecs/ecs_memory.ts
+    from: heapArrayBufferAllocator(declaredCap);
+    to: "heapArrayBufferAllocator(declaredCap ?? (entities === undefined ? undefined : entities * 24 + 4 * MiB));"
+  - file: src/core/ecs/ecs_memory.ts
+    from: growableSabAllocator(declaredCap);
+    to: "growableSabAllocator(declaredCap ?? (entities === undefined ? undefined : entities * 24 + 4 * MiB));"
+MEMORY-15:
+  - file: src/core/ecs/ecs_memory.ts
+    from: clamp(ceilPow2(entities * 2), 1 << 12, 1 << 20)
+    to: clamp(ceilPow2(entities), 1 << 12, 1 << 20)

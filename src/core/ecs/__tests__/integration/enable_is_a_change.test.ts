@@ -56,6 +56,7 @@ for (const scan of [false, true]) {
 		});
 
 		for (const [name, enable] of WAYS) {
+			// contract: CHANGE-12
 			it(`${name} reports an edit made while the entity was disabled`, () => {
 				const w = holder(scan);
 				const { ecs, P, Q, S, e, frame, reported } = w;
@@ -90,6 +91,7 @@ for (const scan of [false, true]) {
 				expect(enable(w, w.e)).toEqual(NOTHING);
 			});
 
+			// contract: CHANGE-12
 			it(`${name} reports the sparse components of an entity with no dense one`, () => {
 				const w = changeGrains(scan);
 				const { ecs, P, S, frame } = w;
@@ -152,6 +154,7 @@ for (const scan of [false, true]) {
 			});
 		});
 
+		// contract: ROW-1
 		it("many entities enabled in one frame are each reported one time", () => {
 			const w = changeGrains(scan);
 			const { ecs, P, frame } = w;
@@ -182,6 +185,7 @@ for (const scan of [false, true]) {
 }
 
 describe("enable with no row ticks in the world", () => {
+	// contract: CHANGE-14
 	it("changed() reports it, and the state hash does not change with a stamp", () => {
 		const ecs = ECS.create({ deterministic: true, plugins: [snapshots()] });
 		const P = ecs.registerComponent({ x: "i32" });
@@ -217,6 +221,7 @@ describe("enable with no row ticks in the world", () => {
 });
 
 for (const storage of ["dense", "sparse"] as const) {
+	// contract: CHANGE-7
 	it(`enable of an entity with a ${storage} tag fires no onSet for the tag`, () => {
 		const ecs = ECS.create({ plugins: [observers()] });
 		const Tag = storage === "sparse" ? ecs.registerTag({ storage }) : ecs.registerTag();

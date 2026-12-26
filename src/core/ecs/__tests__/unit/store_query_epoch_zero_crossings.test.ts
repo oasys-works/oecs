@@ -163,6 +163,7 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		expect(count).toBe(0);
 	});
 
+	// contract: QUERY-10
 	it("deferred destroy + flush bumps the epoch once when an archetype empties", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -336,6 +337,7 @@ describe("enabledCount 0-crossings on row add", () => {
 		expect(seen).toEqual([Number(b)]);
 	});
 
+	// contract: QUERY-10
 	it("bumps the dirty epoch on the enabledCount 0→1 crossing (white-box)", () => {
 		const world = new ECS();
 		const T = world.registerComponent(Tag);
@@ -389,6 +391,7 @@ describe("enabledCount 0-crossings on row add", () => {
 		expect(seen).toEqual([Number(y)]);
 	});
 
+	// contract: QUERY-10
 	it("deferred add + flushStructural sees an enabled row into an all-disabled archetype", () => {
 		const world = new ECS();
 		const T = world.registerComponent(Tag);
@@ -437,5 +440,95 @@ describe("enabledCount 0-crossings on row add", () => {
 		world.spawn(tmpl);
 		expect(arch.enabledCount).toBe(1);
 		expect(q.entityCount).toBe(1);
+	});
+
+	// contract: QUERY-10
+	it("a walk visits an archetype after its first enabled row, and not after the last one left", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x"] as const);
+		world.despawn(world.spawnBundle(Pos({ x: 0 })));
+		const q = world.query(Pos);
+		const all = q.includeDisabled();
+		const visits = () => {
+			const counts = [0, 0];
+			q.forEachArchetype(() => void counts[0]++);
+			all.forEachArchetype(() => void counts[1]++);
+			return counts;
+		};
+		expect(visits()).toEqual([0, 0]);
+		const e = world.spawnBundle(Pos({ x: 1 }));
+		expect(visits()).toEqual([1, 1]);
+		world.disable(e);
+		expect(visits()).toEqual([0, 1]);
+		world.enable(e);
+		expect(visits()).toEqual([1, 1]);
+		world.despawn(e);
+		expect(visits()).toEqual([0, 0]);
+	});
+});
+
+describe("a walk after a flush or a disabled row", () => {
+	const visited = (q: { forEachArchetype(cb: (a: { entityCount: number }) => void): void }) => {
+		let n = 0;
+		q.forEachArchetype(() => void n++);
+		return n;
+	};
+
+	// contract: QUERY-10
+	it.each(["add", "remove"] as const)(
+		"does not visit an archetype that a queued %s emptied",
+		(command) => {
+			const world = new ECS();
+			const Pos = world.registerComponent(Position);
+			const Vel = world.registerComponent(Velocity);
+			const spawn = (both: boolean) => {
+				const e = world.spawn();
+				world.addComponent(e, Pos, { x: 0, y: 0 });
+				if (both) world.addComponent(e, Vel, { vx: 0, vy: 0 });
+				return e;
+			};
+			const [plain, both] = [spawn(false), spawn(true)];
+			const q = command === "add" ? world.query(Pos).not(Vel) : world.query(Pos, Vel);
+			expect(visited(q)).toBe(1);
+			const store = getStore(world);
+			if (command === "add") store.addComponentDeferred(plain, Vel, { vx: 0, vy: 0 });
+			else store.removeComponentDeferred(both, Vel);
+			store.flushStructural();
+			expect(visited(q)).toBe(0);
+		}
+	);
+
+	// contract: QUERY-10
+	it("finds an entity that a queued removal moved before the next removal threw", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const Vel = world.registerComponent(Velocity);
+		const e = world.spawn();
+		world.addComponent(e, Pos, { x: 0, y: 0 });
+		world.addComponent(e, Vel, { vx: 0, vy: 0 });
+		const q = world.query(Pos).not(Vel);
+		expect(visited(q)).toBe(0);
+		const store = getStore(world);
+		store.removeComponentDeferred(e, Vel);
+		store.removeComponentDeferred(e, new Store().registerSparseComponent({ v: "f64" }));
+		expect(() => store.flushStructural()).toThrow();
+		expect(world.hasComponent(e, Vel)).toBe(false);
+		expect(visited(q)).toBe(1);
+	});
+
+	// contract: QUERY-10
+	it("visits an archetype whose first row is disabled, when the query includes disabled rows", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const first = world.spawn();
+		world.addComponent(first, Pos, { x: 0, y: 0 });
+		const q = world.query(Pos).includeDisabled();
+		expect(visited(q)).toBe(1);
+		world.despawn(first);
+		expect(visited(q)).toBe(0);
+		const e = world.spawn();
+		world.disable(e);
+		world.addComponent(e, Pos, { x: 0, y: 0 });
+		expect(visited(q)).toBe(1);
 	});
 });

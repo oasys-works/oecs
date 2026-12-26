@@ -56,6 +56,7 @@ describe.each(Object.entries(WAYS))("%s", (_name, inside) => {
 		});
 	});
 
+	// contract: EVENT-11
 	it.runIf(DEV)("an event with fields and no values is refused, and changes nothing", () => {
 		const w = build(["a", "b"]);
 		inside(w, (emit) => {
@@ -80,6 +81,7 @@ describe.each(Object.entries(WAYS))("%s", (_name, inside) => {
 describe("a field with the name of an Object.prototype member", () => {
 	const NAMES = ["constructor", "toString", "valueOf", "hasOwnProperty"];
 
+	// contract: EVENT-11
 	it.runIf(DEV).each(NAMES)('dev names a missing "%s"', (name) => {
 		for (const values of [{}, { x: 1 }, new (class Point {})()]) {
 			const w = build([name]);
@@ -92,6 +94,7 @@ describe("a field with the name of an Object.prototype member", () => {
 		}
 	});
 
+	// contract: EVENT-11
 	it.each(NAMES)('control: takes "%s" from every kind of object that has it', (name) => {
 		class Fields {}
 		Object.defineProperty(Fields.prototype, name, { get: () => 7 });
@@ -141,6 +144,7 @@ describe("the field list that register() got", () => {
 		"another name": (fields) => void (fields[0] = "length")
 	};
 
+	// contract: EVENT-13
 	it.each(Object.entries(CHANGES))("%s after register changes no event", (_name, change) => {
 		const fields = ["a", "b"];
 		const w = build(fields);

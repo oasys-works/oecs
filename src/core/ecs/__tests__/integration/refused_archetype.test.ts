@@ -32,6 +32,7 @@ function expectWorking({ ecs, Small, Tag, Huge }: World) {
 }
 
 describe("an archetype that maxBytes refuses", () => {
+	// contract: ARCH-5
 	it("leaves the world able to make other archetypes", () => {
 		const world = build();
 		const { ecs, Small, Huge } = world;
@@ -54,6 +55,7 @@ describe("an archetype that maxBytes refuses", () => {
 		expect(worlds[0].ecs.snapshots.capture()).toEqual(worlds[1].ecs.snapshots.capture());
 	});
 
+	// contract: ARCH-5
 	it("leaves the world working when startup asks for several at once", () => {
 		const world = build();
 		const { ecs, Small, Tag, Huge } = world;

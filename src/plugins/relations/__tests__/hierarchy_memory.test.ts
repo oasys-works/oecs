@@ -12,6 +12,7 @@ const make = () => {
 };
 
 describe("hierarchy order over many passes", () => {
+	// contract: RELATION-16, RELATION-18
 	it("matches a depth computed from targetOf while links, entities and the world change", () => {
 		const { world, Node, Parent, q } = make();
 		let seed = 1;
@@ -58,6 +59,7 @@ describe("hierarchy order over many passes", () => {
 		}
 	});
 
+	// contract: RELATION-18
 	it("still orders the tree after a pass that threw on a cycle", () => {
 		const { world, Node, Parent, q } = make();
 		const [a, b, c] = [world.spawn(), world.spawn(), world.spawn()];
@@ -69,6 +71,46 @@ describe("hierarchy order over many passes", () => {
 		q.forEachEntity((e) => got.push(e));
 		expect(got).toEqual([c, b, a]);
 	});
+
+	// contract: RELATION-17
+	it("keeps the order of a walk while its callback walks again, links and despawns", () => {
+		const { world, Node, Parent, q } = make();
+		const [a, b, c, d] = [world.spawn(), world.spawn(), world.spawn(), world.spawn()];
+		for (const e of [a, b, c, d]) world.addComponent(e, Node);
+		world.relations.add(a, Parent, d).add(b, Parent, a);
+		const outer: EntityID[] = [];
+		const inner: EntityID[][] = [];
+		q.forEachEntity((e) => {
+			outer.push(e);
+			if (e === c) {
+				world.relations.add(d, Parent, c).remove(b, Parent);
+				world.despawn(a);
+			}
+			const got: EntityID[] = [];
+			q.forEachEntity((other) => got.push(other));
+			inner.push(got);
+		});
+		expect(outer).toEqual([c, d, a, b]);
+		expect(inner).toEqual([1, 2, 3, 4].map(() => [b, c, d]));
+	});
+
+	// contract: RELATION-18
+	it("still orders the tree when the stored depths have used up 32 bits", () => {
+		const { world, Node, Parent, q } = make();
+		const [a, b, c] = [world.spawn(), world.spawn(), world.spawn()];
+		for (const e of [a, b, c]) world.addComponent(e, Node);
+		world.relations.add(a, Parent, b).add(b, Parent, c);
+		const slots = 1 << 20;
+		world.spawnMany(world.template(), slots - 3);
+		const got: EntityID[] = [];
+		const see = (e: EntityID) => void got.push(e);
+		for (let walk = 0; walk < 2 ** 32 / slots + 2; walk++) {
+			got.length = 0;
+			q.forEachEntity(see);
+			if (got[0] !== c || got[1] !== b || got[2] !== a) break;
+		}
+		expect(got).toEqual([c, b, a]);
+	}, 30_000);
 
 	it("does not allocate for each entity to find its depth", async () => {
 		const { world, Node, Parent, q } = make();
@@ -90,6 +132,7 @@ describe("hierarchy order over many passes", () => {
 });
 
 describe("sourcesOf", () => {
+	// contract: RELATION-5
 	it("gives the sources in ascending order for a short and a long list", () => {
 		const { world, Parent } = make();
 		const ids = Array.from({ length: 401 }, () => world.spawn());

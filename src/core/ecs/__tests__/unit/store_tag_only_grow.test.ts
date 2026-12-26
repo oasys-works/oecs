@@ -43,6 +43,7 @@ describe("Tag-only archetype growth", () => {
 		expect(() => world.addComponent(e, Pos, { x: 1, y: 2 })).not.toThrow();
 	});
 
+	// contract: ROW-7
 	it("tag-only overflow + sibling archetype grow doesn't trip _grow_handler", () => {
 		const world = new ECS({ memory: { columnCapacity: 4 } });
 		const T1 = world.registerTag();
@@ -139,5 +140,27 @@ describe("Tag-only archetype growth", () => {
 				expect(world.getField(id, def, "v")).toBe(a);
 			}
 		}
+	});
+});
+
+describe("an archetype without columns past its capacity in the store", () => {
+	// contract: ROW-6, ROW-7
+	it("does not stop the store when the list of archetypes outgrows its room", () => {
+		const world = new ECS({ memory: { columnCapacity: 4 } });
+		const T = world.registerTag();
+		world.spawnMany(world.template(T), 10);
+		const fields = Object.fromEntries(Array.from({ length: 110 }, (_, i) => [`f${i}`, "u8"]));
+		const wide = Array.from({ length: 50 }, () =>
+			world.registerComponent(fields as Record<string, "u8">)
+		);
+		const P = world.registerComponent({ x: "i32" });
+		const first = world.spawnBundle(P({ x: 1 }));
+		for (const C of wide) world.template(C);
+		world.setField(first, P, "x", 7);
+		world.spawnMany(world.template(P), 5000);
+		expect(world.getField(first, P, "x")).toBe(7);
+		const ids = wide.map((C, i) => world.spawnBundle(C({ f109: i })));
+		expect(ids.map((e, i) => world.getField(e, wide[i], "f109"))).toEqual(wide.map((_, i) => i));
+		expect(world.query(T).entityCount).toBe(10);
 	});
 });

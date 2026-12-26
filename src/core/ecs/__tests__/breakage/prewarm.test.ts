@@ -103,6 +103,7 @@ describe("archetype pre-warming", () => {
 		expect(world.archetypeCount).toBe(3);
 	});
 
+	// contract: ARCH-9
 	it("the entire closure goes through one extendColumnStore (view_stamp bumps once)", () => {
 		const world = ECS.create({ plugins: [observers()] });
 		const A = world.registerComponent(["v"] as const);
@@ -206,6 +207,7 @@ describe("archetype pre-warming", () => {
 		expect(viewStamp(world)).toBe(afterStartup);
 	});
 
+	// contract: ARCH-9
 	it("a system with transitions but no spawns contributes nothing to the closure", () => {
 		// The closure walk seeds from `spawns`. A transition with nothing
 		// to fire on can't materialise an archetype on its own.
@@ -231,6 +233,7 @@ describe("archetype pre-warming", () => {
 		expect(world.archetypeCount).toBe(1);
 	});
 
+	// contract: ARCH-9
 	it("an observer's declared spawn is prewarmed at startup, like a system's", () => {
 		const world = ECS.create({ plugins: [observers()] });
 		const Trigger = world.registerTag();

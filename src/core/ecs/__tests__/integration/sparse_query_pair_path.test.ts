@@ -61,6 +61,7 @@ function randomWorld(seed: number) {
 }
 
 describe("sparse walk, one or two sparse requires", () => {
+	// contract: SPARSE-6
 	it("yields the same entities in the same order as the general loop, across random worlds", () => {
 		for (let seed = 1; seed <= 40; seed++) {
 			const { ecs, Pos, Tag, Other, A, B, Never } = randomWorld(seed);

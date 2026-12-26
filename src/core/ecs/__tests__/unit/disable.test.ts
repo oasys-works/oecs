@@ -141,6 +141,7 @@ describe("entity enable and disable", () => {
 		expect(world.getField(child, P, "x")).toBe(1);
 	});
 
+	// contract: ROW-1
 	it("keeps the partition correct: disabling a middle entity leaves others intact", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -194,6 +195,7 @@ describe("entity enable and disable", () => {
 		expect(q.entityCount).toBe(3);
 	});
 
+	// contract: ROW-1
 	it("destroying an enabled entity while disabled rows exist keeps the partition", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -231,6 +233,7 @@ describe("entity enable and disable", () => {
 		expect(world.getField(ids[4], P, "x")).toBe(4);
 	});
 
+	// contract: ROW-1
 	it("destroying a disabled entity leaves the enabled set intact", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -248,6 +251,7 @@ describe("entity enable and disable", () => {
 		expect(world.isAlive(ids[2])).toBe(false);
 	});
 
+	// contract: ROW-4
 	it("adding a component to a disabled entity keeps it disabled", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -269,6 +273,7 @@ describe("entity enable and disable", () => {
 		expect(world.query(P, V).includeDisabled().entityCount).toBe(1);
 	});
 
+	// contract: ROW-1
 	it("spawning into an archetype that holds disabled rows keeps the partition", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -360,5 +365,41 @@ describe("entity enable and disable", () => {
 		// And the toggle took effect at the flush boundary.
 		expect(q.entityCount).toBe(3);
 		expect(world.isDisabled(ids[0])).toBe(true);
+	});
+});
+
+describe("rows of enabled and disabled entities", () => {
+	// contract: ROW-1
+	it("enabling an entity records the new row of the disabled entity that it swaps with", () => {
+		const world = new ECS();
+		const P = world.registerComponent(Pos);
+		const [a, b, c] = spawnPos(world, P, 3);
+		world.disable(a);
+		world.disable(b);
+		world.enable(a);
+		world.enable(b);
+		for (const [i, e] of [a, b, c].entries()) {
+			expect(world.isDisabled(e)).toBe(false);
+			expect(world.getField(e, P, "x")).toBe(i);
+		}
+		world.disable(c);
+		world.disable(a);
+		world.enable(a);
+		expect([a, b, c].map((e) => world.isDisabled(e))).toEqual([false, false, true]);
+		expect([a, b, c].map((e) => world.getField(e, P, "x"))).toEqual([0, 1, 2]);
+	});
+
+	// contract: ROW-4
+	it("a disabled entity with tags alone stays disabled when it gets another tag", () => {
+		const world = new ECS();
+		const T = world.registerTag();
+		const U = world.registerTag();
+		const e = world.spawn();
+		world.addComponent(e, T);
+		world.disable(e);
+		world.addComponent(e, U);
+		expect(world.isDisabled(e)).toBe(true);
+		expect(world.query(U).entityCount).toBe(0);
+		expect(world.query(U).includeDisabled().entityCount).toBe(1);
 	});
 });

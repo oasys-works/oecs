@@ -63,6 +63,7 @@ describe("command_ring, constants and sizing", () => {
 		expect(COMMAND_OP_EMPTY).toBe(0);
 	});
 
+	// contract: STORE-2
 	it("header field byte offsets are locked", () => {
 		expect(COMMAND_RING_HEADER_OFFSETS.write_head).toBe(0);
 		expect(COMMAND_RING_HEADER_OFFSETS.read_head).toBe(4);
@@ -159,6 +160,7 @@ describe("command_ring. SPSC happy path", () => {
 });
 
 describe("command_ring, overflow", () => {
+	// contract: RING-2
 	it("push beyond capacity returns false and sets overflow flag", () => {
 		const { view, ringOff } = freshRing(4);
 		for (let i = 0; i < 4; i++) {
@@ -213,6 +215,7 @@ describe("command_ring, wrap-around", () => {
 		expect(pendingCommandCount(view, ringOff)).toBe(0);
 	});
 
+	// contract: RING-3
 	it("u32 write_head and read_head wrap at 2^32 keeps FIFO order + pending count exact", () => {
 		// The `(write_head - read_head) >>> 0` slot and count math and the slot
 		// index `head & (capacity - 1)` are only correct across the 2^32
@@ -287,6 +290,7 @@ describe("command_ring, drain", () => {
 		expect(calls).toBe(0);
 	});
 
+	// contract: RING-4
 	it("drain hands the handler an independent payload copy each iteration", () => {
 		const { view, ringOff } = freshRing(4);
 		pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), 1));
@@ -310,6 +314,7 @@ describe("command_ring, validation", () => {
 	// host producer must reject 0, out-of-u8-range, and non-integer codes, a
 	// corrupt op byte would otherwise be indistinguishable from an empty slot or
 	// would silently truncate via `setUint8`.
+	// contract: RING-1
 	it("push rejects opCode === 0 (reserved as empty-slot marker)", () => {
 		const { view, ringOff } = freshRing(4);
 		expect(() => pushCommand(view, ringOff, COMMAND_OP_EMPTY, new Uint8Array(15))).toThrow(

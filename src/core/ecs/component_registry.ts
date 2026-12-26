@@ -1,27 +1,8 @@
 /***
- * Component registration: the metadata a component id resolves to, and the
- * checks a registration has to pass.
+ * Component registry. The checks of a registration, and the metadata that a
+ * component id stands for.
  *
- * Free functions over a `ComponentMeta[]`, not a class. The store keeps the
- * array, because a flush loop, a spawn and the observer dispatch all hoist it
- * to a local and read it per row. A class here would put a second load in
- * front of every one of those hoists for no gain, so the array stays where it
- * is and only the code that fills it moves.
- *
- * The array's length is the next component id. The two are assigned together
- * and nothing else writes either, so a separate counter would be a second
- * source of truth for one number.
- *
- * The field-name checks live here rather than beside the dense registration
- * alone, because a sparse registration runs the same two. A sparse component
- * keeps its own id space and its own store, and it still refuses a reserved
- * name and a float column on a deterministic world.
- *
- * Cold path, every function. A world registers its components at setup, and
- * `componentLabel` runs inside a throw expression.
- *
- * This module names no tangled type, so it stays out of the type-only import
- * component that `src/__tests__/import_graph.test.ts` pins.
+ * `Store` owns the list of metadata, and the position in it is the component id.
  ***/
 
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -37,14 +18,7 @@ import type { ComponentMeta } from "./store_types";
 import { STORE_DESCRIPTOR_COMPONENT_LIMIT } from "../store/descriptor";
 import type { TypedArrayTag } from "../../type_primitives";
 
-/**
- * Reject a field named like an accessor's own state (`__cols`, `__row`): a ref
- * or cursor over the component would shadow its own state with the field, or
- * the field with its state. `kind` names the storage class in the fault,
- * either "component" or "sparse component".
- *
- * Always on, not `__DEV__` gated. Registration is cold.
- */
+// contract: REF-5
 export function assertFieldNamesFree(fieldNames: readonly string[], kind: string): void {
 	for (let i = 0; i < fieldNames.length; i++) {
 		if (RESERVED_FIELD_NAMES.includes(fieldNames[i])) {
@@ -58,17 +32,7 @@ export function assertFieldNamesFree(fieldNames: readonly string[], kind: string
 	}
 }
 
-/**
- * Reject an `f32` or an `f64` field on a `deterministic: true` world, at
- * registration. IEEE-754 rounds differently across hosts in the last place. A
- * float column in a fixed-update path is then a silent per-tick `stateHash`
- * divergence between client and server, the one thing the determinism opt-in
- * exists to prevent.
- *
- * A world that did not opt in skips the walk and keeps its floats, so the
- * default path pays nothing. The array shorthand defaults to `f64` and lands
- * here too, so a deterministic world must pass an explicit integer type.
- */
+// contract: COMP-5
 export function assertDeterministicFieldTypes(
 	deterministic: boolean,
 	fieldNames: readonly string[],
@@ -93,29 +57,14 @@ export function assertDeterministicFieldTypes(
 	}
 }
 
-/**
- * Append one component's metadata to `metas` and return its definition.
- *
- * The caller guarantees that `metas` is the world's live metadata array and
- * that nothing else appends to it. The id this hands out is the array's length
- * before the append.
- *
- * The archetype descriptor in the backing carries a fixed-width component
- * mask, and the module matches archetypes on that mask alone. A component id
- * past the mask's width would be invisible there, so two archetypes that
- * differ only in such a component would conflate. This fails instead, and the
- * fault names `{ storage: "sparse" }` as the remedy, because a sparse
- * component costs no mask bit.
- *
- * A rejected registration leaves no partial state. Both checks run before the
- * id is taken and before the append.
- */
+// contract: COMP-6
 export function appendComponentMeta<S extends Record<string, TypedArrayTag>>(
 	metas: ComponentMeta[],
 	deterministic: boolean,
 	schema: S,
 	name?: string
 ): ComponentDef<S> {
+	// contract: COMP-4
 	if (metas.length >= STORE_DESCRIPTOR_COMPONENT_LIMIT) {
 		throw new ECSError(
 			ECS_ERROR.COMPONENT_LIMIT_EXCEEDED,
@@ -128,6 +77,7 @@ export function appendComponentMeta<S extends Record<string, TypedArrayTag>>(
 	}
 	const fieldNames = Object.keys(schema);
 	const fieldTypes: TypedArrayTag[] = new Array(fieldNames.length);
+	// contract: COMP-8
 	const fieldIndex: Record<string, number> = Object.create(null);
 	for (let i = 0; i < fieldNames.length; i++) {
 		fieldIndex[fieldNames[i]] = i;
@@ -158,19 +108,11 @@ export function appendComponentMeta<S extends Record<string, TypedArrayTag>>(
 	return def;
 }
 
-/** `'Pos' (component 5)` when the component was registered with a debug name,
- * else `component 5`, the label diagnostics interpolate. */
 export function componentMetaLabel(metas: readonly ComponentMeta[], cid: number): string {
 	const name = metas[cid]?.name;
 	return name !== undefined ? `'${name}' (component ${cid})` : `component ${cid}`;
 }
 
-/**
- * The field index assigned to `(def, fieldName)` at registration. Indexes are
- * insertion-order, zero-based, and stable for the lifetime of the world. A
- * system that passes `(component_id, field_id)` pairs across the WASM FFI
- * resolves them once, at setup.
- */
 export function fieldIdOfMeta(
 	metas: readonly ComponentMeta[],
 	def: ComponentHandle,

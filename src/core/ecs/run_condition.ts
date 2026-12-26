@@ -1,35 +1,9 @@
 /***
- * RunCondition, per-tick gates for scheduled systems.
+ * Run conditions. The shape of a condition, what it can read, the built-in
+ * conditions and the calls that combine them.
  *
- * A run condition is a pure predicate evaluated by the Schedule *before* a
- * system (or every member of a SystemSet) runs in its phase. A `false` verdict
- * skips the system body **and** its deferred-op flush contribution that tick,
- * nothing is enqueued, and the schedule does not advance the system's last-run
- * tick. A skipped tick is therefore indistinguishable from the system being
- * absent that tick, and `stateHash` matches a world the system was removed from.
- *
- * Two hard rules make conditions safe under deterministic lockstep:
- *
- *  1. **Deterministic.** `evaluate` must be a pure function of world state and
- *     of the waiting events, no wall-clock, no RNG, no external I/O, so a
- *     `stateHash` replay reproduces the same skip decisions on every peer.
- *     `stateHash` leaves events out, so a replay of a condition that reads them
- *     needs the host to emit its events again. The built-ins below are all pure:
- *     `runEveryNTicks` keys off the deterministic ECS tick (not a private
- *     eval-counter, which would be replication state the digest must carry).
- *
- *  2. **Read-only.** The predicate receives a `ConditionContext`, the read-only
- *     subset of `SystemContext` (`ecsTick`, resource and event reads), never the
- *     mutation surface. A condition expresses a component read by capturing a
- *     `Query` in the closure (e.g. `runIfAnyMatch`). The query's component defs
- *     are declared on `reads`, so `accessCheck` and a future parallel scheduler
- *     see them as read edges. *Through* the context, a condition reads
- *     resources, which `accessCheck.enterCondition` validates against the
- *     declared `resourceReads` in `DEV`, and events, which nobody declares.
- *
- * Attach a condition to a single system via `SystemEntry.runIf`, or to a whole
- * group via `configureSet(set, { runIf })`. A set member's effective gate is
- * the and of its own conditions and every set it belongs to (see schedule.ts).
+ * A caller passes one to `addSystems` or `configureSet`. `schedule.ts` asks it
+ * before a system runs, with the `SystemContext` as its context.
  ***/
 
 import type { ComponentDef } from "./component";
@@ -89,9 +63,6 @@ export interface RunCondition {
  */
 export function runIfResourceEq<T>(key: ResourceKey<T>, expected: T): RunCondition {
 	if (DEV && typeof expected === "object" && expected !== null) {
-		// `===` is reference identity for objects: unless the caller later sets
-		// the resource to this exact object, the gate never fires. Usually the
-		// intent was a primitive (enum string or number), warn, don't throw.
 		console.warn(
 			`runIfResourceEq('${(key as unknown as symbol).description ?? "?"}'): 'expected' is an object, and the comparison is reference identity. The gate fires only while the resource holds this exact instance. Prefer a primitive phase value.`
 		);
@@ -120,6 +91,7 @@ export function runIfResourceEq<T>(key: ResourceKey<T>, expected: T): RunConditi
  * multiple* of `n`. It lands in `[-(n-1), -1]`, which holds no multiple of `n`,
  * so `%` never produces `-0` and the check needs no signed-zero reliance.
  */
+// contract: PHASE-10
 export function runEveryNTicks(n: number, offset = 0): RunCondition {
 	if (DEV && (!Number.isInteger(n) || n < 1)) {
 		throw new ECSError(
@@ -133,8 +105,6 @@ export function runEveryNTicks(n: number, offset = 0): RunCondition {
 			`runEveryNTicks: offset must be an integer, got ${offset}`
 		);
 	}
-	// Fold the offset into [0, n) once at construction (handles offset ≥ n and
-	// negative offset). The per-tick check then never relies on signed-zero.
 	const phase = ((offset % n) + n) % n;
 	return {
 		name: `runEveryNTicks(${n}${phase !== 0 ? `, +${phase}` : ""})`,
@@ -161,20 +131,7 @@ export function runIfAnyMatch(query: Query<readonly ComponentDef[]>): RunConditi
 	};
 }
 
-// ── Combinators ────────────────────────────────────────────────────────────
-// Compose conditions without hand-rolled closures. Each combinator merges the
-// operands' declared read surfaces (`reads`, `resourceReads` and `domainReads`) so accessCheck
-// and the future parallel scheduler still see every edge, and derives its
-// `name` from the operands for legible diagnostics. Evaluation order is the
-// argument order, and it short-circuits like `&&` and `||`. A condition is a
-// pure function of world state by contract, so a skipped evaluate has no
-// observable effect.
-//
-// Every name here takes the `runIf` prefix the rest of the file takes. The
-// bare `and`, `or` and `not` belong to the query engine, where they build an
-// archetype expression, so a condition combinator cannot borrow them.
-
-/** Merge the declared read surfaces of composed conditions. */
+// contract: ACCESS-6
 function mergeDeclares(conds: readonly RunCondition[]): {
 	reads?: readonly ComponentDef[];
 	resourceReads?: readonly ResourceKey<any>[];

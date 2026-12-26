@@ -50,6 +50,7 @@ describe("event_ring, constants and sizing", () => {
 		expect(EVENT_OP_EMPTY).toBe(0);
 	});
 
+	// contract: STORE-2
 	it("header field byte offsets are locked", () => {
 		expect(EVENT_RING_HEADER_OFFSETS.write_head).toBe(0);
 		expect(EVENT_RING_HEADER_OFFSETS.read_head).toBe(4);
@@ -157,6 +158,7 @@ describe("event_ring. SPSC happy path", () => {
 });
 
 describe("event_ring, overflow", () => {
+	// contract: RING-2
 	it("push beyond capacity returns false and sets overflow flag", () => {
 		const { view, ringOff } = freshRing(4);
 		for (let i = 0; i < 4; i++) {
@@ -203,6 +205,7 @@ describe("event_ring, wrap-around", () => {
 		expect(pendingEventCount(view, ringOff)).toBe(0);
 	});
 
+	// contract: RING-3
 	it("u32 write_head and read_head wrap at 2^32 keeps FIFO order + pending count exact", () => {
 		// The `(write_head - read_head) >>> 0` slot and count math and the slot
 		// index `head & (capacity - 1)` are only correct across the 2^32
@@ -272,6 +275,7 @@ describe("event_ring, drain", () => {
 		expect(calls).toBe(0);
 	});
 
+	// contract: RING-4
 	it("drain hands the handler an independent payload copy each iteration", () => {
 		const { view, ringOff } = freshRing(4);
 		pushEvent(view, ringOff, 1, fill(new Uint8Array(15), 1));
@@ -287,7 +291,24 @@ describe("event_ring, drain", () => {
 	});
 });
 
+describe("event_ring, a view that starts inside its buffer", () => {
+	// contract: STORE-1
+	it("round-trips a payload and leaves the bytes before the view alone", () => {
+		const start = 64;
+		const buffer = new ArrayBuffer(start + eventRingBytes(4));
+		const view = new DataView(buffer, start);
+		initEventRing(view, 0, 4);
+		const payload = fill(new Uint8Array(15), 1);
+		expect(pushEvent(view, 0, 3, payload)).toBe(true);
+		expect(new Uint8Array(buffer, 0, start).some((byte) => byte !== 0)).toBe(false);
+		const out = new Uint8Array(15);
+		expect(popEvent(view, 0, out)).toBe(3);
+		expect(out).toEqual(payload);
+	});
+});
+
 describe("event_ring, validation", () => {
+	// contract: RING-1
 	it("push rejects opCode === 0 (reserved as empty-slot marker)", () => {
 		const { view, ringOff } = freshRing(4);
 		expect(() => pushEvent(view, ringOff, 0, new Uint8Array(15))).toThrow(EventRingError);

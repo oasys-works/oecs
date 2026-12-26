@@ -90,6 +90,7 @@ describe("SAFE-18 zero names no entity", () => {
 		}
 	);
 
+	// contract: ENTITY-9
 	it("a row number is never an id", () => {
 		const w = build();
 		for (let i = 0; i < 200; i++) w.ecs.spawnBundle(w.P({ x: i }));
@@ -106,6 +107,7 @@ describe("SAFE-18 zero names no entity", () => {
 		expect(ids.map(getEntityIndex)).toEqual(ids.map((_, i) => i));
 	});
 
+	// contract: ENTITY-2
 	it("a slot is used once for each live generation, and no id comes twice", () => {
 		const { ecs } = build();
 		const seen = new Set<number>();
@@ -191,6 +193,7 @@ describe("SAFE-18 a command log from the version before", () => {
 		expect(replay(first)).toBe(5);
 	});
 
+	// contract: COMMAND-28
 	it("is refused, not replayed with its commands left out", () => {
 		expect(() => replay(0)).toThrow(/recorded by an older version/);
 	});
@@ -282,6 +285,7 @@ describe("SAFE-14 a value that is no id", () => {
 		return { w, first, live };
 	};
 
+	// contract: ENTITY-13
 	it.each(FOREIGN)("%s is never alive", (_, value) => {
 		const { w, first, live } = world();
 		expect([w.ecs.isAlive(first), w.ecs.isAlive(live)]).toEqual([true, true]);
@@ -373,6 +377,7 @@ describe("SAFE-14 a value that is no id", () => {
 		}
 	});
 
+	// contract: ENTITY-12
 	it("a dead id still gets the quiet answers", () => {
 		const { w, first } = world();
 		w.ecs.despawn(first);
@@ -423,4 +428,26 @@ describe("SAFE-14 a value that is no id", () => {
 			}
 		}
 	);
+});
+
+describe("SAFE-18 the queue of commands in production", () => {
+	// contract: ENTITY-13
+	it.runIf(!DEV)("each command for a fraction does nothing to the entity below it", () => {
+		const w = build();
+		const { ecs, P, S } = w;
+		const e = ecs.spawnBundle(P({ x: 1 }));
+		const half = ((e as number) + 0.5) as EntityID;
+		inSystem(w, (ctx) => {
+			refusal(() => ctx.commands.add(half, S, { s: 1 }));
+			refusal(() => ctx.commands.remove(half, P));
+			refusal(() => ctx.commands.disable(half));
+			refusal(() => ctx.commands.despawn(half));
+		});
+		expect(ecs.isAlive(e)).toBe(true);
+		expect([ecs.hasSparse(e, S), ecs.hasComponent(e, P), ecs.isDisabled(e)]).toEqual([
+			false,
+			true,
+			false
+		]);
+	});
 });

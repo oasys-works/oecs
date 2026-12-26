@@ -1,7 +1,8 @@
 /**
- * Shrink, the inverse of grow. It packs every archetype's columns again behind
- * the descriptor region, at the row capacity the caller gives, and lowers the
- * header `capacity` to the new end.
+ * Shrink. It packs the columns of a store at smaller capacities and lowers the end
+ * of the store.
+ *
+ * `../ecs/store.ts` calls it when a rollback gives back the memory of a frame.
  */
 
 import {
@@ -18,8 +19,6 @@ import { entityIndexCapacity, entityIndexRegionBytes } from "./entity_index";
 import { STORE_HEADER_OFFSETS } from "./header";
 import { layoutColumnsAtTail, type TailArchetypeLayout } from "./layout_ops";
 
-/** Returns null when the pack frees nothing. The rows are not carried over:
- * every column comes back zeroed, and the caller writes its rows again. */
 export function shrinkColumnStore(
 	old: ColumnStore,
 	rowCapacityOf: (archetypeId: number) => number
@@ -42,10 +41,11 @@ export function shrinkColumnStore(
 
 	const { view, storeBase } = old;
 	const regionOff = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
+	// contract: STORE-23
 	const columnsOff = Math.max(regionOff + old._regionBytes, old._layoutFloor ?? 0);
 	const oldCapacity = view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
-	// An entity index that grew sits among the columns, so it goes first here.
 	const indexFrom = view.getUint32(STORE_HEADER_OFFSETS.entity_index_off, true);
+	// contract: STORE-22
 	const indexMoves = indexFrom >= columnsOff;
 	const indexOff = indexMoves ? alignUp(columnsOff, 16) : indexFrom;
 	const indexBytes = indexMoves ? entityIndexRegionBytes(entityIndexCapacity(view, indexFrom)) : 0;
@@ -54,17 +54,21 @@ export function shrinkColumnStore(
 		layouts
 	);
 	if (newTotal >= oldCapacity) return null;
+	// contract: STORE-21
 	if (holdsForeignPage(old._allocator, storeBase + columnsOff, storeBase + newTotal)) return null;
+	// contract: STORE-22
 	const index = new Uint8Array(old.buffer, storeBase + indexFrom, indexBytes).slice();
 
-	// A later column expects zeroed bytes, so the freed span is cleared as well.
+	// contract: STORE-1
 	const freed = new Uint8Array(old.buffer, storeBase, oldCapacity);
 	let clearFrom = columnsOff;
+	// contract: STORE-21
 	for (const [from, to] of foreignPages(old._allocator)) {
 		if (from - storeBase >= oldCapacity) break;
 		freed.fill(0, clearFrom, Math.max(clearFrom, from - storeBase));
 		clearFrom = Math.max(clearFrom, to - storeBase);
 	}
+	// contract: STORE-6, STORE-22
 	freed.fill(0, clearFrom);
 	new Uint8Array(old.buffer, storeBase + indexOff, indexBytes).set(index);
 	view.setUint32(STORE_HEADER_OFFSETS.entity_index_off, indexOff, true);
@@ -72,6 +76,7 @@ export function shrinkColumnStore(
 	for (let i = 0; i < descriptors.length; i++)
 		off = writeArchetypeDescriptor(view, off, descriptors[i]);
 
+	// contract: STORE-4
 	const viewStamp = (view.getUint32(STORE_HEADER_OFFSETS.view_stamp, true) + 1) >>> 0;
 	view.setUint32(STORE_HEADER_OFFSETS.view_stamp, viewStamp, true);
 	view.setUint32(STORE_HEADER_OFFSETS.capacity, newTotal, true);

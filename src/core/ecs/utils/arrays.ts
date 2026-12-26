@@ -1,18 +1,13 @@
 /***
- * Array utilities. Hash-bucket push, and the canonical entity-id order.
+ * Helpers for scratch arrays and for sorted ids.
  *
- * `radixSortByIndex` lives here and not beside one caller, because two plugins
- * want it and neither may import the other. The observers plugin sorts an
- * entity-grain drain with it. The relations plugin sorts a hierarchy pass with
- * it. A core home is what keeps the relation code free of the observer code.
+ * The store, the sparse stores and the events, relations and observers plugins
+ * share them.
  ***/
 
-// Local copy of the entity-id mask, the way `store.ts` keeps its own. Importing
-// it would pull the whole packed-id codec into every plugin bundle that sorts,
-// and the width is fixed by the id layout, not by a build option.
-const INDEX_MASK = (1 << 20) - 1; // entity.ts: 20-bit dense index
+// contract: ENTITY-1
+const INDEX_MASK = (1 << 20) - 1;
 
-/** Push a value into a hash-bucket map, creating the bucket array if absent. */
 export function bucketPush<T>(map: Map<number, T[]>, key: number, value: T): void {
 	const bucket = map.get(key);
 	if (bucket !== undefined) {
@@ -24,7 +19,7 @@ export function bucketPush<T>(map: Map<number, T[]>, key: number, value: T): voi
 
 export const MAX_KEPT_ENTRIES = 1 << 14;
 
-// V8 frees the elements of an array on `length = 0`, but not on `pop`.
+// contract: PRIMITIVE-9
 export function emptyArray(array: unknown[]): void {
 	if (array.length > MAX_KEPT_ENTRIES) {
 		array.length = 0;
@@ -33,7 +28,7 @@ export function emptyArray(array: unknown[]): void {
 	for (let i = array.length; i > 0; i--) array.pop();
 }
 
-/** Cut `array` to its first `count` elements, as `emptyArray` does. */
+// contract: PRIMITIVE-9
 export function shrinkArray(array: unknown[], count: number): void {
 	if (array.length - count > MAX_KEPT_ENTRIES) {
 		array.length = count;
@@ -84,15 +79,7 @@ export function sortIds<T extends number>(ids: T[]): T[] {
 	return ids;
 }
 
-/**
- * O(K) LSD radix sort of entity ids by their 20-bit dense index (two 10-bit
- * passes), in place. This is the canonical within-observer order, *never* a
- * comparator `Array.sort`, which is far slower than the entire flush.
- * Distinct live entities have distinct indices,
- * so index order is a total canonical order. `out` is typed scratch, and the
- * return value is the scratch to keep: the same buffer, or a larger one when
- * `K` outgrew it. `c0` and `c1` are 1024-entry histograms, and both are reused.
- */
+// contract: PRIMITIVE-10
 export function radixSortByIndex(
 	eids: number[],
 	out: Uint32Array,

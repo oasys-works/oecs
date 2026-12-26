@@ -205,6 +205,7 @@ async function attach(world: ReturnType<typeof integrateWorld>, count: number) {
 }
 
 describe("a wasm kernel", () => {
+	// contract: WORKER-10
 	it("leaves the bytes a js kernel with the same body leaves", async () => {
 		const byJs = integrateWorld({ js: KERNELS_URL, export: "integrateI32" });
 		await attach(byJs, 4);

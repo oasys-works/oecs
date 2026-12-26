@@ -107,6 +107,7 @@ describe("BufferBackedColumn", () => {
 		expect(col.length).toBe(2);
 	});
 
+	// contract: PRIMITIVE-11
 	it("reserve is a no-op within capacity, throws past it", () => {
 		const { col } = makeColumn(Int32Array, 4, 4);
 		expect(() => col.reserve(4)).not.toThrow();

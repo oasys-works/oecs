@@ -37,6 +37,7 @@ describe("SAFE-145, a hash step spreads the top bit", () => {
 		expect(hashOf("i32", true, [[1, 2]])).not.toBe(hashOf("i32", true, [[-1, -2]]));
 	});
 
+	// contract: HASH-2
 	it("sees two sparse entities that each change one sign", () => {
 		const before = hashOf("i32", true, [
 			[1, 2],

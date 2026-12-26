@@ -67,6 +67,7 @@ function randomWorld(seed: number, n = 200) {
 }
 
 describe("forEachIds", () => {
+	// contract: SPARSE-6
 	it("gives the entities of forEachEntity in the same order, across random worlds", () => {
 		for (let seed = 1; seed <= 40; seed++) {
 			const { ecs, Pos, Tag, Other, A, B, C } = randomWorld(seed);
@@ -102,6 +103,7 @@ describe("forEachIds", () => {
 		}
 	});
 
+	// contract: SPARSE-6
 	it("drives from the first of two stores of one size", () => {
 		const ecs = new ECS();
 		const P = ecs.registerTag({ storage: "sparse" });
@@ -138,6 +140,7 @@ describe("forEachIds", () => {
 		expect(calls).toBe(0);
 	});
 
+	// contract: SPARSE-7
 	it("keeps the outer run intact through a nested walk", () => {
 		const { ecs, Pos, A, B, C } = randomWorld(8, 3000);
 		const outer = ecs.query().and(A, B);
@@ -153,6 +156,7 @@ describe("forEachIds", () => {
 		expect(got).toEqual(walk(outer));
 	});
 
+	// contract: SPARSE-5
 	it("releases its buffer when the callback throws", () => {
 		const { ecs, A, B, C } = randomWorld(5, 3000);
 		const q = ecs.query().and(A, B);
@@ -172,5 +176,23 @@ describe("forEachIds", () => {
 			expect(got.slice(got.length - count)).toEqual(before);
 		});
 		expect(got).toEqual(want);
+	});
+});
+
+describe("the buffer of a run of ids", () => {
+	// contract: SPARSE-7
+	it("serves the next walk again after a callback that throws", () => {
+		const { ecs, A, B } = randomWorld(5, 300);
+		const q = ecs.query().and(A, B);
+		const buffers: unknown[] = [];
+		const run = (bad: boolean) => () =>
+			q.forEachIds((ids) => {
+				buffers.push(ids);
+				if (bad) throw new Error("boom");
+			});
+		expect(run(true)).toThrow("boom");
+		expect(run(true)).toThrow("boom");
+		run(false)();
+		expect(new Set(buffers).size).toBe(1);
 	});
 });

@@ -20,6 +20,7 @@ const boom = () => {
 };
 
 describe("the position of a system and an observer", () => {
+	// contract: EVENT-1
 	it("each reader gets each event once, before, between and after two emitters", () => {
 		const w = ruleWorld();
 		const a = w.reader();
@@ -104,6 +105,7 @@ describe("the position of a system and an observer", () => {
 });
 
 describe("the position of the host", () => {
+	// contract: EVENT-6
 	it("is its last read of that channel", () => {
 		const w = ruleWorld();
 		w.ecs.startup();
@@ -124,6 +126,7 @@ describe("the position of the host", () => {
 		expect(w.read()).toEqual([2]);
 	});
 
+	// contract: EVENT-8
 	it("reads after each update, after every second and after every third", () => {
 		const w = ruleWorld();
 		w.emitter(PHASE.UPDATE, (now) => now);
@@ -135,6 +138,7 @@ describe("the position of the host", () => {
 		expect(each).toEqual([[1], [2], [3, 4], [6, 7]]);
 	});
 
+	// contract: EVENT-6
 	it("is one reader inside an update too, whoever calls it", () => {
 		const w = ruleWorld();
 		const inside: number[][] = [];
@@ -182,6 +186,7 @@ describe("two reads in one run", () => {
 		expect(reads).toEqual([[1], [1], [1, 10], [], [], [20]]);
 	});
 
+	// contract: EVENT-1, EVENT-7
 	it("a reader object that is held over an own emit shows it", () => {
 		const w = ruleWorld();
 		const lengths: number[] = [];
@@ -204,6 +209,7 @@ describe("two reads in one run", () => {
 		]);
 	});
 
+	// contract: EVENT-7
 	it("a reader object of the events of the update before, held over two emits", () => {
 		const w = ruleWorld();
 		const runs: number[][] = [];
@@ -220,6 +226,7 @@ describe("two reads in one run", () => {
 		expect(last.runs).toEqual([[], [1, 2, 3], []]);
 	});
 
+	// contract: EVENT-6
 	it("the host gets the same events, and what was emitted since", () => {
 		const w = ruleWorld();
 		w.emitter(PHASE.UPDATE, (now) => now + 10);
@@ -234,6 +241,7 @@ describe("two reads in one run", () => {
 });
 
 describe("a new and a removed reader", () => {
+	// contract: EVENT-1
 	it("a new system gets every event that still waits", () => {
 		const added = [1, 2].map((late) => {
 			const w = ruleWorld();
@@ -304,6 +312,7 @@ describe("how long an event waits", () => {
 		return runs[0];
 	};
 
+	// contract: EVENT-2
 	it("an event of update 1 is there in 1 and 2, and gone in 3", () => {
 		const prepare = (w: RuleWorld) => {
 			w.emitter(PHASE.PRE_UPDATE, (now) => (now === 1 ? 1 : undefined));
@@ -321,6 +330,7 @@ describe("how long an event waits", () => {
 		expect([2, 3].map((at) => firstRunIn(at, prepare))).toEqual([[1], []]);
 	});
 
+	// contract: EVENT-2
 	it("the host still gets the event of update 1 after update 2, and not after 3", () => {
 		const after = [2, 3].map((updates) => {
 			const w = ruleWorld();
@@ -343,6 +353,7 @@ describe("how long an event waits", () => {
 		expect(tenth.runs).toEqual([[9, 10]]);
 	});
 
+	// contract: EVENT-1
 	it("keeps each event and the order when an update emits much", () => {
 		const w = ruleWorld();
 		const batch = (now: number) => Array.from({ length: 20_000 }, (_, i) => now * 100_000 + i);
@@ -370,6 +381,7 @@ describe("the fixed loop", () => {
 		expect(runs.flat()).toEqual([1]);
 	});
 
+	// contract: EVENT-3, EVENT-8
 	it("gets the events of every update that had no step", () => {
 		const w = ruleWorld();
 		const { runs } = w.reader(PHASE.FIXED_UPDATE);
@@ -381,6 +393,7 @@ describe("the fixed loop", () => {
 		expect(runs).toEqual([[1, 2, 3, 4], [], [5]]);
 	});
 
+	// contract: EVENT-3
 	it("an event of a step reaches a later system of that step, and an earlier one in the next", () => {
 		const w = ruleWorld();
 		let n = 0;
@@ -411,6 +424,7 @@ describe("the fixed loop", () => {
 			return runs[0];
 		});
 
+	// contract: EVENT-3
 	it("an event is gone when a step starts and a whole step has run since", () => {
 		expect(inSteps((w) => w.emit(5))).toEqual([[5], [], []]);
 	});
@@ -425,6 +439,7 @@ describe("the fixed loop", () => {
 		expect(inSteps(prepare)).toEqual([[1, 3, 9], [], []]);
 	});
 
+	// contract: EVENT-2
 	it("a system outside it follows the updates, also when the event waits for a step", () => {
 		const w = ruleWorld();
 		const late = w.reader(PHASE.UPDATE, (now) => now === 4);
@@ -479,6 +494,7 @@ describe("the fixed loop", () => {
 		expect(runs).toEqual([[1], [2, 3]]);
 	});
 
+	// contract: EVENT-3
 	it("nothing waits for a step in a world with no fixed system", () => {
 		const w = ruleWorld();
 		w.ecs.startup();
@@ -490,6 +506,7 @@ describe("the fixed loop", () => {
 		expect(step.runs).toEqual([[]]);
 	});
 
+	// contract: EVENT-3
 	it("whether the world has a fixed system counts when an update starts", () => {
 		const world = (change: (w: RuleWorld, at: number, step: SystemDescriptor) => void) => {
 			const w = ruleWorld();
@@ -512,6 +529,7 @@ describe("the fixed loop", () => {
 });
 
 describe("a pause", () => {
+	// contract: EVENT-4
 	it.each([1, 2, 50])("%i updates with dt 0 keep an event from before them", (pause) => {
 		const w = ruleWorld();
 		const { runs } = w.reader(PHASE.FIXED_UPDATE);
@@ -534,6 +552,7 @@ describe("a pause", () => {
 		expect(runs).toEqual([[1]]);
 	});
 
+	// contract: EVENT-4
 	it.each([0, 1, 5])("the event of its last update waits for a step, %i updates later", (late) => {
 		const w = ruleWorld();
 		w.emitter(PHASE.UPDATE, (now) => (now <= 50 ? now : undefined));
@@ -545,6 +564,7 @@ describe("a pause", () => {
 		expect(runs).toEqual([[50]]);
 	});
 
+	// contract: EVENT-4
 	it("an event of the host waits for a step when time moves on one side of it", () => {
 		const w = ruleWorld();
 		const { runs } = w.reader(PHASE.FIXED_UPDATE);
@@ -583,6 +603,7 @@ describe("a pause", () => {
 		expect([each.runs, late.runs]).toEqual([[[1], [], [], [], []], [[]]]);
 	});
 
+	// contract: EVENT-4
 	it("holds no more when it takes longer", () => {
 		const held = [10, 1000].map((pause) => {
 			const w = ruleWorld();
@@ -666,6 +687,7 @@ describe("startup()", () => {
 		expect(runs).toEqual([[1], [2]]);
 	});
 
+	// contract: PHASE-15
 	it("keeps the events of the hooks and the phases that ended when it throws", () => {
 		const w = ruleWorld();
 		let fail = "hook";
@@ -868,6 +890,7 @@ describe("a run condition", () => {
 		return { runs, perUpdate };
 	};
 
+	// contract: SYSTEM-8
 	it("of a set reads as each member", () => {
 		const { runs, perUpdate } = inSet((w, ctx) => reads(w, ctx).length > 0);
 		expect(runs).toEqual(["a1", "b1", "a2"]);
@@ -882,6 +905,7 @@ describe("a run condition", () => {
 });
 
 describe("what can emit", () => {
+	// contract: ERROR-4
 	it("onSet: the host gets it after that update, and the systems in the next", () => {
 		const w = ruleWorld();
 		const e = w.ecs.spawnBundle(w.P({ x: 0 }));
@@ -936,6 +960,7 @@ describe("what can emit", () => {
 		expect([host, got]).toEqual([[1], [[], [1], []]]);
 	});
 
+	// contract: PHASE-7
 	it.each(["onAdd", "onRemove", "onDisable", "onEnable"] as const)(
 		"%s in each phase, also in the last",
 		(hook) => {
@@ -961,6 +986,7 @@ describe("what can emit", () => {
 });
 
 describe("errors", () => {
+	// contract: EVENT-5, EVENT-9
 	it("an update that throws loses its own events, and older ones stay for who missed them", () => {
 		const w = ruleWorld();
 		const before = w.reader();
@@ -980,6 +1006,7 @@ describe("errors", () => {
 		expect(after.runs).toEqual([[1], [3]]);
 	});
 
+	// contract: EVENT-2
 	it("an update that throws is no whole update", () => {
 		const w = ruleWorld();
 		w.system(PHASE.UPDATE, () => void (w.now < 6 && boom()));
@@ -995,6 +1022,7 @@ describe("errors", () => {
 		expect(w.read()).toEqual([]);
 	});
 
+	// contract: EVENT-3
 	it("an update that throws ends the wait for a step that ended in it", () => {
 		const w = ruleWorld();
 		w.reader(PHASE.FIXED_UPDATE);
@@ -1023,6 +1051,7 @@ describe("errors", () => {
 		expect(w.waiting()).toBe(0);
 	});
 
+	// contract: EVENT-5
 	it("the host misses no later event after a read inside an update that throws", () => {
 		const w = ruleWorld();
 		w.system(PHASE.UPDATE, (ctx) => {
@@ -1037,6 +1066,7 @@ describe("errors", () => {
 		expect(w.read()).toEqual([1]);
 	});
 
+	// contract: EVENT-5
 	it("the host has had what it read inside an update that throws", () => {
 		const w = ruleWorld();
 		const inside: number[][] = [];
@@ -1094,6 +1124,7 @@ describe("errors", () => {
 		expect(late.runs).toEqual([[3, 5]]);
 	});
 
+	// contract: EVENT-3
 	it("a step that throws is no whole step", () => {
 		const w = ruleWorld();
 		w.system(PHASE.FIXED_UPDATE, () => void (w.now === 1 && boom()));
@@ -1123,6 +1154,7 @@ describe("errors", () => {
 		expect(late).toEqual([[2]]);
 	});
 
+	// contract: EVENT-19
 	it("transact that throws leaves the host in the stretch that it was in", () => {
 		const w = ruleWorld();
 		w.system(PHASE.UPDATE, () => {
@@ -1137,6 +1169,20 @@ describe("errors", () => {
 		expect([before, w.read()]).toEqual([[1], [1, 2]]);
 	});
 
+	// contract: EVENT-9
+	it("transact that throws shows the host no event twice", () => {
+		const w = ruleWorld();
+		w.system(PHASE.UPDATE, () => void (w.now === 2 && boom()));
+		w.ecs.startup();
+		w.emit(1);
+		w.update();
+		w.emit(2);
+		expect(w.read()).toEqual([1, 2]);
+		expect(w.failed(SHORT, (dt) => w.ecs.transact(dt))).toBe("boom");
+		expect(w.read()).toEqual([1, 2]);
+	});
+
+	// contract: EVENT-19
 	it("transact puts back the events, the positions and the waiting", () => {
 		const w = ruleWorld();
 		const runs: number[][] = [];

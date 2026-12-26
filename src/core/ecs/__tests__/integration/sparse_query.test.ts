@@ -280,6 +280,7 @@ describe("ECS sparse query integration", () => {
 		expect(base.and(A, B)).toBe(base.and(A, B));
 	});
 
+	// contract: QUERY-3
 	it("multi-arg notSparse returns a stable cached query", () => {
 		const world = new ECS();
 		const A = world.registerTag({ storage: "sparse" });
@@ -288,6 +289,7 @@ describe("ECS sparse query integration", () => {
 		expect(base.not(A, B)).toBe(base.not(A, B));
 	});
 
+	// contract: QUERY-3
 	it("multi-arg andSparse(A, B) is the same instance as the chained form", () => {
 		const world = new ECS();
 		const A = world.registerTag({ storage: "sparse" });
@@ -378,6 +380,7 @@ describe("ECS sparse query integration", () => {
 	// __DEV__ and name forEachEntity. Tests run under vitest, where __DEV__ is
 	// true, so the guard is live.
 
+	// contract: QUERY-6
 	it("entityCount throws on a query carrying an andSparse term", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -390,6 +393,7 @@ describe("ECS sparse query integration", () => {
 		expect(() => q.entityCount).toThrow(/forEachEntity/);
 	});
 
+	// contract: QUERY-6
 	it("entityCount throws on a query carrying a notSparse term", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -414,6 +418,7 @@ describe("ECS sparse query integration", () => {
 		expect(() => q.forEachArchetype(() => {})).toThrow(/forEachEntity/);
 	});
 
+	// contract: QUERY-6
 	it("archetypeCount throws on a sparse-derived query", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);

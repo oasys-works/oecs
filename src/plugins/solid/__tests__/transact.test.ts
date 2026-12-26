@@ -8,6 +8,7 @@ import { solid } from "../index";
 function makeWorld(granularity: "entity" | "archetype") {
 	let failSettle = false;
 	const world = ECS.create({
+		deterministic: true,
 		plugins: [
 			snapshots(),
 			solid(),
@@ -57,6 +58,7 @@ function makeWorld(granularity: "entity" | "archetype") {
 
 describe("solid views across a rolled-back frame", () => {
 	for (const granularity of ["entity", "archetype"] as const) {
+		// contract: SOLID-8
 		it(`${granularity} granularity: a view that already published goes back with the world`, () => {
 			const w = makeWorld(granularity);
 			const before = w.read();
@@ -72,6 +74,23 @@ describe("solid views across a rolled-back frame", () => {
 			expect(w.read().cells).toEqual([10, undefined, 3]);
 			expect(w.read().one).toBe(10);
 			expect(w.read().keys).toHaveLength(3);
+		});
+
+		// contract: SOLID-8
+		it(`${granularity} granularity: a restore reaches every view`, () => {
+			const w = makeWorld(granularity);
+			const before = w.read();
+			const save = w.world.snapshots.capture();
+			w.frame(false, (ctx) => {
+				ctx.setField(w.ids[0], w.P, "x", 10);
+				ctx.commands.despawn(w.ids[1]);
+				ctx.commands.spawn(w.P({ x: 4 }));
+			});
+			expect(w.read()).not.toEqual(before);
+			w.world.snapshots.restore(save);
+			expect(w.read()).toEqual(before);
+			w.frame(false, () => {});
+			expect(w.read()).toEqual(before);
 		});
 
 		it(`${granularity} granularity: a host write after the rollback is published`, () => {

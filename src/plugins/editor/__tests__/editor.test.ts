@@ -297,6 +297,7 @@ describe("Editor, undo is only another command on the bus", () => {
 });
 
 describe("Editor, an empty transaction is a no-op", () => {
+	// contract: EDITOR-7
 	it("records no undo entry and does not wipe the redo stack", () => {
 		const { world, Cell, editor } = setup();
 		let id: EntityID | undefined;
@@ -339,6 +340,7 @@ describe("Editor, pendingField self-resolves once the channel catches up", () =>
 });
 
 describe("Editor, an aborted transaction leaves no trace (the shadow-poisoning regression)", () => {
+	// contract: EDITOR-6
 	it("pendingField reflects the committed value, and the next setField's undo restores the true old value", () => {
 		const { world, Cell, editor } = setup();
 		let id: EntityID | undefined;

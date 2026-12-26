@@ -176,6 +176,7 @@ describe("Structural changes mid-system are properly deferred", () => {
 		}
 	});
 
+	// contract: DEFER-1
 	it("chain of 3 systems: sys1 adds C, sys2+sys3 query C, should not find it until next update", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);

@@ -68,6 +68,7 @@ afterEach(() => {
 
 describe("SAFE-107 a view ends with its owner", () => {
 	for (const kind of KINDS) {
+		// contract: SOLID-6, SOLID-11
 		it(`${kind}: ends when its root ends`, () => {
 			const { Health, write, open } = makeWorld();
 			const asked = asks(Health.id);
@@ -80,6 +81,7 @@ describe("SAFE-107 a view ends with its owner", () => {
 			expect(asked().at(-1)).toEqual(OFF);
 		});
 
+		// contract: SOLID-11
 		it(`${kind}: ends once and is made once when its effect runs again`, () => {
 			const { Health, write, open } = makeWorld();
 			const asked = asks(Health.id);
@@ -168,6 +170,7 @@ describe("SAFE-107 a view ends with its owner", () => {
 		expect(ecs.getField(e, Other, "hp")).toBe(4);
 	});
 
+	// contract: SOLID-7
 	it("a view that its owner ends while it is made projects no other row", () => {
 		const { ecs, Health, write } = makeWorld();
 		ecs.spawnBundle(Health({ hp: 5 }));
@@ -285,6 +288,7 @@ describe("SAFE-107 a view that ends in the middle of a publish", () => {
 					["all of them", [0, 1, 2, 3, 4]]
 				] as const) {
 					const where = oneComponent ? "one component" : "two components";
+					// contract: SOLID-7
 					it(`${granularity}, ${where}: ${how} ends ${name}`, () => {
 						const s = scenario(granularity, how, 2, ends, oneComponent);
 						s.frame(10);
@@ -310,6 +314,7 @@ describe("SAFE-107 a view that ends in the middle of a publish", () => {
 		}
 	}
 
+	// contract: SOLID-7
 	it("a view that ends itself for a row that arrives projects no other row", () => {
 		const { ecs, Health, run } = makeWorld();
 		let runs = 0;
@@ -325,6 +330,33 @@ describe("SAFE-107 a view that ends in the middle of a publish", () => {
 		expect(runs).toBe(2);
 	});
 
+	// contract: SOLID-7
+	it("a view that ends itself for a row of a column write projects no other row", () => {
+		const { ecs, Health, run } = makeWorld();
+		ecs.spawnBundle(Health({ hp: 5 }));
+		const query = ecs.query(Health);
+		let runs = 0;
+		let armed = false;
+		const view = ecs.solid.component(Health, (row) => {
+			runs++;
+			if (armed) view.dispose();
+			return row.field("hp");
+		});
+		run(() => {});
+		const writeAll = () =>
+			run((ctx) =>
+				query.forEachColumns((cols, n) => void cols.ticksMut(Health).fill(ctx.changeTick, 0, n))
+			);
+		runs = 0;
+		writeAll();
+		expect(runs).toBe(2);
+		armed = true;
+		runs = 0;
+		writeAll();
+		expect(runs).toBe(1);
+	});
+
+	// contract: SOLID-7
 	it("a singleton that a projection ends publishes nothing", () => {
 		const { ecs, Health, Other, e, write } = makeWorld();
 		let armed = false;

@@ -72,6 +72,7 @@ async function attach(world: ReturnType<typeof integrateWorld>, count: number) {
 }
 
 describe.each(BACKINGS)("a parallel system on the %s backing", (backing) => {
+	// contract: STORE-1, STORE-13, WORKER-9, WORKER-10
 	it.each([1, 2, 4])("leaves the sequential state hash across %i worker(s)", async (count) => {
 		const sequential = integrateWorld(backing, true, "integrateI32");
 		for (let frame = 0; frame < 4; frame++) sequential.ecs.update(DT);

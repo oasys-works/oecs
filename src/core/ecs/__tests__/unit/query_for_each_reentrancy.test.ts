@@ -27,6 +27,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
+import { or } from "../../query_terms";
 import { Store } from "../../store";
 import type { EntityID } from "../../entity";
 import type { ArchetypeView } from "../../archetype";
@@ -39,6 +40,7 @@ function getStore(world: ECS): Store {
 }
 
 describe("Query.forEachArchetype re-entrancy", () => {
+	// contract: QUERY-9
 	it("nested count() after a 1→0 crossing does not skip a still-non-empty archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -90,6 +92,7 @@ describe("Query.forEachArchetype re-entrancy", () => {
 		for (const a of startNonEmpty) expect(visited.has(a)).toBe(true);
 	});
 
+	// contract: QUERY-9
 	it("nested forEachArchetype after a 0→non-zero crossing does not spuriously visit a freshly-filled archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -177,5 +180,28 @@ describe("Query.forEachArchetype re-entrancy", () => {
 		expect(visits).toBe(2); // both archetypes, visited once each
 		expect(destroyed).toBe(true);
 		expect(q.entityCount).toBe(2);
+	});
+
+	// contract: QUERY-9
+	it("a walk with a where() term keeps its archetypes through a nested walk", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const A = world.registerComponent(Tag);
+		const B = world.registerComponent(Tag);
+		const pos = () => Pos({ x: 0, y: 0 });
+		world.spawnBundle(pos());
+		const leaves = world.spawnBundle(pos(), A({ v: 0 }));
+		world.spawnBundle(pos(), B({ v: 0 }));
+
+		const q = world.query(Pos).where(or(Pos));
+		const visited: ArchetypeView[] = [];
+		q.forEachArchetype((arch) => {
+			visited.push(arch);
+			if (visited.length > 1) return;
+			world.despawn(leaves);
+			q.forEachArchetype(() => {});
+		});
+		expect(visited.length).toBe(3);
+		expect(new Set(visited).size).toBe(3);
 	});
 });

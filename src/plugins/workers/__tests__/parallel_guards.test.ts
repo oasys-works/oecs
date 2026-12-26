@@ -311,6 +311,21 @@ describe("workers.attach", () => {
 		expect(caught).toBe(ECS_ERROR.WORKERS_NEED_SHARED_BACKING);
 	});
 
+	// contract: WORKER-3
+	it("refuses a host that can't block, before it starts a thread", async () => {
+		const { ecs } = buildWorld({ entities: 16, backing: "shared" });
+		const real = Atomics.wait;
+		Atomics.wait = (() => {
+			throw new TypeError("Atomics.wait cannot be called in this context");
+		}) as typeof Atomics.wait;
+		const attached = ecs.workers.attach({ count: 1, workerUrl: WORKER_URL });
+		Atomics.wait = real;
+		await expect(attached).rejects.toMatchObject({
+			category: ECS_ERROR.WORKERS_HOST_CANNOT_PARK
+		});
+		expect(ecs.workers.pool).toBeNull();
+	});
+
 	it("refuses a second pool on one world", async () => {
 		const world = buildWorld({ entities: 16, backing: "shared" });
 		pools.push(await world.ecs.workers.attach({ count: 1, workerUrl: WORKER_URL }));
@@ -358,6 +373,7 @@ describe("workers.attach", () => {
 });
 
 describe("a kernel that throws", () => {
+	// contract: WORKER-25
 	it("names the worker and the export, and the world runs the next frame", async () => {
 		const world = buildWorld({ entities: 256, backing: "shared" });
 		const { ecs, Pos, Vel } = world;

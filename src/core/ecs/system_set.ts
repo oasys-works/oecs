@@ -1,17 +1,9 @@
 /***
- * System set and ordering vocabulary. What a caller writes into `addSystems`
- * and `configureSet`.
+ * System sets and entries. What a caller passes to `addSystems` and
+ * `configureSet`.
  *
- * This file owns the `SystemSet` handle, the entry and ordering records, and
- * the one predicate that tells a set apart from a system descriptor. It owns
- * no state and no lookup. The schedule holds the tables that read these
- * records, `_conditionsBySet` and `_orderingBySet`, and `schedule_plan.ts`
- * expands the ordering into edges.
- *
- * It is separate from `system.ts` because that file owns what a system *is*,
- * its id, its access declaration and its descriptor, and this file owns how
- * several systems are grouped and ordered against each other. A set never
- * reaches the store, so it needs none of the access typing.
+ * `schedule.ts` keeps the conditions and the order of each set, and
+ * `schedule_plan.ts` turns the order into edges between systems.
  ***/
 
 import type { RunCondition } from "./run_condition";
@@ -67,8 +59,7 @@ export interface SystemEntry {
 	set?: SystemSet | readonly SystemSet[];
 }
 
-/** A `SystemOrderingTarget` is a set iff it is not a system descriptor. A
- * descriptor always carries `id`, a set never does. A backend system has no `fn`. */
+// contract: SYSTEM-10
 export function isSystemSet(target: SystemOrderingTarget): target is SystemSet {
 	return !("id" in target);
 }

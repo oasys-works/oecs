@@ -217,6 +217,7 @@ describe("rules 1 and 2, the hash of each tick", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-17
 	it("throws at the first tick that differs, and names both hashes", () => {
 		const live = record(plain, session);
 		const log = live.recorder.snapshotLog();
@@ -241,6 +242,7 @@ describe("rules 1 and 2, the hash of each tick", () => {
 		expect(replay(plain, changed, () => ({ hash: false })).result.stateHashes).toEqual([]);
 	});
 
+	// contract: COMMAND-32
 	it("refuses a world that is not deterministic, and has not touched it", () => {
 		const log = record(plain, session).recorder.log();
 		for (const hash of [undefined, true]) {
@@ -288,6 +290,7 @@ describe("rules 1 and 2, the hash of the startup", () => {
 		expect(startupHash(live)).toBe(started);
 	});
 
+	// contract: COMMAND-17
 	it("is compared before the first beforeTick, and names both hashes", () => {
 		for (const updates of [0, 2]) {
 			const live = record(seeded(5), (w) => {
@@ -459,6 +462,7 @@ describe("rules 4 to 6, an update that throws", () => {
 		w.tick(0.03);
 	};
 
+	// contract: COMMAND-18
 	it("has its own entry, marked and with the hash of the world that it left", () => {
 		let left = 0;
 		const live = record(failing(true), (w) => {
@@ -497,6 +501,7 @@ describe("rules 4 to 6, an update that throws", () => {
 		}));
 	});
 
+	// contract: COMMAND-26
 	it("a hash that throws does not hide the error of the system", () => {
 		const w = build(failing(true));
 		w.start();
@@ -527,11 +532,34 @@ describe("rules 4 to 6, an update that throws", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-17
 	it("throws when the update does not throw in the replay", () => {
 		const live = record(failing(true), session("update"));
 		expect(diverges(failing(false), live)).toContain("tick 1 ");
 	});
 
+	// contract: COMMAND-17
+	it("names the command that differs, also when the recorded update threw", () => {
+		const config = (extra: boolean): Config => ({
+			deterministic: false,
+			setup: (w) => {
+				let n = 0;
+				w.system(UPDATE, () => {
+					if (++n === 1 && extra) spawnP(w, 3);
+					if (n === 2) throw new Error("once");
+				});
+			}
+		});
+		const live = record(config(false), (w) => {
+			w.start();
+			w.tick();
+			expect(() => w.tick()).toThrow("once");
+		});
+		matches(config(false), live);
+		expect(diverges(config(true), live)).toContain("queued a spawn command");
+	});
+
+	// contract: COMMAND-17
 	it("lets the error of another update out", () => {
 		const live = record({}, (w) => {
 			w.start();
@@ -557,6 +585,7 @@ describe("rules 4 to 6, an update that throws", () => {
 		matches({}, live);
 	});
 
+	// contract: COMMAND-18
 	it("gives an entry to an update without a drain", () => {
 		const config: Config = { schedules: [PRE_STARTUP] };
 		const live = record(config, (w) => {
@@ -568,6 +597,52 @@ describe("rules 4 to 6, an update that throws", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-19, COMMAND-21
+	it("an update inside an update has no entry of its own", () => {
+		for (const schedules of [undefined, [PRE_STARTUP, PRE_UPDATE, POST_UPDATE]]) {
+			const config: Config = {
+				schedules,
+				setup: (w) => {
+					let nested = false;
+					w.system(UPDATE, () => {
+						if (nested) return;
+						nested = true;
+						w.ecs.update(0.25);
+						spawnP(w, 3);
+					});
+				}
+			};
+			const live = record(config, (w) => {
+				w.start();
+				setX(w, 5);
+				w.tick(0.01);
+				w.tick(0.02);
+			});
+			expect(ticks(live).map((t) => t.dt)).toEqual([0.01, 0.02]);
+			matches(config, live);
+		}
+	});
+
+	// contract: COMMAND-19
+	it("a caught error of an update inside an update does not mark the outer one", () => {
+		const config: Config = {
+			setup: (w) => {
+				let runs = 0;
+				w.system(UPDATE, () => {
+					if (++runs === 2) throw new Error("inner");
+					if (runs === 1) expect(() => w.ecs.update(0.25)).toThrow("inner");
+				});
+			}
+		};
+		const live = record(config, (w) => {
+			w.start();
+			w.tick();
+		});
+		expect(ticks(live).map((t) => t.failed)).toEqual([undefined]);
+		matches(config, live);
+	});
+
+	// contract: COMMAND-7
 	it("keeps the commands behind the one that threw for the next drain", () => {
 		const config: Config = {
 			setup: (w) => {
@@ -598,6 +673,43 @@ describe("rules 4 to 6, an update that throws", () => {
 	});
 });
 
+describe("an update that throws, with commands of the simulation", () => {
+	// contract: COMMAND-7
+	it("keeps the ones behind the one that threw for the next drain", () => {
+		const config: Config = {
+			setup: (w) => {
+				let armed = true;
+				w.ecs.observe(w.Seen, {
+					onAdd: () => {
+						if (!armed) return;
+						armed = false;
+						throw new Error("in the drain");
+					}
+				});
+				let done = false;
+				w.system(UPDATE, () => {
+					if (done) return;
+					done = true;
+					w.queue.spawn([spawnEntry(w.Seen, { n: 1 })]).push({ kind: "flush" });
+					setX(w, 9);
+				});
+			}
+		};
+		const live = record(config, (w) => {
+			w.start();
+			w.tick();
+			expect(() => w.ecs.update(DT)).toThrow("in the drain");
+			w.tick();
+		});
+		expect(ticks(live).map((t) => t.commands.map((c) => c.kind))).toEqual([
+			[],
+			["spawn", "flush"],
+			["set_field"]
+		]);
+		matches(config, live);
+	});
+});
+
 describe("rule 7, each drain gets its own commands", () => {
 	const both = [PRE_STARTUP, PRE_UPDATE, POST_UPDATE];
 
@@ -612,6 +724,7 @@ describe("rule 7, each drain gets its own commands", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-6
 	it("applies what onSpawned queued in the second drain", () => {
 		const config: Config = { schedules: both };
 		const live = record(config, (w) => {
@@ -624,6 +737,7 @@ describe("rule 7, each drain gets its own commands", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-20
 	it("does not move a command over the systems between two drains", () => {
 		const config: Config = {
 			schedules: both,
@@ -648,6 +762,7 @@ describe("rule 7, each drain gets its own commands", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-20
 	it("keeps the drains of startup apart", () => {
 		const config: Config = {
 			schedules: [PRE_STARTUP, POST_STARTUP, PRE_UPDATE],
@@ -674,6 +789,7 @@ describe("rule 7, each drain gets its own commands", () => {
 		diverges({ schedules: [PRE_UPDATE] }, live);
 	});
 
+	// contract: COMMAND-1
 	it("replays the ring in the drain that read it, after the typed queue", () => {
 		const config: Config = { ring: true };
 		const live = record(config, (w) => {
@@ -771,8 +887,22 @@ describe("rule 8, commands that the simulation queues", () => {
 		matches({}, live);
 	});
 
+	// contract: COMMAND-6, COMMAND-21, COMMAND-30
 	it.each(Object.keys(sources))("%s", (name) => {
 		const config: Config = { setup: (w) => sources[name](w, three) };
+		const live = record(config, session);
+		expect(live.state().filter((s) => s.includes(" 3 0")).length).toBe(1);
+		matches(config, live);
+	});
+
+	// contract: COMMAND-21
+	it("an onAdd observer of what exists, added from outside", () => {
+		const config: Config = {
+			setup: (w) => {
+				w.ecs.spawnBundle(w.P({ x: 1, y: 0 }));
+				w.ecs.observe(w.P, { yieldExisting: true, onAdd: once(three)(w) });
+			}
+		};
 		const live = record(config, session);
 		expect(live.state().filter((s) => s.includes(" 3 0")).length).toBe(1);
 		matches(config, live);
@@ -808,6 +938,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-21
 	it("an onRemoved hook is the simulation, also when the host removes the system", () => {
 		const config: Config = {
 			setup: (w) => {
@@ -852,6 +983,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		}));
 	});
 
+	// contract: COMMAND-21
 	it.each([PRE_UPDATE, UPDATE, null])(
 		"without hashes, a command of the simulation must come in the same drain (%s)",
 		(phase) => {
@@ -893,6 +1025,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		expect(diverges(config, live)).toContain("did not queue the spawn");
 	});
 
+	// contract: COMMAND-17
 	it("without hashes, a queue that this world does not drain is an error", () => {
 		const live = record({ deterministic: false }, (w) => w.start());
 		const twin = build({ deterministic: false }, true);
@@ -905,6 +1038,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		);
 	});
 
+	// contract: COMMAND-21
 	it("a hook of another plugin is outside", () => {
 		for (const kind of ["settle", "structural"] as const) {
 			const make = (sink?: HostCommandSink) => {
@@ -947,6 +1081,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		}
 	});
 
+	// contract: COMMAND-21
 	it("a callback of an outside spawn is outside, also when it spawns", () => {
 		const live = record({}, (w) => {
 			w.start();
@@ -965,6 +1100,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		matches({}, live);
 	});
 
+	// contract: COMMAND-21
 	it("keeps the order of the two sides in one drain", () => {
 		const config: Config = {
 			setup: (w) => void w.system(UPDATE, () => void w.queue.setField(w.ids()[0], w.P, "x", 500))
@@ -980,6 +1116,7 @@ describe("rule 8, commands that the simulation queues", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-21
 	it("throws when the replay queues another value, one less or one more", () => {
 		const from = (n: number, x: number): Config => ({
 			setup: (w) => {
@@ -1009,6 +1146,56 @@ describe("rule 8, commands that the simulation queues", () => {
 		}
 	});
 
+	// contract: COMMAND-22
+	it("refuses a command that comes through the ring during a replay", () => {
+		const live = record({ ring: true, deterministic: false }, session);
+		const message = diverges({ ring: true, deterministic: false }, live, (twin) => ({
+			beforeTick: (_tick, index) => {
+				if (index !== 1) return;
+				const { view, header } = twin.ecs.columnStore;
+				const codec = ringSetFieldCodec(twin.P, "x");
+				const eid = twin.ids()[0];
+				const bytes = codec.encode({ kind: "set_field", eid, def: twin.P, field: "x", value: 4 });
+				pushCommand(view, header.commandRingOff, 1, bytes);
+			}
+		}));
+		expect(message).toContain("tick 1 ");
+	});
+
+	// contract: COMMAND-22
+	it("refuses a command that beforeTick queues for an update without a drain", () => {
+		const config: Config = { deterministic: false, schedules: [PRE_STARTUP] };
+		const live = record(config, session);
+		const message = diverges(config, live, (twin) => ({
+			beforeTick: (_tick, index) => void (index === 2 && setX(twin, 1))
+		}));
+		expect(message).toContain("came from outside the simulation");
+	});
+
+	// contract: COMMAND-22
+	it("refuses a command that a hook of another plugin queues between two drains", () => {
+		const config: Config = {
+			deterministic: false,
+			schedules: [PRE_STARTUP, PRE_UPDATE, POST_UPDATE],
+			setup: (w) => {
+				w.ecs.observe(w.Seen, { onAdd: () => {} });
+				let armed = w.replaying;
+				w.ecs["_store"].addStructuralHook(() => {
+					if (!armed || w.ids().length === 0) return;
+					armed = false;
+					setX(w, 4);
+				});
+			}
+		};
+		const live = record(config, (w) => {
+			w.start();
+			w.queue.spawn([spawnEntry(w.Seen, { n: 1 })]);
+			w.tick();
+		});
+		expect(diverges(config, live)).toContain("came from outside the simulation");
+	});
+
+	// contract: COMMAND-10
 	it("replays the edits of an editor, from outside and from a system", () => {
 		const config: Config = {
 			setup: (w) => {
@@ -1052,6 +1239,29 @@ describe("rule 8, commands that the simulation queues", () => {
 			w.tick();
 		});
 		matches({}, outside);
+	});
+
+	it("replays an observer that clears the queue in the flush before an edit", () => {
+		const config: Config = {
+			setup: (w) => {
+				const editor = new Editor(w.queue, (e, def, field) => w.ecs.tryGetField(e, def, field));
+				w.ecs.observe(w.Seen, { onAdd: () => void w.queue.clear() });
+				let done = false;
+				w.system(UPDATE, () => {
+					if (done) return;
+					done = true;
+					w.queue.spawn([spawnEntry(w.Seen, { n: 1 })]);
+					editor.setField(w.ids()[0], w.P, "x", 7);
+					spawnP(w, 8);
+				});
+			}
+		};
+		const live = record(config, (w) => {
+			w.start();
+			for (let i = 0; i < 3; i++) w.tick();
+		});
+		expect(ticks(live).flatMap((t) => t.commands.map((c) => c.kind))).toEqual(["spawn", "flush"]);
+		matches(config, live);
 	});
 
 	it("counts the commands that a system drops with clear()", () => {
@@ -1099,6 +1309,7 @@ describe("rule 9, a restore while recording", () => {
 		expect(ticks(live).length).toBe(2);
 	});
 
+	// contract: COMMAND-23
 	it("goes back to the point of the save, and goes on from there", () => {
 		const live = record({}, (w) => {
 			w.start();
@@ -1135,6 +1346,7 @@ describe("rule 9, a restore while recording", () => {
 		matches({}, live);
 	});
 
+	// contract: COMMAND-23
 	it("does not take a save of a dropped path for a point with the same tick", () => {
 		const session = (saves: Uint8Array[]) => (w: World) => {
 			w.start();
@@ -1161,6 +1373,7 @@ describe("rule 9, a restore while recording", () => {
 		}));
 	});
 
+	// contract: COMMAND-24
 	it("marks the entry after any other save, and needs beforeTick there", () => {
 		const other = record({}, (w) => {
 			w.start();
@@ -1217,6 +1430,7 @@ describe("rule 9, a restore while recording", () => {
 		expect(recorded).toBe(plain);
 	});
 
+	// contract: COMMAND-25
 	it("takes a save that is loaded before startup() as a part of the world", () => {
 		const other = record({}, (w) => {
 			w.start();
@@ -1236,6 +1450,7 @@ describe("rule 9, a restore while recording", () => {
 		expect(diverges({}, live)).toContain("the startup of the log");
 	});
 
+	// contract: COMMAND-25
 	it("does not take a save from before or inside startup() for a point", () => {
 		const live = record({}, (w) => {
 			const early = w.ecs.snapshots.capture();
@@ -1247,6 +1462,7 @@ describe("rule 9, a restore while recording", () => {
 		expect(ticks(live).map((t) => t.restored)).toEqual([undefined, true]);
 	});
 
+	// contract: COMMAND-23
 	it("drops the commands of the simulation that waited at the save", () => {
 		const live = record(spawner, (w) => {
 			w.start();
@@ -1262,6 +1478,64 @@ describe("rule 9, a restore while recording", () => {
 		matches(spawner, live);
 	});
 
+	// contract: COMMAND-23
+	it("drops them also in a world that is not deterministic", () => {
+		const live = record(spawner, (w) => {
+			w.start();
+			w.tick(0.03);
+			const save = w.ecs.snapshots.capture();
+			w.tick(0.01);
+			w.ecs.snapshots.restore(save);
+			w.tick(0.01);
+			w.tick(0.02);
+		});
+		const config = { ...spawner, deterministic: false };
+		const { twin } = replay(config, live.recorder.log(), () => ({ hash: false }));
+		expect(twin.state().length).toBe(live.state().length);
+	});
+
+	// contract: COMMAND-23
+	it("flushes the commands of an observer that wait when it loads", () => {
+		const config: Config = {
+			setup: (w) => {
+				w.ecs.observe(w.P, {
+					granularity: "entity",
+					access: { exclusive: true } as never,
+					onSet: (_e, ctx) => {
+						if (w.ecs.entityCount < 5) ctx.commands.spawn(w.P({ x: 30, y: 0 }));
+					}
+				});
+			}
+		};
+		const live = record(config, (w) => {
+			w.start();
+			w.tick();
+			setX(w, 5);
+			w.tick();
+			w.ecs.flush();
+			const save = w.ecs.snapshots.capture();
+			w.tick();
+			w.ecs.snapshots.restore(save);
+			w.tick();
+		});
+		expect(ticks(live)[2].rewound).toBe(true);
+		matches(config, live);
+	});
+
+	// contract: COMMAND-24
+	it("a restore of any other save needs beforeTick, also without hashes", () => {
+		const live = record({}, (w) => {
+			w.start();
+			w.tick();
+			w.ecs.snapshots.restore(w.ecs.snapshots.capture().slice());
+			w.tick();
+		});
+		expect(ticks(live)[1].restored).toBe(true);
+		const message = diverges({}, live, () => ({ hash: false }));
+		expect(message).toContain("Pass beforeTick");
+	});
+
+	// contract: COMMAND-23
 	it("gives changed() the same answer as after the restore", () => {
 		const config: Config = {
 			setup: (w) => {
@@ -1323,6 +1597,7 @@ describe("rule 9, a restore while recording", () => {
 		matches(config, live);
 	});
 
+	// contract: COMMAND-12
 	it("keeps the mark when the transact that would carry it throws", () => {
 		const file = record({}, (w) => (w.start(), w.tick())).ecs.snapshots.capture();
 		const live = record({}, (w) => {
@@ -1340,6 +1615,7 @@ describe("rule 9, a restore while recording", () => {
 		expect(ticks(live).map((t) => t.restored)).toEqual([true]);
 	});
 
+	// contract: COMMAND-23
 	it("goes back to a point that itself waits for a mark", () => {
 		const file = record({}, (w) => (w.start(), spawnP(w, 3), w.tick())).ecs.snapshots.capture();
 		const live = record({}, (w) => {
@@ -1359,6 +1635,7 @@ describe("rule 9, a restore while recording", () => {
 });
 
 describe("rules 10 to 12, the log and the sink", () => {
+	// contract: COMMAND-27
 	it.each([Infinity, -Infinity, NaN, -0, 1.5])("%s comes back from JSON", (value) => {
 		const config: Config = { deterministic: false };
 		const build2 = () => {
@@ -1417,6 +1694,7 @@ describe("rules 10 to 12, the log and the sink", () => {
 		expect(twin.state()).toEqual(live.state());
 	});
 
+	// contract: COMMAND-29
 	it("calls a sink from before with the same calls", () => {
 		const calls: string[] = [];
 		const config: Config = {
@@ -1444,6 +1722,7 @@ describe("rules 10 to 12, the log and the sink", () => {
 		]);
 	});
 
+	// contract: COMMAND-29
 	it("a sink from before that forwards to a recorder gives a log that replays", () => {
 		const config: Config = {
 			sink: (recorder) => ({
@@ -1472,6 +1751,7 @@ describe("rules 10 to 12, the log and the sink", () => {
 		}
 	});
 
+	// contract: COMMAND-27
 	it("a field may have the name of the tag of a number", () => {
 		const w = build({ deterministic: false });
 		const Odd = w.ecs.registerComponent({ __number: "f64" });
@@ -1507,6 +1787,31 @@ describe("rules 10 to 12, the log and the sink", () => {
 		expect(ticks(w).map((t) => t.hash)).toEqual(w.hashes);
 	});
 
+	// contract: COMMAND-16
+	it.each(["installs one", "uninstalls itself"])(
+		"a recorder that %s in an update leaves the other one whole",
+		(what) => {
+			const w = build();
+			const second = new HostCommandRecorder();
+			const third = new HostCommandRecorder();
+			const other = installHostCommands(w.ecs, { name: "second", recorder: second });
+			let done = false;
+			w.system(UPDATE, () => {
+				if (done) return;
+				done = true;
+				if (what === "installs one") installHostCommands(w.ecs, { name: "third", recorder: third });
+				else uninstallHostCommands(w.ecs, w.queue);
+			});
+			w.start();
+			w.tick();
+			expect(second.log().ticks.map((t) => t.hash)).toEqual(w.hashes);
+			expect(ticks(w).map((t) => t.hash)).toEqual(w.hashes);
+			expect(third.log().ticks).toEqual([]);
+			uninstallHostCommands(w.ecs, other);
+		}
+	);
+
+	// contract: COMMAND-31
 	it("snapshotLog holds still while the recorder goes on", () => {
 		const config: Config = {
 			schedules: [PRE_STARTUP, POST_STARTUP, PRE_UPDATE],

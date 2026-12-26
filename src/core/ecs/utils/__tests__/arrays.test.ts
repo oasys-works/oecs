@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { bucketPush } from "../arrays";
+import { heapAfterGc } from "../../__tests__/memory_helpers";
+import { MAX_KEPT_ENTRIES, bucketPush, emptyArray } from "../arrays";
+
+describe("emptyArray", () => {
+	// contract: PRIMITIVE-9
+	it("gives back the room of a very large array", async () => {
+		const array: number[] = [];
+		const fill = (count: number): void => {
+			for (let i = 0; i < count; i++) array.push(i);
+		};
+		for (let round = 0; round < 3000; round++) {
+			fill(200);
+			emptyArray(array);
+		}
+		const before = await heapAfterGc();
+		fill(40 * MAX_KEPT_ENTRIES);
+		emptyArray(array);
+		expect(array).toEqual([]);
+		expect((await heapAfterGc()) - before).toBeLessThan(1_000_000);
+		expect(array.push(1)).toBe(1);
+	});
+});
 
 describe("bucket_push", () => {
 	//=========================================================

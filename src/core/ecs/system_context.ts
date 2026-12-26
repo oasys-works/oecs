@@ -1,22 +1,11 @@
 /***
- * Commands and SystemContext. The system-facing write surface.
+ * The context of a system. `SystemContext` is what a system body receives: reads
+ * and writes of one entity, relations, events and resources. `Commands` is the
+ * part of it that queues.
  *
- * `SystemContext` is what a system body receives. It reads and writes
- * components, sparse components, relations, events and resources for one
- * entity at a time, and it carries the change tick the write stamps.
- * `Commands` is its deferred half: every structural op it takes is applied
- * at the phase flush, never during iteration.
- *
- * These two own the receiver-implies-timing rule. `ecs.*` is immediate.
- * `ctx.commands.*` is deferred. The rule is why `Commands` exists as a
- * separate object instead of more methods on the context.
- *
- * The file holds no query machinery. A system reaches archetypes through the
- * `Query` it declared, and neither class here refers to one.
- *
- * The access parameter `A` narrows every def-taking method to the enclosing
- * system's declared surface. Its variance is load-bearing and fragile: read
- * the note above `DeclaredBundleOrDef` before changing an annotation here.
+ * `ECS` makes one for its world and `schedule.ts` passes it to each system. Both
+ * classes pass the work to `store.ts` and ask `access_check.ts` first. A query
+ * comes from `query.ts` and not from here.
  ***/
 
 import { assertDenseDef } from "./query";
@@ -123,6 +112,7 @@ export function sparseCursor<S extends ComponentSchema>(
  * outer no-op is preserved, so the variance invariant above still holds
  * (verified: the `permissiveHelper(ctx)` assertion still compiles).
  */
+// contract: ACCESS-13
 export type DeclaredBundleOrDef<D> = [D] extends [unknown]
 	? D extends ComponentDef
 		? D | { readonly def: D; readonly values: Readonly<Partial<FieldValues<SchemaOf<D>>>> }
@@ -153,10 +143,11 @@ export type DeclaredBundleOrDef<D> = [D] extends [unknown]
  * one with less is expected. The checks themselves are per-instantiation, so
  * the annotation does not weaken them.
  */
+// contract: DEFER-1
 export class Commands<out A extends SystemAccess = SystemAccess> {
 	constructor(private readonly _store: Store) {}
 
-	/** @internal Whether an add of `def` to `entityId` waits for the flush. */
+	/** @internal */
 	public hasPendingAdd(entityId: EntityID, def: ComponentDef): boolean {
 		return this._store.hasPendingAdd(entityId, def);
 	}
@@ -167,6 +158,7 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 	 *  the same phase can observe it half-built. (Same semantics as
 	 *  `ctx.commands.spawn()` followed by `ctx.commands.add`. A fully deferred
 	 *  id-reservation spawn, à la Bevy, is a separate follow-up.) */
+	// contract: DEFER-2, DEFER-3, TRACE-2
 	public spawn(...items: DeclaredBundleOrDef<A["add"]>[]): EntityID {
 		const store = this._store;
 		const adds = store.openAdds();
@@ -184,8 +176,6 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 		}
 		if (DEV) {
 			store.trace?.commandQueued("spawn", e, null);
-			// Trace each attach like `add` does, the queued adds are what the
-			// flush drains, so a sink reconstructing the frame sees all of them.
 			for (let i = 0; i < items.length; i++)
 				store.trace?.commandQueued("add", e, bundleDef(items[i]).id);
 		}
@@ -204,11 +194,8 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 		def: D & DeclaredAdd<A, D>,
 		...values: AttachValuesArg<SchemaOf<D>>
 	): this;
+	// contract: DEFER-3, DEFER-6
 	public add(entityId: EntityID, ...items: (BundleOrDef | Record<string, number>)[]): this {
-		// (def, values) shape: a callable def followed by a values record. A
-		// bundle always carries a *callable* `def` property, so a plain record,
-		// even one whose schema has a field literally named "def" (a number
-		// there, not a function), can never be mistaken for one.
 		if (
 			items.length === 2 &&
 			typeof items[0] === "function" &&
@@ -254,9 +241,6 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
 	/** Destroy an entity (deferred). */
 	public despawn(entityId: DespawnArg<A>): this {
 		if (DEV) accessCheck.assertDespawn();
-		// The conditional argument type is `EntityID` whenever this compiles
-		// (the false branch is uninhabited). The cast recovers it for a body
-		// where `A` is still generic.
 		const id = entityId as EntityID;
 		this._store.destroyEntityDeferred(id);
 		if (DEV) this._store.trace?.commandQueued("despawn", id, null);
@@ -302,12 +286,11 @@ export class Commands<out A extends SystemAccess = SystemAccess> {
  */
 export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	public lastRunTick: number = 0;
-	/** @internal The last run of the set member that a condition reads events
-	 * for, or -1. `lastRunTick` holds the last look of the condition there. */
+	/** @internal */
 	public memberTick: number = -1;
-	/** @internal The condition of a set read events. */
+	/** @internal */
 	public memberRead: boolean = false;
-	/** @internal Dev-only: the running system, if `runIf` can skip it. */
+	/** @internal */
 	public gatedSystem: SystemDescriptor | null = null;
 
 	/** Deferred structural-command facade. */
@@ -320,9 +303,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.tick;
 	}
 
-	/** @internal Advance the change tick for the run that follows and return
-	 * the new value. The schedule calls it before each system run and before
-	 * each phase flush. Not for a system body. */
+	/** @internal */
 	public advanceChangeTick(): number {
 		return this._store.advanceChangeTick();
 	}
@@ -332,12 +313,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.changeTick;
 	}
 
-	/** @internal Copy every archetype's live row count into its descriptor.
-	 * The schedule calls it before it dispatches a system to a compute backend,
-	 * because a module reads the copy and a mutation earlier in the phase leaves
-	 * it stale. The store returns on a flag when nothing is dirty, so a phase
-	 * with no mutation pays that flag read for each dispatch. Not for a system
-	 * body, a host outside the schedule calls `ecs.publishRowCounts()`. */
+	/** @internal */
 	public publishRowCounts(): void {
 		this._store.publishRowCounts();
 	}
@@ -359,8 +335,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.isAlive(entityId);
 	}
 
-	// No sparse branch in here: V8 stops peeling a loop over this call with one,
-	// and each test then costs a third more.
+	// contract: ACCESS-9
 	public hasComponent<D extends ComponentDef<any>>(
 		entityId: EntityID,
 		def: D & HasDense<D>
@@ -368,6 +343,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.hasComponent(entityId, def);
 	}
 
+	// contract: ACCESS-9
 	public hasSparse(entityId: EntityID, def: SparseComponentDef<any>): boolean {
 		return this._store.hasSparse(entityId, def);
 	}
@@ -430,12 +406,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		}
 		const arch = this._store.resolveLiveEntity("ctx.setField", entityId);
 		const row = this._store.resolvedRow;
-		// `getColumnMut` (mutable) invokes `accessCheck.assertWrite` under DEV,
-		// so setField doesn't need a separate check.
 		const col = arch.getColumnMut(def, field, this._store.changeTick);
 		col[row] = value;
-		// Per-entity onSet: record the changed row for components with a dirty-list
-		// observer. Gated so the common no-onSet path pays nothing.
 		if (this._store.anyDirtyTracked) this._store.noteSet(def.id as number, arch, row, entityId);
 	}
 
@@ -511,10 +483,11 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 				`ctx.ref: ${componentLabel(def)} has no columns in this archetype, the entity doesn't hold it, or it is a tag (no fields to ref)`,
 				{ component: def.id, entity: entityId }
 			);
+		// contract: CHANGE-1
 		arch.changedTick[def.id] = this._store.changeTick;
 		if (this._store.anyDirtyTracked) this._store.noteSet(def.id as number, arch, row, entityId);
-		// ! safe in prod (dev guard above): accessorColumns is populated for every component with fields in this archetype
 		const ref = createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		// contract: REF-3
 		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
 		return ref;
 	}
@@ -545,8 +518,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 				`ctx.refRead: ${componentLabel(def)} has no columns in this archetype, the entity doesn't hold it, or it is a tag (no fields to ref)`,
 				{ component: def.id, entity: entityId }
 			);
-		// ! safe in prod (dev guard above): accessorColumns is populated for every component with fields in this archetype
 		const ref = createRef<SchemaOf<D>>(arch.accessorColumns[def.id]!, row);
+		// contract: REF-3
 		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
 		return ref;
 	}
@@ -592,33 +565,14 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		) as ReadonlyComponentCursor<SchemaOf<D>>;
 	}
 
-	// --- Deferred structural ops live on `ctx.commands` ---
-	// The bare `ctx.addComponent`, `ctx.removeComponent`, `ctx.disable` and
-	// `ctx.enable` duplicates were removed in 0.5.0, the same break that removed
-	// `ctx.createEntity` and `ctx.destroyEntity`. One deferred surface, one
-	// timing rule per receiver. `isDisabled` stays here. It is an immediate
-	// read, not a buffered structural op.
-
 	/** Whether `entityId` is currently disabled (immediate read). Toggling is
 	 * deferred, `ctx.commands.disable` and `ctx.commands.enable`. */
 	public isDisabled(entityId: EntityID): boolean {
 		return this._store.isDisabled(entityId);
 	}
 
-	// --- Sparse (out-of-identity) component operations ---
-	// Immediate, not deferred: a sparse add and remove causes no archetype
-	// transition and no row reallocation, so it's safe to apply mid-system.
-	// It cannot invalidate a dense query's iteration the way a structural
-	// change would. `ctx.commands` defers the same change to the phase flush.
-	//
-	// Sharp edge of the immediacy: it is not safe during `forEachEntity` over
-	// a query whose driving sparse term is the one being mutated, the immediate
-	// add and remove edits the live key array under the walk (see `forEachEntity`).
-	// Buffer such edits and apply after.
-	//
-	// Access-checked under `DEV`: both require the component in `writes`.
-
 	/** Tags take no values argument. Valued schemas require a complete one. */
+	// contract: DEFER-5
 	public addSparse<D extends SparseComponentDef<any>>(
 		entityId: EntityID,
 		def: D & DeclaredWrite<A, D>,
@@ -629,6 +583,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this;
 	}
 
+	// contract: DEFER-5
 	public removeSparse<D extends SparseComponentDef<any>>(
 		entityId: EntityID,
 		def: D & DeclaredWrite<A, D>
@@ -651,19 +606,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.sparseTickOf(def, entityId) > this.lastRunTick;
 	}
 
-	// --- Relations (sparse (relation, target) pairs) ---
-	// Immediate like the sparse ops, no archetype transition, safe mid-system.
-	// Registration is host-side (`ecs.relations.register`), so it is not mirrored
-	// here. Systems add, remove and query pairs.
-	//
-	// Access-checked under `DEV` against `relationReads` and `relationWrites`:
-	// `addRelation` and `removeRelation` require a write term, and `targetOf`,
-	// `targetsOf` and `sourcesOf` a read term (a write implies a read).
-	// `hasRelation` is unchecked, mirroring
-	// `hasComponent`. Relation ids are their own id space, the check keys the
-	// dedicated relation sets.
-
 	/** Add a `(R, tgt)` pair to `src` (exclusive replaces, multi adds). */
+	// contract: DEFER-5
 	public addRelation<D extends RelationDef>(
 		src: EntityID,
 		def: D & DeclaredRelationWrite<A, D>,
@@ -684,6 +628,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		def: D & DeclaredRelationWrite<A, D>,
 		tgt: StoredEntity
 	): this;
+	// contract: DEFER-5
 	public removeRelation(src: EntityID, def: RelationDef, tgt?: StoredEntity): this {
 		if (DEV) accessCheck.assertRelationWrite(def);
 		this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);
@@ -732,6 +677,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	}
 
 	/** Whether `src` holds any pair under `R`. */
+	// contract: ACCESS-9
 	public hasRelation(src: EntityID, def: RelationDef): boolean {
 		return this._store.requireRelations("ctx.hasRelation").hasRelation(src, def);
 	}
@@ -746,15 +692,12 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 *  phase boundary is cheaper than the earlier pattern of paying it for each
 	 *  WASM-using system in each tick. The descriptor walk is gated
 	 *  on a dirty flag, so a read-only phase skips the walk entirely. */
+	// contract: DEFER-4, BACKEND-2
 	public flush(): void {
 		this._store.flushStructural();
 		this._store.flushDestroys();
 		this._store.publishRowCounts();
 	}
-
-	// =======================================================
-	// Events
-	// =======================================================
 
 	/**
 	 * Emit an event (or a payload-less signal) onto its channel. Every reader
@@ -771,6 +714,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 */
 	public emit(key: SignalKey): void;
 	public emit<S extends EventShape<S>>(key: EventKey<S>, values: NoInfer<S>): void;
+	// contract: DEFER-5
 	public emit(key: EventKey, values?: Record<string, number>): void {
 		if (DEV && dispatchTrace.isActive()) {
 			dispatchTrace.recordEventEmit(key.description ?? "");
@@ -803,6 +747,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		const registry = this._store.requireEvents("ctx.readEvents");
 		const def = registry.defByKey(key);
 		let since = this.lastRunTick;
+		// contract: SYSTEM-8
 		if (this.memberTick !== -1) {
 			since = this.memberTick;
 			this.memberRead = true;
@@ -813,10 +758,6 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		if (DEV) this._store.trace?.eventRead(key.description ?? "", reader.length);
 		return reader;
 	}
-
-	// =======================================================
-	// Resources
-	// =======================================================
 
 	/** Read a resource (declared in `resourceReads`). The flat `ctx` surface verbs
 	 * its accessors, `getResource`, `setResource`, `removeResource` and `hasResource`,
@@ -835,6 +776,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return unsafeCast<ResourceValueOf<K>>(this._store.resources.get(key));
 	}
 
+	// contract: DEFER-5
 	public setResource<K extends ResourceKey<any>>(
 		key: K & DeclaredResourceWrite<A, K>,
 		value: ResourceValueOf<NoInfer<K>>
@@ -862,6 +804,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		this._store.resources.remove(key);
 	}
 
+	// contract: ACCESS-9
 	public hasResource<T>(key: ResourceKey<T>): boolean {
 		return this._store.resources.has(key);
 	}

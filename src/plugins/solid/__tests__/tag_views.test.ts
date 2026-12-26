@@ -34,6 +34,7 @@ const sorted = (ids: readonly EntityID[]) => [...ids].sort((a, b) => a - b);
 
 describe("SAFE-70 a view of a tag", () => {
 	for (const granularity of ["entity", "archetype"] as const) {
+		// contract: SOLID-5
 		it(`component, ${granularity}: lists the entities and projects each one with its id`, () => {
 			const { ecs, Tag, Health, run } = makeWorld();
 			const before = ecs.spawnBundle(Tag());
@@ -82,6 +83,7 @@ describe("SAFE-70 a view of a tag", () => {
 	}
 
 	for (const kind of ["Tag", "Health"] as const) {
+		// contract: SOLID-5
 		it(`singleton with no field, on ${kind}`, () => {
 			const w = makeWorld();
 			const def = w[kind] as typeof w.Tag;

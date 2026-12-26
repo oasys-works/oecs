@@ -1,18 +1,10 @@
 /***
- * The query term vocabulary, and the record that carries every term outside
- * the dense component mask.
+ * The terms of a query that are not in its component mask: the record that holds
+ * them, and the filter that asks all terms about one archetype.
  *
- * A dense term sets a bit in the component mask and picks the archetypes.
- * Every other term rides in one `QueryTerms` record, leaves the mask alone,
- * and lets a derived query share the parent's live archetype list.
- *
- * `and`, `or` and `not` build a nested `ArchetypeTerm` for `Query.where`.
- * They are functionally complete over archetype membership, thus no fourth
- * connective exists and none is coming.
- *
- * This file holds no iteration. A function here runs once per derive, on a
- * query cache miss, and `ArchetypeFilter` once per run of rows that share an
- * archetype. `query.ts` owns the rows.
+ * `and`, `or` and `not` build the expressions for `Query.where`. `query.ts` derives
+ * a record for each new query, and `store.ts` and the relations plugin read it when
+ * they walk entities.
  ***/
 
 import type { Archetype } from "./archetype";
@@ -22,18 +14,10 @@ import type { RelationDef } from "./relation";
 import type { BitSet } from "../../type_primitives";
 import { componentDebugName } from "./debug_names";
 
-// Frozen empty sparse-term list, shared by every dense-only Query so the
-// common path allocates no per-query arrays.
 const NO_SPARSE_TERMS: readonly SparseComponentID[] = Object.freeze([]);
 
-// Frozen empty optional-term list, shared by every Query without an optional
-// fetch term, same zero-alloc rationale as NO_SPARSE_TERMS.
 const NO_OPTIONAL_TERMS: readonly ComponentID[] = Object.freeze([]);
 
-// Frozen empty relation-wildcard-term list, shared by every Query without a
-// `(R, *)` term, same zero-alloc rationale. These lists exist only for the
-// `DEV` `relationReads` access check (`_assertRelationAccess`). The driver
-// reads the relation's backing sparse id off `sparseIncludes`, never this.
 const NO_RELATION_TERMS: readonly RelationDef[] = Object.freeze([]);
 
 /** The non-dense query terms, carried as one frozen record.
@@ -74,23 +58,17 @@ export interface ArchetypeTerm {
 	/** Names the term in a dev refusal. Diagnostics only, never a cache key. */
 	readonly name: string;
 	/** True when an archetype whose component mask is `mask` belongs. */
+	// contract: QUERY-8
 	matches(mask: BitSet): boolean;
 }
 
-/** The terms of a query that declares no archetype term. Shared, so the
- * common path allocates nothing. */
 const NO_ARCHETYPE_TERMS: readonly ArchetypeTerm[] = Object.freeze([]);
-
-// ── Archetype expressions ──────────────────────────────────────
 
 /** One operand of `and`, `or` or `not`. A component definition is a leaf, and
  * holding it is the whole question. Any `ArchetypeTerm` is a node, which is
  * how one combinator nests inside another. */
 export type ArchetypeExpr = ComponentDef<any> | ArchetypeTerm;
 
-// A definition is callable and a term is a plain object, so one `typeof`
-// separates a leaf from a node. Resolving the matcher once at build time keeps
-// the per-archetype call a direct closure call, not a branch per operand.
 function exprMatcher(e: ArchetypeExpr): (mask: BitSet) => boolean {
 	if (typeof e === "function") {
 		const cid = e.id as number;
@@ -99,8 +77,6 @@ function exprMatcher(e: ArchetypeExpr): (mask: BitSet) => boolean {
 	return (mask: BitSet): boolean => e.matches(mask);
 }
 
-// The short label, not `componentLabel`. An expression name nests, so the id
-// suffix would repeat at every leaf and bury the shape the reader wants.
 function exprName(e: ArchetypeExpr): string {
 	if (typeof e === "function") return componentDebugName(e) ?? `component ${e.id as number}`;
 	return e.name;
@@ -124,6 +100,7 @@ export function and(...terms: ArchetypeExpr[]): ArchetypeTerm {
 			for (let i = 0; i < parts.length; i++) {
 				if (!parts[i](mask)) return false;
 			}
+			// contract: QUERY-14
 			return true;
 		}
 	};
@@ -140,6 +117,7 @@ export function or(...terms: ArchetypeExpr[]): ArchetypeTerm {
 			for (let i = 0; i < parts.length; i++) {
 				if (parts[i](mask)) return true;
 			}
+			// contract: QUERY-14
 			return false;
 		}
 	};
@@ -156,42 +134,26 @@ export function not(...terms: ArchetypeExpr[]): ArchetypeTerm {
 		name,
 		matches(mask: BitSet): boolean {
 			for (let i = 0; i < parts.length; i++) {
+				// contract: QUERY-13
 				if (parts[i](mask)) return false;
 			}
+			// contract: QUERY-14
 			return true;
 		}
 	};
 }
 
 export interface QueryTerms {
-	/** Sparse membership a matched entity must hold. Also carries the backing
-	 * sparse id of each `(R, *)` relation term, which is how the wildcard
-	 * reuses the sparse-match driver unchanged. */
 	readonly sparseIncludes: readonly SparseComponentID[];
-	/** Sparse membership a matched entity must not hold. */
 	readonly sparseExcludes: readonly SparseComponentID[];
-	/** Fetch-if-present terms. Does not narrow the matched set. Authorizes
-	 * `getOptionalColumnRead` under `DEV`. */
 	readonly optionalTerms: readonly ComponentID[];
-	/** Include disabled rows. Widens the iteration bound from the enabled
-	 * count to the total count. */
 	readonly includesDisabled: boolean;
-	/** `(R, *)` terms, recorded for the `DEV` `relationReads` access check
-	 * alone. The driver reads the backing sparse id off `sparseIncludes`. */
 	readonly relationIncludes: readonly RelationDef[];
 	readonly relationExcludes: readonly RelationDef[];
-	/** Depth-ordering term. Reorders the matched entities, parents first. */
 	readonly hierarchyTerm: HierarchyTerm | null;
-	/** Archetype-level terms a plugin contributed. Narrows the matched set
-	 * without touching the dense mask, so the derived query still shares the
-	 * parent's live archetype list and the narrowing happens at the rebuild.
-	 * Empty for every query the core builds. */
 	readonly archetypeTerms: readonly ArchetypeTerm[];
 }
 
-/** The terms of a query that declares none. Shared by every dense-only query,
- * so the common path allocates nothing and `_carryNondense` compares one
- * reference. Frozen: a mutation here would reach every such query. */
 export const NO_TERMS: QueryTerms = Object.freeze({
 	sparseIncludes: NO_SPARSE_TERMS,
 	sparseExcludes: NO_SPARSE_TERMS,
@@ -203,16 +165,7 @@ export const NO_TERMS: QueryTerms = Object.freeze({
 	archetypeTerms: NO_ARCHETYPE_TERMS
 });
 
-/** Build the terms for a derived query.
- *
- * The result never equals `NO_TERMS`, and `_carryNondense` depends on that.
- * Every caller adds a term and none removes one, so a derive always widens the
- * record. The zero-argument forms (`optional()`, `and()`) return the
- * receiver before they reach here, which is what keeps the rule true. A future
- * term that can be removed breaks it, and must collapse an emptied record back
- * to `NO_TERMS` here.
- *
- * Cold path: one call per cache miss on a derive, never per row. */
+// contract: QUERY-5
 export function deriveTerms(base: QueryTerms, patch: Partial<QueryTerms>): QueryTerms {
 	return Object.freeze({
 		sparseIncludes: patch.sparseIncludes ?? base.sparseIncludes,
@@ -230,14 +183,12 @@ const UNKNOWN = 0;
 const YES = 1;
 const NO = 2;
 
-/** Every archetype term behind one call. A walk gets no masks, so it can't
- * test some terms and forget the others. */
 export class ArchetypeFilter {
 	public readonly terms: QueryTerms;
 	private readonly _include: BitSet;
 	private readonly _exclude: BitSet | null;
 	private readonly _anyOf: BitSet | null;
-	// By archetype id. An id is never used again, and a term never changes its answer.
+	// contract: ARCH-2, QUERY-8
 	private readonly _verdicts: number[] | null;
 
 	constructor(include: BitSet, exclude: BitSet | null, anyOf: BitSet | null, terms: QueryTerms) {
@@ -248,6 +199,7 @@ export class ArchetypeFilter {
 		this._verdicts = terms.archetypeTerms.length === 0 ? null : [];
 	}
 
+	// contract: QUERY-16
 	public admits(arch: Archetype): boolean {
 		const mask = arch.mask;
 		return (
@@ -284,10 +236,6 @@ export interface HierarchyTerm {
 	readonly maxDepth: number;
 }
 
-// Append a sparse id to a term list, de-duplicating. Returns the same list
-// (no allocation) when the id is already present, so `q.and(R)`
-// twice resolves to the identical term set. Term lists are tiny (a query has
-// a handful of sparse terms at most), so the linear scan is free.
 export function appendSparse(
 	terms: readonly SparseComponentID[],
 	id: number
@@ -298,9 +246,6 @@ export function appendSparse(
 	return [...terms, id as SparseComponentID];
 }
 
-// Append a dense component id to an optional-term list, de-duplicating.
-// Same shape as `appendSparse` but in the dense ComponentID space. The lists
-// are tiny so the linear scan is free.
 export function appendOptional(terms: readonly ComponentID[], id: number): readonly ComponentID[] {
 	for (let i = 0; i < terms.length; i++) {
 		if ((terms[i] as number) === id) return terms;
@@ -308,8 +253,6 @@ export function appendOptional(terms: readonly ComponentID[], id: number): reado
 	return [...terms, id as ComponentID];
 }
 
-// Append a relation id to a `(R, *)` access-term list, de-duplicating.
-// Same shape as `appendSparse`. Tiny lists, free linear scan.
 export function appendRelation(
 	terms: readonly RelationDef[],
 	def: RelationDef

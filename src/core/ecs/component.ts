@@ -1,27 +1,9 @@
 /***
- * Component. Schema definition and phantom-typed handles.
+ * Components. The schema types, the handle of a component, and the bundle that
+ * pairs a handle with values.
  *
- * Components are defined as records mapping field names to typed array tags:
- *
- *   const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
- *   const Energy = ecs.registerComponent({ current: "i32", max: "i32" });
- *
- * Or via array shorthand (defaults to "f64"):
- *
- *   const Vel = ecs.registerComponent(["vx", "vy"] as const);
- *
- * At runtime, a ComponentDef<S> is only a ComponentID (branded number).
- * The generic S is erased but carried at compile-time, enabling
- * type-safe column access: the mutable arch.getColumnMut(Pos, "x", tick) returns
- * Float64Array, arch.getColumnMut(Energy, "current", tick) returns Int32Array.
- * The read-only arch.getColumnRead(...) returns a `ReadonlyColumn` view.
- *
- * Tag components (empty schema) participate in archetype matching
- * but store no data:
- *
- *   const Frozen = ecs.registerTag();
- *   ecs.addComponent(e, Frozen);    // no values needed
- *
+ * `component_registry.ts` makes the handles of dense components, and `store.ts`
+ * those of sparse ones.
  ***/
 
 import {
@@ -108,7 +90,6 @@ export type MutableColumnsForSchema<S extends ComponentSchema> = {
 	[K in keyof S]: TagToTypedArray[S[K]];
 };
 
-// Phantom slot carrying the schema outside the call signature (see ComponentDef).
 declare const __schema: unique symbol;
 declare const __storage: unique symbol;
 
@@ -159,7 +140,7 @@ export type SparseComponentDef<S extends ComponentSchema = ComponentSchema> = Co
 	"sparse"
 >;
 
-// Equal to STORE_DESCRIPTOR_COMPONENT_LIMIT, so no sparse id is a mask bit.
+// contract: SPARSE-1
 export const SPARSE_ID_BASE = 128;
 
 export function isSparseDef(def: ComponentHandle): def is SparseComponentDef {
@@ -170,7 +151,6 @@ export function sparseIdOf(def: SparseComponentDef): number {
 	return (def.id as number) - SPARSE_ID_BASE;
 }
 
-// The inner test drops `any`, which every branch would accept.
 export type SparseIn<D> =
 	D extends SparseComponentDef<any> ? ([D] extends [DenseComponentDef<any>] ? never : D) : never;
 
@@ -225,23 +205,8 @@ export interface ComponentRegisterOptions<K extends StorageKind = StorageKind> {
  */
 export type ComponentHandle = { readonly id: ComponentID; readonly [__storage]?: StorageKind };
 
-// ── Callable bundles ───────────────────────────────────────────
-// A `Bundle` pairs a component def with the values to write. A `BundleOrDef` is
-// therefore `Bundle | ComponentDef`, both objects now (the def is a callable),
-// so the runtime tells them apart with a `typeof === "function"` test (a bare
-// callable def vs a plain `{def, values}` bundle object).
-
-// Shared frozen empty, assignable to `Partial<FieldValues<S>>` for any S (the
-// empty object type has no index signature, so it satisfies all-optional props).
 const NO_VALUES = Object.freeze({});
 
-/**
- * Mint a callable `ComponentDef` for a freshly-registered component id. The
- * returned function produces a `Bundle` when called (`Pos({x,y})`) and carries
- * its numeric id on a non-enumerable `.id`, invisible to a spread and to `JSON`.
- * The single cast bridges the function value to the branded handle type, the
- * `.id` is installed at runtime by `defineProperty` (the branded-ID boundary).
- */
 export function createComponentDef<S extends ComponentSchema, K extends StorageKind = StorageKind>(
 	id: ComponentID
 ): ComponentDef<S, K> {
@@ -258,8 +223,6 @@ export interface Bundle<
 	K extends StorageKind = StorageKind
 > {
 	readonly def: ComponentDef<S, K>;
-	// Partial, an omitted field zero-fills at attach (`writeFields`'s `?? 0`),
-	// so a bundle need not carry every field.
 	readonly values: Partial<FieldValues<S>>;
 }
 
@@ -307,13 +270,10 @@ export function bundle<S extends ComponentSchema, K extends StorageKind>(
 	return { def, values: (values as [Partial<FieldValues<S>>?])[0] ?? NO_VALUES };
 }
 
-/** Extract the def from a `BundleOrDef`. A bare def is the callable. A bundle
- * is a plain object. */
 export function bundleDef(item: BundleOrDef): ComponentDef {
 	return typeof item === "function" ? item : item.def;
 }
 
-/** Extract the values from a `BundleOrDef` (a bare def contributes no values). */
 export function bundleValues(item: BundleOrDef): Readonly<Record<string, number>> {
 	return typeof item === "function" ? NO_VALUES : (item.values as Readonly<Record<string, number>>);
 }

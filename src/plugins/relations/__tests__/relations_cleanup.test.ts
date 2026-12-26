@@ -19,7 +19,7 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import { Store } from "../../../core/ecs/store";
-import type { EntityID } from "../../../core/ecs/entity";
+import { getEntityIndex, type EntityID } from "../../../core/ecs/entity";
 import { relations } from "../../relations";
 import { storeOnlyHost } from "../../../core/ecs/plugin";
 
@@ -66,6 +66,7 @@ describe("OnDeleteTarget = delete, cascade", () => {
 		expect(store.isAlive(child)).toBe(false);
 	});
 
+	// contract: ENTITY-17
 	it("cascades through a multi-level chain (grandparent → parent → child)", () => {
 		// child --ChildOf--> parent --ChildOf--> grandparent. Destroying the
 		// grandparent must take out the whole chain in one flush.
@@ -103,6 +104,7 @@ describe("OnDeleteTarget = delete, cascade", () => {
 		expect(store.entityCount).toBe(0);
 	});
 
+	// contract: ENTITY-17
 	it("survives a pathologically deep chain without overflowing the stack (immediate)", () => {
 		// A long exclusive ancestry: chain[i+1] --ChildOf--> chain[i], so destroying
 		// the root (chain[0]) must cascade the entire chain. The earlier immediate
@@ -145,6 +147,7 @@ describe("OnDeleteTarget = delete, cascade", () => {
 		expect(store.entityCount).toBe(1);
 	});
 
+	// contract: ENTITY-17
 	it("terminates on a delete cycle instead of looping forever", () => {
 		// a --R--> b and b --R--> a, both delete. Destroying a must take out b
 		// and stop (b's cascade reaches the already-dead a).
@@ -162,6 +165,7 @@ describe("OnDeleteTarget = delete, cascade", () => {
 		expect(store.entityCount).toBe(0);
 	});
 
+	// contract: ENTITY-10
 	it("destroys every source of a multi-target relation's dead target", () => {
 		const store = capStore();
 		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "delete" });
@@ -226,6 +230,7 @@ describe("OnDeleteTarget = clear, sources survive, link dropped", () => {
 		expect(sorted(store.relations.sourcesOf(dead, Likes))).toEqual([]);
 	});
 
+	// contract: RELATION-8
 	it("drops membership when the dead target was the source's only multi target", () => {
 		const store = capStore();
 		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "clear" });
@@ -256,6 +261,7 @@ describe("OnDeleteTarget = clear, sources survive, link dropped", () => {
 });
 
 describe("OnDeleteTarget = keep, dangling behaviour", () => {
+	// contract: RELATION-7
 	it("leaves the source alive with a dangling, safe-to-read link", () => {
 		const store = capStore();
 		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
@@ -288,7 +294,75 @@ describe("OnDeleteTarget = keep, dangling behaviour", () => {
 	});
 });
 
+describe("OnDeleteTarget = keep, a link to a dead target", () => {
+	// contract: RELATION-13
+	it.each([false, true])("can be removed, multi: %s", (multi) => {
+		const store = capStore();
+		const Targets = store.relations.registerRelation(
+			multi ? { multi: true, onDeleteTarget: "keep" } : { onDeleteTarget: "keep" }
+		);
+		const [src, tgt] = [store.createEntity(), store.createEntity()];
+		store.relations.addRelation(src, Targets, tgt);
+		store.destroyEntity(tgt);
+		store.relations.removeRelation(src, Targets, tgt);
+		expect(store.relations.targetsOf(src, Targets)).toEqual([]);
+		expect(store.relations.sourcesOf(tgt, Targets)).toEqual([]);
+		expect(store.relations.hasRelation(src, Targets)).toBe(false);
+	});
+});
+
+describe("a remove with a dead source", () => {
+	// contract: RELATION-13
+	it.each([false, true])("takes no link from the entity in its slot, multi: %s", (multi) => {
+		const store = capStore();
+		const R = store.relations.registerRelation({ multi } as { multi: true });
+		const [tgt, dead] = [store.createEntity(), store.createEntity()];
+		store.destroyEntity(dead);
+		const next = store.createEntity();
+		expect(getEntityIndex(next)).toBe(getEntityIndex(dead));
+		store.relations.addRelation(next, R, tgt);
+		try {
+			store.relations.removeRelation(dead, R);
+		} catch (error) {
+			expect(String(error)).toMatch(/not alive/);
+		}
+		expect(store.relations.targetsOf(next, R)).toEqual([tgt]);
+	});
+});
+
+describe("doomedWith", () => {
+	// contract: RELATION-20
+	it("names exactly the entities that a despawn takes, for every policy and through a ring", () => {
+		const store = capStore();
+		const register = (multi: boolean, onDeleteTarget: "delete" | "clear" | "keep") =>
+			store.relations.registerRelation(multi ? { multi, onDeleteTarget } : { onDeleteTarget });
+		const Child = register(false, "delete");
+		const Needs = register(true, "delete");
+		const Likes = register(true, "clear");
+		const Keeps = register(false, "keep");
+		const ids = Array.from({ length: 8 }, () => store.createEntity());
+		const [root, kid, grandkid, needy, fan, keeper, ring] = ids;
+		const { relations: r } = store;
+		r.addRelation(kid, Child, root);
+		r.addRelation(grandkid, Child, kid);
+		r.addRelation(needy, Needs, grandkid);
+		r.addRelation(needy, Needs, root);
+		r.addRelation(fan, Likes, root);
+		r.addRelation(keeper, Keeps, kid);
+		r.addRelation(root, Child, ring);
+		r.addRelation(ring, Child, needy);
+
+		const doomed = r.doomedWith(root);
+		expect(doomed[0]).toBe(root);
+		expect(ids.every((e) => store.isAlive(e))).toBe(true);
+		store.destroyEntity(root);
+		expect(sorted(doomed)).toEqual(sorted(ids.filter((e) => !store.isAlive(e))));
+		expect(sorted(doomed)).toEqual(sorted([root, kid, grandkid, needy, ring]));
+	});
+});
+
 describe("OnDeleteTarget, recycled slot cleanliness + mixed policies", () => {
+	// contract: ENTITY-10
 	it("a slot freed by a delete cascade comes back clean", () => {
 		const store = capStore();
 		const ChildOf = store.relations.registerRelation({ onDeleteTarget: "delete" });
@@ -305,6 +379,7 @@ describe("OnDeleteTarget, recycled slot cleanliness + mixed policies", () => {
 		expect(store.relations.targetOf(reused, ChildOf)).toBeUndefined();
 	});
 
+	// contract: RELATION-7
 	it("applies each relation's own policy when one entity is a target of several", () => {
 		const store = capStore();
 		const Del = store.relations.registerRelation({ onDeleteTarget: "delete" });
@@ -347,6 +422,7 @@ describe("OnDeleteTarget. ECS surface", () => {
 });
 
 describe("compactRelations, reverse-index reclaim under keep churn", () => {
+	// contract: RELATION-10
 	it("drops an exclusive keep relation's dead-target reverse entry", () => {
 		const store = capStore();
 		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
@@ -369,6 +445,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 		expect(store.isAlive(store.relations.targetOf(src, Targets)!)).toBe(false);
 	});
 
+	// contract: RELATION-10
 	it("drops a multi keep relation's dead-target reverse entry, leaving the forward set", () => {
 		const store = capStore();
 		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" }); // keep default
@@ -390,6 +467,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 		expect(sorted(store.relations.targetsOf(src, Likes))).toEqual(sorted([tgt, live]));
 	});
 
+	// contract: RELATION-10
 	it("leaves live-target entries alone", () => {
 		const store = capStore();
 		const Targets = store.relations.registerRelation();
@@ -401,6 +479,7 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 		expect(sorted(store.relations.sourcesOf(live, Targets))).toEqual([src as number]);
 	});
 
+	// contract: RELATION-2
 	it("is generation-precise, reclaims the dead key, keeps a recycled slot's live key", () => {
 		const store = capStore();
 		const Targets = store.relations.registerRelation({ onDeleteTarget: "keep" });
@@ -460,5 +539,28 @@ describe("compactRelations, reverse-index reclaim under keep churn", () => {
 		expect(world.relations.compact()).toBe(1);
 		expect(world.relations.sourcesOf(tgt, Targets)).toEqual([]);
 		expect(world.relations.targetOf(src, Targets)).toBe(tgt); // forward link preserved
+	});
+});
+
+describe("OnDeleteTarget = delete, an entity that two dying targets own", () => {
+	// contract: ENTITY-17
+	it.each(["at once", "in a flush"])("dies one time, %s", (when) => {
+		const store = capStore();
+		const ChildOf = store.relations.registerRelation({ onDeleteTarget: "delete" });
+		const OwnedBy = store.relations.registerRelation({ onDeleteTarget: "delete" });
+		const [root, middle, leaf] = [0, 1, 2].map(() => store.createEntity());
+		store.relations.addRelation(middle, ChildOf, root);
+		store.relations.addRelation(leaf, ChildOf, root);
+		store.relations.addRelation(leaf, OwnedBy, middle);
+		if (when === "at once") store.destroyEntity(root);
+		else {
+			store.destroyEntityDeferred(root);
+			store.flushDestroys();
+		}
+		expect([root, middle, leaf].map((e) => store.isAlive(e))).toEqual([false, false, false]);
+		const next = Array.from({ length: 6 }, () => store.createEntity());
+		expect(new Set(next).size).toBe(6);
+		expect(next.every((e) => store.isAlive(e))).toBe(true);
+		expect(store.entityCount).toBe(6);
 	});
 });

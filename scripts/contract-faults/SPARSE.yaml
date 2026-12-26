@@ -1,0 +1,144 @@
+SPARSE-1:
+  - file: src/core/ecs/component.ts
+    from: export const SPARSE_ID_BASE = 128;
+    to: export const SPARSE_ID_BASE = 64;
+  - file: src/core/ecs/archetype_closure.ts
+    from: if (!isSparseDef(defs[i])) m.set(defs[i].id);
+    to: m.set(defs[i].id);
+  - file: src/core/ecs/archetype_closure.ts
+    from: "add: t.add?.filter((def) => !isSparseDef(def)),"
+    to: "add: t.add,"
+  - file: src/core/ecs/component.ts
+    from: return (def.id as number) >= SPARSE_ID_BASE;
+    to: return false;
+  - file: src/core/ecs/store.ts
+    from: "\t\tconst id = asComponentId(SPARSE_ID_BASE + this._sparseStores.length"
+    to: "\t\tconst id = asComponentId(this._sparseStores.length"
+SPARSE-2:
+  - file: src/core/ecs/sparse_store.ts
+    from: sortPrefix(out, size);
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: if (pos[i] >= 0) out[n++] = i;
+    to: if (pos[i] >= 0) out[pos[i]] = i, n++;
+  - file: src/core/ecs/sparse_store.ts
+    from: const idxs = store.canonicalIndices();
+    to: const idxs = store.indices;
+  - file: src/core/ecs/store.ts
+    from: const idxs = store.canonicalIndices();
+    to: const idxs = store.members.slice(0, store.size);
+SPARSE-3:
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      this._dense[i] = order[i];
+      			this._pos[order[i]] = i;
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: putPrefix(this._dense, save.dense, save.size);
+    to: putPrefix(this._dense, save.dense.slice(0, save.size).sort(), save.size);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: for (let s = 0; s < stores.length; s++) stores[s].orderMembers(order.members[s]);
+    to: for (let s = 1; s < 1; s++) stores[s].orderMembers(order.members[s]);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "members: this._host.sparseStores().map((store) => store.indices),"
+    to: "members: this._host.sparseStores().map((store) => store.indices.slice().sort()),"
+SPARSE-4:
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |-
+      this._checkMembersAlive(checked.members, generations);
+      		this._applySparse(checked, null);
+    to: |-
+      this._applySparse(checked, null);
+      		this._checkMembersAlive(checked.members, generations);
+  - file: src/core/ecs/sparse_store.ts
+    from: if (schemaHash !== expectedHash) {
+    to: if (false) {
+  - file: src/core/ecs/sparse_store.ts
+    from: |
+      		fold(fieldNames[i]);
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: |
+      		fold(fieldTypes[i]);
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: "\t\tif (fieldCount !== store.fieldNames.length) {"
+    to: "\t\tif (fieldCount < 0) {"
+SPARSE-5:
+  - file: src/core/ecs/sparse_store.ts
+    from: return this._dense;
+    to: return ((this as any).kept ??= this._dense);
+  - file: src/core/ecs/sparse_store.ts
+    from: return this._pos;
+    to: return ((this as any).keptPos ??= this._pos);
+  - file: src/core/ecs/store.ts
+    from: |-
+      private _fillSparseRun(
+      		driver: SparseComponentStore,
+      		other: SparseComponentStore | null,
+      		rest: QueryTerms | null,
+      		filter: ArchetypeFilter,
+      		includesDisabled: boolean,
+      		buf: Uint32Array,
+      		start: number
+      	): number {
+      		// contract: ENTITY-14
+      		const gens = this._entityAllocator.generations;
+      		const entArch = this._entityArchetypes;
+      		const entRow = this._entityRows;
+      		const archetypes = this._archGraph.archetypes;
+      		const cap = buf.length;
+      		const n = driver.size;
+      		// contract: SPARSE-5
+      		const members = driver.members;
+    to: |-
+      private _kept: ArrayLike<number> | undefined;
+      	private _fillSparseRun(
+      		driver: SparseComponentStore,
+      		other: SparseComponentStore | null,
+      		rest: QueryTerms | null,
+      		filter: ArchetypeFilter,
+      		includesDisabled: boolean,
+      		buf: Uint32Array,
+      		start: number
+      	): number {
+      		// contract: ENTITY-14
+      		const gens = this._entityAllocator.generations;
+      		const entArch = this._entityArchetypes;
+      		const entRow = this._entityRows;
+      		const archetypes = this._archGraph.archetypes;
+      		const cap = buf.length;
+      		const n = driver.size;
+      		// contract: SPARSE-5
+      		const members = start === 0 ? (this._kept = driver.members) : this._kept!;
+SPARSE-6:
+  - file: src/core/ecs/store.ts
+    from: if (other.size < driver.size) {
+    to: if (other.size <= driver.size) {
+  - file: src/core/ecs/store.ts
+    from: if (s.size < driver.size) driver = s;
+    to: if (s.size <= driver.size) driver = s;
+  - file: src/core/ecs/store.ts
+    from: size < stores[sparseIncludes[d] as number].size
+    to: size <= stores[sparseIncludes[d] as number].size
+  - file: src/core/ecs/store.ts
+    from: if (other.size < driver.size) {
+    to: if (other.size > driver.size) {
+  - file: src/core/ecs/store.ts
+    from: if (s.size < driver.size) driver = s;
+    to: if (s.size > driver.size) driver = s;
+  - file: src/core/ecs/store.ts
+    from: size < stores[sparseIncludes[d] as number].size
+    to: size > stores[sparseIncludes[d] as number].size
+SPARSE-7:
+  - file: src/core/ecs/store.ts
+    from: this._batchDepth = depth + 1;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      } finally {
+      			// contract: SPARSE-7
+      			this._batchDepth = depth;
+    to: |-
+      } finally {
+      			void depth;

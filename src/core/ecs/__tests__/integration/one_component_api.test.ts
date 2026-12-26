@@ -37,6 +37,7 @@ function runOnce(ecs: ECS, config: Partial<SystemConfig>): void {
 }
 
 describe("registration", () => {
+	// contract: SPARSE-1
 	it("keeps sparse ids above every packed id", () => {
 		const { Pos, Hp, Mark } = world();
 		expect(Pos.id).toBe(0);
@@ -100,6 +101,7 @@ describe("host calls", () => {
 		expect(ecs.tryGetField(e, Hp, "now")).toBeUndefined();
 	});
 
+	// contract: ARCH-4, ARCH-7
 	it("batches packed and sparse items in one call", () => {
 		const { ecs, Pos, Hp, Tag, Mark } = world();
 		const e = ecs.spawn();
@@ -175,6 +177,7 @@ describe("templates", () => {
 		expect(ecs.getField(m, Hp, "now")).toBe(5);
 	});
 
+	// contract: SPAWN-1
 	it("refuses an unknown override and one that two components own", () => {
 		const { ecs, Pos, Hp } = world();
 		const Other = ecs.registerComponent({ x: "i32" }, { storage: "sparse" });
@@ -436,6 +439,7 @@ describe("systems", () => {
 		expect(ecs.hasSparse(e!, Mark)).toBe(true);
 	});
 
+	// contract: DEFER-5
 	it("applies an immediate sparse add at once", () => {
 		const { ecs, Hp } = world();
 		const e = ecs.spawn();
@@ -453,6 +457,7 @@ describe("systems", () => {
 		expect(ecs.hasSparse(e, Hp)).toBe(false);
 	});
 
+	// contract: SPARSE-1
 	it("does not plant an archetype for a sparse spawn or transition", () => {
 		const { ecs, Pos, Hp, Tag, Mark } = world();
 		const t = ecs.template(Pos, Hp);

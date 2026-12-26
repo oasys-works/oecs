@@ -62,6 +62,7 @@ const regions = ({ ecs }: LateWorld) =>
 for (const setup of setups) {
 	for (const runtime of RUNTIMES) {
 		describe(`${setup}, terminate: ${runtime}`, () => {
+			// contract: WORKER-27, WORKER-28
 			it("keeps the entities spawned after the throw", async () => {
 				const w = lateWorld({ setup });
 				const { pool, threads } = await start(w, runtime);
@@ -108,6 +109,7 @@ for (const setup of setups) {
 }
 
 describe("after the throw, in a runtime that can't end the thread", () => {
+	// contract: STORE-23
 	it("a new layout of the whole store stays off the bytes of the late worker", async () => {
 		const w = lateWorld({ setup: "js on shared" });
 		const tags = Array.from({ length: 10 }, () => w.ecs.registerTag());
@@ -129,6 +131,7 @@ describe("after the throw, in a runtime that can't end the thread", () => {
 		expect(w.ecs.snapshots.stateHash()).toBe(hash);
 	});
 
+	// contract: STORE-23
 	it("a rollback that follows gives the memory of its frame back", async () => {
 		const w = lateWorld({ setup: "js on shared" });
 		const { pool, threads } = await start(w, "blind");
@@ -176,6 +179,7 @@ describe("after the throw, in a runtime that can't end the thread", () => {
 describe("a worker that starts its pass after the throw", () => {
 	// The worker stops before the n-th read of the store, so each step of its bind can be late.
 	for (const read of [1, 2, 3, 4, 6, 9, 14, 20, 26]) {
+		// contract: WORKER-29
 		it(`stopped before read ${read} of its first pass`, async () => {
 			const w = lateWorld({ setup: "js on shared", export: "mark" });
 			const flags = w.flags();
@@ -195,6 +199,7 @@ describe("a worker that starts its pass after the throw", () => {
 	}
 
 	for (const setup of ["js on shared", "wasm on wasm"] as const) {
+		// contract: WORKER-30
 		it(`${setup}: a row count that grew since doesn't reach past the old columns`, async () => {
 			const w = lateWorld({ setup, export: "mark" });
 			const flags = w.flags();
@@ -250,6 +255,7 @@ describe("a world at its memory limit", () => {
 		expect(w.values()).toEqual(before);
 	});
 
+	// contract: WORKER-31
 	it("waits longer for a thread that ends late", async () => {
 		const w = fullWorld();
 		const { threads } = await start(w, "slow", { joinTimeoutMs: 1000 });
@@ -264,6 +270,7 @@ describe("a world at its memory limit", () => {
 		await until(() => threads.running() === 0);
 	});
 
+	// contract: WORKER-31
 	it("says so when a worker may still write", async () => {
 		const w = fullWorld();
 		await start(w, "blind");
@@ -296,6 +303,7 @@ describe("a pass that throws for a missed join", () => {
 		await until(() => threads.running() === 0);
 	});
 
+	// contract: WORKER-27, WORKER-28
 	it("moves nothing when the host can see that the threads have ended", async () => {
 		const w = lateWorld({ setup: "js on shared" });
 		await start(w, "seen");

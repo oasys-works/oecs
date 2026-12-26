@@ -1,14 +1,9 @@
 /***
- * Access domain. A declared-access term for state a plugin owns.
+ * Access domains. A term for state that a plugin owns, which a system declares
+ * like a component.
  *
- * A system lists the domain in `domainReads` or `domainWrites`. The plugin's
- * own methods call `assertRead` or `assertWrite`. The rules are those of a
- * component term. A write implies a read, and an `exclusive` system passes.
- *
- * Identity is the key. The name is for the message only.
- *
- * The `DEV` gate is in the core, not in the plugin. Thus a plugin build
- * cannot disagree with the core build it runs against.
+ * A plugin makes one and calls it in its own methods. `access_check.ts` holds the
+ * check, and `access_domain_types.ts` the type.
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -17,6 +12,7 @@ import type { AccessDomain } from "./access_domain_types";
 export type { AccessDomain } from "./access_domain_types";
 
 /** Make an access domain. Cold. */
+// contract: ACCESS-8
 export function accessDomain(name: string): AccessDomain {
 	const domain: AccessDomain = Object.freeze({
 		name,

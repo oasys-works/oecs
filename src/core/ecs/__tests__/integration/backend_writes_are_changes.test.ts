@@ -53,6 +53,7 @@ function backed(
 
 for (const scan of [false, true]) {
 	describe(`a backend pass is a change, ${scan ? "with" : "without"} a scan in the frame`, () => {
+		// contract: BACKEND-3, CHANGE-10
 		it("reports each enabled row of a dense write, one time", () => {
 			const { both, alone, pass, frame } = backed(scan, (w) => [w.P]);
 			const ids = [both, alone];
@@ -76,6 +77,7 @@ for (const scan of [false, true]) {
 			expect(none.pass()).toEqual(NOTHING);
 		});
 
+		// contract: BACKEND-3
 		it("reports what a pass wrote before it threw", () => {
 			const { ecs, P, both, alone, other, take, pass, frame } = backed(scan, (w) => [w.P, w.S]);
 			expect(() =>
@@ -151,5 +153,47 @@ describe("a backend pass on a component with no row ticks", () => {
 		const { seen, x, e } = run(false);
 		expect([seen, x]).toEqual([[[e], [e], [e]], 4]);
 		expect(run(true)).toEqual({ seen, x, e });
+	});
+});
+
+describe("a backend pass that declares a tag among its writes", () => {
+	// contract: CHANGE-7
+	it("is no change of the tag, dense or sparse", () => {
+		const ecs = new ECS();
+		const T = ecs.registerTag();
+		const U = ecs.registerTag({ storage: "sparse" });
+		const P = ecs.registerComponent({ x: "i32" });
+		const S = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });
+		const e = ecs.spawnBundle(P({ x: 1 }), S({ s: 1 }), T, U);
+		ecs.trackRows(U);
+		ecs.trackRows(S);
+		ecs.attachBackend({ setLayout: () => {}, run: () => {} });
+		const pass = ecs.registerSystem({
+			reads: [],
+			writes: [T, U, P, S],
+			fn: () => {},
+			backendHandle: HANDLE
+		});
+		const seen: boolean[][] = [];
+		const queries = [T, P].map((def) => ecs.query(def).changed(def));
+		const reader = ecs.registerSystem({
+			reads: [T, U, P, S],
+			writes: [],
+			fn: (ctx) => {
+				const dense = queries.map((q) => {
+					let hit = false;
+					q.forEachArchetype(() => void (hit = true));
+					return hit;
+				});
+				seen.push([...dense, ctx.sparseChanged(U, e), ctx.sparseChanged(S, e)]);
+			}
+		});
+		ecs.addSystems(SCHEDULE.UPDATE, pass, reader);
+		ecs.startup();
+		for (let i = 0; i < 3; i++) ecs.update(1 / 60);
+		expect(seen.slice(1)).toEqual([
+			[false, true, false, true],
+			[false, true, false, true]
+		]);
 	});
 });

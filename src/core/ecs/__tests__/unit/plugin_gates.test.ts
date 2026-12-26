@@ -9,7 +9,8 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { ECS } from "../../ecs";
+import { ECS, type ECSOptions } from "../../ecs";
+import { ECS_OPTION_KEYS } from "../../ecs_options";
 import { SCHEDULE } from "../../phase";
 import { ECSError, ECS_ERROR } from "../../utils/error";
 import { eventKey } from "../../event";
@@ -38,6 +39,7 @@ function expectMissing(err: ECSError, api: string, plugin: string): void {
 }
 
 describe("ECSOptions typo tripwire", () => {
+	// contract: WORLD-7
 	it("accepts plugins and still warns on an unknown key", () => {
 		const onWarn = vi.fn();
 		ECS.create({ plugins: [relations()], onWarn });
@@ -47,9 +49,25 @@ describe("ECSOptions typo tripwire", () => {
 		expect(onWarn).toHaveBeenCalledTimes(1);
 		expect(onWarn.mock.calls[0][0]).toContain("initialCapacity");
 	});
+
+	// contract: WORLD-7
+	it("knows every option that the type of the options has", () => {
+		const options: Record<keyof ECSOptions | "plugins", true> = {
+			fixedTimestep: true,
+			maxFixedSteps: true,
+			onWarn: true,
+			memory: true,
+			regions: true,
+			bindingsRegionBytes: true,
+			deterministic: true,
+			plugins: true
+		};
+		expect([...ECS_OPTION_KEYS].sort()).toEqual(Object.keys(options).sort());
+	});
 });
 
 describe("a bare world names the missing plugin", () => {
+	// contract: PLUGIN-4
 	it("relations, events and observe answer with the import that fixes them", () => {
 		const world = new ECS();
 		const slots = world as unknown as {
@@ -80,6 +98,7 @@ describe("a bare world names the missing plugin", () => {
 		);
 	});
 
+	// contract: PLUGIN-4
 	it("workers answers with the import that fixes it", () => {
 		// The pool ships in a plugin, so a JavaScript caller reaching for
 		// `world.workers.attach` on a bare world used to meet a TypeError about a
@@ -119,6 +138,7 @@ describe("a bare world names the missing plugin", () => {
 		expect(ran).toBe(1);
 	});
 
+	// contract: PLUGIN-4
 	it("inspection and coercion of a reserved slot answer instead of throwing", () => {
 		// A logger reads `Symbol.toStringTag` and `toString`, `JSON.stringify` reads
 		// `toJSON`, and an `await` reads `then`. Each answers as a plain object does.

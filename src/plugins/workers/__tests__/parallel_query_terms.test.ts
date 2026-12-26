@@ -119,6 +119,7 @@ describe.each(["shared", "wasm"] as const)("a parallel query on the %s backing",
 });
 
 describe("a parallel query on the top bit of a mask word", () => {
+	// contract: PRIMITIVE-1
 	it.each([30, 31, 32])("the workers reach a required component with id %i", async (id) => {
 		const w = build();
 		const top = w.fillers.find((tag) => (tag.id as number) === id)!;
@@ -154,6 +155,7 @@ describe("a parallel query with or, on a live pool", () => {
 });
 
 describe("a parallel registration", () => {
+	// contract: WORKER-15
 	it.each<[string, (w: World) => unknown]>([
 		["where(or)", (w) => w.base.where(or(w.A, w.B))],
 		["where(not)", (w) => w.base.where(not(w.A))],

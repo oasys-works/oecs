@@ -7,8 +7,8 @@ const TAGS = Object.keys(TypedArrayFor) as TypedArrayTag[];
 describe("SAFE-89 a growable array with any start capacity", () => {
 	for (const tag of TAGS) {
 		for (const capacity of [0, 1, 3]) {
-			const name = `${tag}, ${capacity === 0 ? "" : "control: "}capacity ${capacity}`;
-			it(name, () => {
+			// contract: PRIMITIVE-8, PRIMITIVE-11
+			it(`${tag}, ${capacity === 0 ? "" : "control: "}capacity ${capacity}`, () => {
 				const make = () => new TypedArrayFor[tag](capacity);
 				const source = make().view().constructor as new (values: number[]) => never;
 				const adds: Record<string, (into: ReturnType<typeof make>) => void> = {

@@ -5,6 +5,7 @@ import { changeGrains, NOTHING } from "../fixtures/change_grains";
 
 for (const scan of [false, true]) {
 	describe(`markChanged, drained from the ${scan ? "scan" : "list"}`, () => {
+		// contract: CHANGE-14
 		it("is seen at every grain, one time, as setField is", () => {
 			const w = changeGrains(scan);
 			const { ecs, P, Q, frame } = w;
@@ -106,6 +107,7 @@ describe("markChanged on a sparse component", () => {
 		expect(seen).toEqual(NOTHING);
 	});
 
+	// contract: CHANGE-7
 	it("needs no dense component with row ticks, and does nothing without row ticks", () => {
 		const ecs = ECS.create();
 		const S = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });

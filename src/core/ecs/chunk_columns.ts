@@ -1,12 +1,9 @@
 /***
- * The `forEachColumns` cursor.
+ * Chunk columns. The object that `forEachColumns` gives to its callback, to take
+ * the columns of one archetype.
  *
- * One instance per pass, re-pointed at each matched archetype. Its four
- * methods run once per archetype per pass, never per row, so the inner loop
- * of a chunk body pays nothing for them. `query.ts` and `changed_query.ts`
- * both allocate one, and each hands it to the chunk body of `forEachColumns`.
- *
- * The class is public API, so a field added here widens the shipped surface.
+ * `query.ts` and `changed_query.ts` make one for each walk, and point it at each
+ * archetype in turn.
  ***/
 
 import type { Archetype } from "./archetype";
@@ -37,7 +34,6 @@ export class ChunkColumns<
 	out Defs extends readonly ComponentDef<any>[] = readonly ComponentDef<any>[]
 > {
 	/** @internal */ arch!: Archetype;
-	// `arch` counts every row in an `includeDisabled()` walk. This is the real one.
 	private _arch!: Archetype;
 	/** The change tick that the last `mut` or `ticksMut` stamped. Store it into a row of `ticksMut(def)`
 	 * to record that row for an entity-level `onSet`. */
@@ -49,7 +45,7 @@ export class ChunkColumns<
 	since = 0;
 	/** @internal */ resolver!: QueryResolver;
 
-	/** A flush in the loop can run an observer, and a stamp from before it looks old to it. */
+	// contract: CHANGE-6
 	private _now(): number {
 		const now = this.resolver.getChangeTick();
 		if (now > this.tick) this.tick = now;
@@ -89,6 +85,7 @@ export class ChunkColumns<
 		if (t === undefined) throw rowTicksNotTrackedError("cols.ticksMut", def, cid);
 		if (DEV) accessCheck.assertWrite(def);
 		arch.changedTick[cid] = this._now();
+		// contract: CHANGE-10
 		this.resolver.noteScan(cid);
 		return t;
 	}

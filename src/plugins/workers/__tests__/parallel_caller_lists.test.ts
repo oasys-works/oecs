@@ -5,6 +5,7 @@ import { SCHEDULE } from "../../../core/ecs/phase";
 import { KERNELS_URL, WORKER_URL, buildWorld } from "./parallel_fixture";
 
 describe("SAFE-142 the writes of a parallel system", () => {
+	// contract: SYSTEM-11
 	it.each([false, true])(
 		"are its own when the caller changes the list later (%s)",
 		async (later) => {

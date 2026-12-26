@@ -164,6 +164,7 @@ describe("a system removed with no pool", () => {
 });
 
 describe("a system removed during attach", () => {
+	// contract: WORKER-21
 	it("before the threads are ready", async () => {
 		const w = world();
 		const start = newGate();
@@ -179,6 +180,7 @@ describe("a system removed during attach", () => {
 		expect(stays.runs.fn).toBe(0);
 	});
 
+	// contract: WORKER-21
 	it("while the kernel of another system loads", async () => {
 		const w = world();
 		const slow = newGate();
@@ -192,6 +194,7 @@ describe("a system removed during attach", () => {
 		expect(loads()).toEqual([0]);
 	});
 
+	// contract: WORKER-21
 	it("while its kernel loads, and the load fails", async () => {
 		const w = world();
 		const slow = newGate();
@@ -206,6 +209,7 @@ describe("a system removed during attach", () => {
 		expect(stays.runs.fn).toBe(0);
 	});
 
+	// contract: WORKER-21
 	it("while its kernel loads, and the load never ends", async () => {
 		const w = world();
 		const never = newGate();
@@ -232,6 +236,26 @@ describe("a system removed from a running pool", () => {
 		await w.ecs.workers.detach();
 		await w.attach();
 		expect(loads()).toEqual([0]);
+		w.ecs.update(1);
+		expect(stays.runs.fn).toBe(0);
+	});
+
+	// contract: WORKER-23
+	it("during the next attach leaves the slots of the other kernels alone", async () => {
+		const w = world();
+		const gone = w.add(GOOD);
+		const stays = w.add(GOOD);
+		await w.attach();
+		await w.ecs.workers.detach();
+		const start = newGate();
+		const starting = w.attach(start.entry(WORKER_URL));
+		await start.reached(2);
+		gone.remove();
+		start.open();
+		const pool = await starting;
+		w.register(THROWS);
+		await pool.settled();
+		expect(loads()).toEqual([0, 1]);
 		w.ecs.update(1);
 		expect(stays.runs.fn).toBe(0);
 	});
@@ -272,6 +296,7 @@ describe("a system removed from a running pool", () => {
 		});
 	}
 
+	// contract: WORKER-22
 	it("whose load ends late leaves the later kernels alone", async () => {
 		const w = world();
 		const pool = await w.attach();
@@ -294,6 +319,7 @@ describe("a system removed from a running pool", () => {
 		expect(w.ecs.getField(w.ids[0], w.Pos, "x")).toBe(KERNEL_MARK);
 	});
 
+	// contract: WORKER-23
 	it("runs its fn when it is scheduled again, and not the kernel in its old slot", async () => {
 		const w = world();
 		const gone = w.add(GOOD);
@@ -327,6 +353,7 @@ describe("a system removed from a running pool", () => {
 		expect(loads()).toEqual([0]);
 	});
 
+	// contract: WORKER-22
 	it("leaves its slot to the next kernel, so the workers don't collect kernels", async () => {
 		const w = world();
 		const stays = w.add(GOOD);

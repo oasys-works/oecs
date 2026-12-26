@@ -1,0 +1,136 @@
+PLUGIN-1:
+  - file: src/core/ecs/ecs.ts
+    from: if (!installed.has(requires[r]))
+    to: if (!plugins.some((p) => p.name === requires[r]))
+  - file: src/core/ecs/ecs.ts
+    from: if (!installed.has(requires[r]))
+    to: if (false)
+  - file: src/core/ecs/ecs.ts
+    from: |
+      				if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      for (let i = 0; i < plugins.length; i++) {
+      				const plugin = plugins[i] as
+    to: |-
+      for (let i = plugins.length - 1; i >= 0; i--) {
+      				const plugin = plugins[i] as
+PLUGIN-2:
+  - file: src/core/ecs/plugin_slots.ts
+    from: for (; !isRoot(from); from = Object.getPrototypeOf(from))
+    to: for (; from !== null; from = null)
+  - file: src/core/ecs/plugin_slots.ts
+    from: "\tproto === null || Object.getPrototypeOf(proto) === null;"
+    to: "\tproto === Object.prototype;"
+  - file: src/core/ecs/plugin_slots.ts
+    from: "{ get: () => from[key], set: (next) => void (from[key] = next) }"
+    to: "{ value: from[key], writable: true }"
+  - file: src/core/ecs/plugin_slots.ts
+    from: "value: value.bind(from)"
+    to: value
+PLUGIN-3:
+  - file: src/core/ecs/plugin_slots.ts
+    from: |
+      	"observe",
+    to: ""
+  - file: src/core/ecs/plugin_slots.ts
+    from: if (key in world) {
+    to: if (false) {
+  - file: src/core/ecs/plugin_slots.ts
+    from: for (const key of surfaceMembers(surface).keys()) {
+    to: for (const key of Object.keys(surface)) {
+  - file: src/core/ecs/ecs.ts
+    from: if (DEV) assertPluginSurface(world, plugin.name, surface);
+    to: ""
+PLUGIN-4:
+  - file: src/core/ecs/plugin_slots.ts
+    from: |-
+      					key in Object.prototype ||
+      					key === "toJSON" ||
+      					key === "then"
+    to: "\t\t\t\t\tfalse"
+  - file: src/core/ecs/plugin_slots.ts
+    from: throw pluginMissingError(plugin, `ecs.${plugin}.${key}`);
+    to: return undefined;
+  - file: src/core/ecs/plugin_slots.ts
+    from: throw pluginMissingError("observers", "ecs.observe");
+    to: throw new Error("no observe");
+  - file: src/core/ecs/plugin_slots.ts
+    from: throw pluginMissingError("snapshots", "ecs.transact");
+    to: throw new Error("no transact");
+  - file: src/core/ecs/facades.ts
+    from: '["capture", "restore", "captureSparse", "restoreSparse"]'
+    to: "[]"
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		slots.workers = MISSING_WORKERS;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		slots.relations = MISSING_RELATIONS;
+      		slots.events = MISSING_EVENTS;
+    to: ""
+PLUGIN-5:
+  - file: src/core/ecs/ecs.ts
+    from: if (this._routePlanner !== null) throw pluginInstalledTwiceError("route");
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: planner.plan(self ?? config)
+    to: planner.plan(config)
+  - file: src/core/ecs/ecs.ts
+    from: "\t\t\tplanner === null ? undefined : planner.plan(self ?? config);"
+    to: '			planner === null ? undefined : (planner.plan(self ?? config) ?? { label: "any" });'
+  - file: src/core/ecs/ecs.ts
+    from: if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
+    to: ""
+PLUGIN-6:
+  - file: src/core/ecs/ecs.ts
+    from: if (memory.wasmMemory !== null) return memory.wasmMemory;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: "return hasShared && buffer instanceof SharedArrayBuffer ? buffer : null;"
+    to: return buffer as SharedArrayBuffer;
+PLUGIN-7:
+  - file: src/core/ecs/ecs.ts
+    from: "\t\t\t\t\tfault ??= { error };"
+    to: "\t\t\t\t\tthrow error;"
+  - file: src/core/ecs/ecs.ts
+    from: "\t\t\t\t\tfault ??= { error };"
+    to: "\t\t\t\t\tfault = { error };"
+  - file: src/core/ecs/ecs.ts
+    from: settle[i](setTick);
+    to: settle[i](this._store.advanceChangeTick());
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			this._schedule.runUpdate(this._ctx, dt);
+      			this._store.simulating = false;
+    to: |-
+      			for (const hook of this._settleHooks) hook(this._store.changeTick);
+      			this._schedule.runUpdate(this._ctx, dt);
+      			this._store.simulating = false;
+PLUGIN-8:
+  - file: src/core/ecs/plugin.ts
+    from: '			throw worldOnly("a dispose hook");'
+    to: ""
+  - file: src/core/ecs/plugin.ts
+    from: "\t\t\tthrow worldOnly(\"the world's memory layout\");"
+    to: "\t\t\treturn undefined as never;"
+  - file: src/core/ecs/plugin.ts
+    from: |
+      		changes: store,
+    to: |
+      		get changes(): ChangeFeed {
+      			throw worldOnly("the change feed");
+      		},
+PLUGIN-9:
+  - file: src/core/ecs/plugin.ts
+    from: |-
+      UnionToIntersection<SurfaceOf<P[number]>> &
+      	object;
+    to: SurfaceOf<P[number]>;
+  - file: src/core/ecs/plugin.ts
+    from: |-
+      UnionToIntersection<SurfaceOf<P[number]>> &
+      	object;
+    to: any;

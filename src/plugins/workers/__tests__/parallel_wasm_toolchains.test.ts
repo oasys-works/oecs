@@ -145,6 +145,7 @@ function sequential(body: KernelBody) {
 describe("a wasm kernel from any toolchain", () => {
 	for (const [toolchain, file, bodies] of TOOLCHAINS) {
 		for (const [exportName, body] of bodies) {
+			// contract: WORKER-11, WORKER-13
 			it(`leaves the sequential bytes: ${toolchain}, ${exportName}`, async () => {
 				const expected = sequential(body);
 				const world = kernelWorld({ kernel: { wasm: fixture(file), export: exportName }, body });
@@ -208,6 +209,7 @@ function stackThenTableWorld(kernel: { wasm?: WebAssembly.Module; js?: string })
 }
 
 describe("a module's data segment under several instances", () => {
+	// contract: WORKER-11
 	it("survives the stack regions, so a table read after a stack pass is right", async () => {
 		const reference = stackThenTableWorld({});
 		for (let frame = 0; frame < FRAMES; frame++) reference.ecs.update(DT);
@@ -259,12 +261,14 @@ describe("a kernel module the pool refuses", () => {
 		return { category: "no throw", message: "" };
 	};
 
+	// contract: WORKER-14
 	it("names the import no worker supplies", () => {
 		const caught = registering("kernel_bad_import.wasm", "integrate_i32");
 		expect(caught.category).toBe(ECS_ERROR.PARALLEL_KERNEL_MODULE);
 		expect(caught.message).toContain("env.log");
 	});
 
+	// contract: WORKER-14
 	it("refuses a module that imports no memory, because it never reaches the store", () => {
 		const caught = registering("kernel_no_memory.wasm", "integrate_i32");
 		expect(caught.category).toBe(ECS_ERROR.PARALLEL_KERNEL_MODULE);
@@ -300,6 +304,7 @@ describe("a kernel module the pool refuses", () => {
 		expect(caught.message).toContain("needs 7");
 	}, 30_000);
 
+	// contract: WORKER-13
 	it("fails the attach when the store leaves no stack region for each worker", async () => {
 		// The default base for the wasm backing is one page, and every compiled
 		// fixture puts its heap base far above that. So the span the regions come
@@ -321,6 +326,7 @@ describe("a kernel module the pool refuses", () => {
 		expect(caught.message).toContain("memory.storeBase");
 	}, 30_000);
 
+	// contract: WORKER-13
 	it("fails the attach when '__stack_pointer' is immutable", async () => {
 		const world = kernelWorld({
 			kernel: { wasm: fixture("kernel_frozen_stack.wasm"), export: "integrate_i32" },
@@ -336,6 +342,7 @@ describe("a kernel module the pool refuses", () => {
 		expect(caught.message).toContain("immutable");
 	}, 30_000);
 
+	// contract: WORKER-13
 	it("fails the attach when a module with a stack pointer exports no heap base", async () => {
 		const world = kernelWorld({
 			kernel: { wasm: fixture("kernel_no_heap_base.wasm"), export: "stack_i32" },
@@ -351,6 +358,7 @@ describe("a kernel module the pool refuses", () => {
 		expect(caught.message).toContain("--export=__heap_base");
 	}, 30_000);
 
+	// contract: WORKER-13
 	it("takes a module with one worker whatever its stack pointer says", async () => {
 		// One instance owns the linked stack alone, so the pool needs no region and
 		// refuses nothing. The same world at two workers throws above.
@@ -407,6 +415,7 @@ describe("the stack the caller sizes", () => {
 		});
 	}
 
+	// contract: WORKER-12
 	it("leaves the module's heap untouched, and still answers", async () => {
 		const expected = sequential(stackI32);
 		const world = stackWorld();
@@ -426,6 +435,7 @@ describe("the stack the caller sizes", () => {
 		expect(readColumns(world.ecs, world.Pos, world.Vel)).toEqual(expected.columns);
 	}, 30_000);
 
+	// contract: WORKER-12
 	it("takes the whole span with no stackBytes, so the same heap is gone", async () => {
 		const world = stackWorld();
 		await attach(world, WORKERS);
@@ -439,6 +449,7 @@ describe("the stack the caller sizes", () => {
 		expect(repainted(memory, from, to)).toBeGreaterThan(0);
 	}, 30_000);
 
+	// contract: WORKER-13
 	it("fails the kernel load when the workers need more stack than the span holds", async () => {
 		const world = stackWorld();
 		let caught = { category: "no throw", message: "" };

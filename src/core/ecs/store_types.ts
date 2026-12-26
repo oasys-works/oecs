@@ -1,15 +1,8 @@
 /***
- * The store shapes a consumer names without holding a `Store`.
+ * Store types. The shapes that `store.ts` shares with other files: the metadata
+ * of a component, the events of a flush, the result of a drain, and a template.
  *
- * A leaf. Component metadata, the observation flags a plugin asks for, the
- * structural event batch one flush round collects, what a drain hands back,
- * and the resolved template a spawn takes. Each one is data, and none of them
- * needs the class that owns them.
- *
- * `store.ts` re-exports every name here, so a caller outside the package sees
- * no move. Inside, a module that only needs a shape imports this file, which
- * keeps it out of the storage import component.
- * `src/__tests__/import_graph.test.ts` pins what is left.
+ * This file imports no storage code, and `store.ts` exports its names again.
  ***/
 
 import type { TypedArrayTag } from "../../type_primitives";
@@ -19,51 +12,21 @@ import type { EntityID } from "./entity";
 import type { SparseComponentStore } from "./sparse_store";
 
 export interface ComponentMeta {
-	/** Optional debug name from `registerComponent(schema, { name })`,
-	 * diagnostic messages only, never behaviour. */
 	name?: string;
 	fieldNames: string[];
 	fieldIndex: Record<string, number>;
 	fieldTypes: TypedArrayTag[];
-	/** The global name id of each field, in schema order (ref.ts). */
 	fieldGid: Int32Array;
-	// --- Component observers ---
-	// Hot-path flags consulted by the structural flush + the field-write path.
-	// All false unless `ecs.observe(...)` registered a matching observer. The
-	// no-observer flush path is byte-for-byte unchanged (`_structuralObserverCount`
-	// gate in `flushStructural`). See the observers plugin.
-	/** Has an onAdd observer, collect effective adds for this component. */
 	obsAdd: boolean;
-	/** Has an onRemove observer, collect effective removes for this component. */
 	obsRem: boolean;
-	/** Has an onDisable observer, collect effective disables for this
-	 * component at the toggle drain. */
 	obsDisable: boolean;
-	/** Has an onEnable observer, collect effective enables for this
-	 * component at the toggle drain. */
 	obsEnable: boolean;
-	/** Has a row tick plane: every archetype that holds the component keeps
-	 * one change tick for each row, and every write path stamps it. Turned on
-	 * by `trackRows`, which an entity-level onSet implies. Never turned off. */
 	rowTicks: boolean;
-	/** Has a per-entity onSet observer, record dirty rows on the write path
-	 * (the opt-in dirty list). Implies `rowTicks`. */
 	trackDirty: boolean;
-	/** The change tick below which every record was drained. A row tick at or
-	 * below it is stale, so the next record of that row joins the dirty list. */
 	drainTick: number;
-	/** The list length above which a frame switches to the scan: past it, a
-	 * by-id record stamps the row and pushes nothing, and the drain walks the
-	 * plane of every stamped archetype instead. Set at each drain from the live
-	 * entity count, so the switch lands where the two costs cross whatever the
-	 * size of the world. */
 	listCap: number;
-	/** The change tick of the last `cols.ticksMut(def)` call. Above `drainTick`, a
-	 * chunk loop stamped rows the list does not hold, so the drain scans. */
 	scanTick: number;
-	/** The `run` of the last `drainSet`. A second drain at the same run returns
-	 * the first one's result, so several consumers of the change feed share one
-	 * drain instead of taking the rows away from each other. */
+	// contract: CHANGE-9
 	lastDrainRun: number;
 }
 
@@ -121,17 +84,10 @@ export interface DrainResult {
 	listed: EntityID[];
 }
 
-// Phantom slot carrying the template's def-list type so `spawn` can check
-// overrides against it. Optional, and erased at runtime. Deliberately
-// covariant, unlike the invariant `ResourceKey` and `EventKey` phantoms. A
-// `Template<[…]>` must erase to bare `Template` in a system's `spawns` and
-// `removes` access declaration. Widening only loosens the advisory override
-// check, so there is no write-direction hole to close.
 declare const __templateDefs: unique symbol;
 
 export interface TemplateSparseRow {
 	readonly store: SparseComponentStore;
-	/** The override index of the first field, past the dense columns. */
 	readonly base: number;
 	readonly row: readonly number[];
 }

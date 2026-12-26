@@ -16,6 +16,7 @@
 import { describe, expect, it } from "vitest";
 import { Store } from "../../store";
 import { UNASSIGNED } from "../../utils/constants";
+import { UNPLACED_DISABLED } from "../../utils/unplaced";
 
 const Position = { x: "i32", y: "i32" } as const;
 const Velocity = { vx: "i32", vy: "i32" } as const;
@@ -36,6 +37,7 @@ describe("empty archetype is rowless", () => {
 		expect(empty.entityCount).toBe(0);
 	});
 
+	// contract: ENTITY-7
 	it("dropping the last (columned) component returns the entity to the unplaced form", () => {
 		const s = new Store({ deterministic: true });
 		const Pos = s.registerComponent(Position);
@@ -50,6 +52,7 @@ describe("empty archetype is rowless", () => {
 		expect(emptyArchOf(s, e).length).toBe(0);
 	});
 
+	// contract: ENTITY-7
 	it("dropping the last tag component uses the rowless tag-move path", () => {
 		const s = new Store({ deterministic: true });
 		const Tag = s.registerComponent({});
@@ -76,6 +79,7 @@ describe("empty archetype is rowless", () => {
 		expect(emptyArchOf(s, e).length).toBe(0);
 	});
 
+	// contract: ENTITY-7
 	it("batchRemoveComponent to the empty archetype unplaces every entity", () => {
 		const s = new Store({ deterministic: true });
 		const Tag = s.registerComponent({});
@@ -94,6 +98,7 @@ describe("empty archetype is rowless", () => {
 		expect(emptyArchOf(s, es[0]).length).toBe(0);
 	});
 
+	// contract: ENTITY-7
 	it("spawning from an empty template yields an unplaced entity", () => {
 		const s = new Store({ deterministic: true });
 		const p = s.createTemplate([]);
@@ -104,6 +109,7 @@ describe("empty archetype is rowless", () => {
 		expect(emptyArchOf(s, e).length).toBe(0);
 	});
 
+	// contract: ENTITY-7
 	it("spawnMany from an empty template yields unplaced entities", () => {
 		const s = new Store({ deterministic: true });
 		const p = s.createTemplate([]);
@@ -144,6 +150,7 @@ describe("empty archetype is rowless", () => {
 });
 
 describe("stateHash is independent of add and remove history", () => {
+	// contract: ENTITY-7
 	it("losing the last component returns to the create-time hash", () => {
 		const s = new Store({ deterministic: true });
 		const Pos = s.registerComponent(Position);
@@ -180,5 +187,35 @@ describe("stateHash is independent of add and remove history", () => {
 			return s.stateHash();
 		};
 		expect(build(true)).toBe(build(false));
+	});
+});
+
+describe("the entity index of an entity with no components", () => {
+	// contract: ENTITY-7
+	it("has the empty archetype and row -1, or row -2 when the entity is disabled", () => {
+		const s = new Store();
+		const Pos = s.registerComponent(Position);
+		const Tag = s.registerComponent({});
+		const fresh = s.createEntity();
+		const moved = s.createEntity();
+		s.addComponent(moved, Pos, { x: 1, y: 2 });
+		const tagged = s.createEntity();
+		s.addComponent(tagged, Tag);
+		s.disableEntity(moved);
+		s.disableEntity(tagged);
+		s.removeComponent(moved, Pos);
+		s.removeComponent(tagged, Tag);
+		const empty = s.getEntityArchetype(fresh);
+		expect(empty.mask.isEmpty()).toBe(true);
+		expect([moved, tagged].map((e) => s.getEntityArchetype(e))).toEqual([empty, empty]);
+		expect([fresh, moved, tagged].map((e) => s.getEntityRow(e))).toEqual([
+			UNASSIGNED,
+			UNPLACED_DISABLED,
+			UNPLACED_DISABLED
+		]);
+		expect([UNASSIGNED, UNPLACED_DISABLED]).toEqual([-1, -2]);
+		s.enableEntity(moved);
+		expect(s.getEntityRow(moved)).toBe(UNASSIGNED);
+		expect(empty.length).toBe(0);
 	});
 });

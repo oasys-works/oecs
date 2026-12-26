@@ -1,35 +1,10 @@
 /**
- * editor, the host write seam's editor layer.
+ * The editor: undo and redo over the queue of host commands.
  *
- * Reified undo and redo built on the shipped typed `HostCommandQueue`. Each
- * editor action becomes a transaction carrying its `forward` commands and their
- * `inverse`, both plain `HostCommand` data on the one bus. `undo()` and `redo()`
- * enqueue the inverse and forward like any other write, so they apply at the next
- * schedule head through the same `applyHostCommand` dispatch, undo is **only
- * another command**, never a direct mutation. That is the whole point: an editor
- * gets structural safety and coalescing for free, because it never leaves the
- * bus.
- *
- * Lives on its own subpath, not in the world core: undo and redo is application
- * policy, and the core has nothing to gain from it. The only dependency is
- * `../../core/ecs`, and no UI framework. The field handle reads through a
- * caller-supplied thunk, see `field_handle.ts`.
- *
- * Three rules make an undo give back the state before the edit:
- *
- *   1. **An inverse is recorded when its edit applies.** The world can change
- *      between the call and the tick, and an edit can also change nothing. An
- *      edit that never applied has no inverse, so its undo does nothing.
- *
- *   2. **A step names an `EntityRef`, not an id.** An undone despawn and a redone
- *      spawn make a new entity with a new id. The ref takes that id, so each other
- *      step of the same entity follows it.
- *
- *   3. **Each step sees the one before it.** Adds and removes are deferred, so a
- *      step first flushes what is pending. That flush is a command too, and a
- *      replay repeats it.
- *
- * See `docs/api/editor.md`.
+ * `Editor` holds the two stacks of transactions, and an `EditStep` is one edit in
+ * them. It goes to the `HostCommandQueue` of `core/ecs/host_commands.ts` and changes
+ * the world through the `HostEditWorld` that the queue hands it. `EntityRefs` knows
+ * the entities of the edits by their current id.
  */
 import { DEV } from "../../dev_flag";
 import type {
@@ -73,7 +48,6 @@ export interface EditorTransaction {
 	readonly inverse: readonly HostCommand[];
 }
 
-/** One entity through all its ids. `id` is `undefined` until a spawn applies. */
 interface EntityRef {
 	id: StoredEntity | undefined;
 	readonly key: number;
@@ -105,13 +79,11 @@ type Op =
 			readonly kind: "link";
 			readonly ref: EntityRef;
 			readonly target: EntityRef;
-			/** The id of the target when the link was recorded. */
 			readonly was: StoredEntity;
 			readonly relation: RelationDef;
 			readonly exclusive: boolean;
 	  };
 
-/** The refs of the entities that this editor knows, by their current id. */
 class EntityRefs {
 	private _byId = new Map<StoredEntity, EntityRef>();
 	private _saved: ReadonlyMap<StoredEntity, EntityRef> | null = null;
@@ -138,6 +110,7 @@ class EntityRefs {
 		return this._byId.get(id);
 	}
 
+	// contract: EDITOR-2
 	bind(ref: EntityRef, id: StoredEntity): void {
 		this._saved = null;
 		if (ref.id !== undefined && this._byId.get(ref.id) === ref) this._byId.delete(ref.id);
@@ -145,7 +118,7 @@ class EntityRefs {
 		this._byId.set(id, ref);
 	}
 
-	/** Every edit in the queue asks for this in turn, so they share one copy. */
+	// contract: COMMAND-12
 	save(): () => void {
 		const saved = (this._saved ??= new Map(this._byId));
 		return () => {
@@ -161,7 +134,6 @@ class EntityRefs {
 	}
 }
 
-/** The plain command of `op`, or `null` while its entity has no id. */
 function commandOf(op: Op): HostCommand | null {
 	if (op.kind === "spawn") {
 		const { components, onSpawned } = op;
@@ -185,11 +157,8 @@ function commandOf(op: Op): HostCommand | null {
 	}
 }
 
-/** One edit and, once it has applied, the ops that take it back. */
 class EditStep {
-	/** `null` while the edit is not in the world. */
 	inverse: readonly Op[] | null = null;
-	/** The value that `pendingField` gave before this edit. */
 	pendingBefore: number | undefined;
 	readonly redo: HostEdit;
 	readonly undo: HostEdit;
@@ -200,9 +169,11 @@ class EditStep {
 		private readonly _onDone: (step: EditStep, stored: number | undefined) => void
 	) {
 		const save = () => this._save();
+		// contract: COMMAND-9, EDITOR-5
 		const drop = () => this._onDone(this, undefined);
 		this.redo = {
 			kind: "edit",
+			// contract: COMMAND-10
 			settled: forward.kind !== "spawn",
 			run: (world) => {
 				this._apply(world);
@@ -213,6 +184,7 @@ class EditStep {
 		};
 		this.undo = {
 			kind: "edit",
+			// contract: COMMAND-10
 			settled: true,
 			run: (world) => {
 				this._revert(world);
@@ -233,6 +205,7 @@ class EditStep {
 	}
 
 	private _apply(world: HostEditWorld): void {
+		// contract: EDITOR-1
 		if (this.inverse !== null) return;
 		this.inverse = this._inverseOf(world);
 		this._execute(this.forward, world);
@@ -240,11 +213,13 @@ class EditStep {
 
 	private _revert(world: HostEditWorld): void {
 		const { inverse } = this;
+		// contract: EDITOR-1
 		if (inverse === null) return;
 		this.inverse = null;
 		for (const op of inverse) this._execute(op, world);
 	}
 
+	// contract: COMMAND-12
 	private _save(): () => void {
 		const { inverse } = this;
 		const refs = this._refs.save();
@@ -269,26 +244,27 @@ class EditStep {
 			kind: "spawn",
 			components: op.components,
 			onSpawned: (id) => {
+				// contract: EDITOR-2
 				this._refs.bind(op.ref, id);
 				op.onSpawned?.(id);
 			}
 		});
 	}
 
+	// contract: EDITOR-4
 	private _link(op: Op & { kind: "link" }, world: HostEditWorld): void {
 		const eid = op.ref.id;
 		const target = op.target.id;
 		if (eid === undefined || target === undefined) return;
 		if (!world.isAlive(eid) || !world.isAlive(target)) return;
 		const { relation, was } = op;
-		// A relation with the `keep` policy still names the dead id.
 		if (was !== target && world.targetsOf(eid, relation).includes(was))
 			world.apply({ kind: "remove_relation", eid, relation, target: was });
-		// A link that something else made after the despawn stays.
 		if (op.exclusive && world.targetsOf(eid, relation).length > 0) return;
 		world.apply({ kind: "add_relation", eid, relation, target });
 	}
 
+	// contract: EDITOR-1
 	private _inverseOf(world: HostEditWorld): Op[] {
 		const op = this.forward;
 		const { ref } = op;
@@ -326,17 +302,18 @@ class EditStep {
 		}
 	}
 
+	// contract: EDITOR-3
 	private _respawnOf(root: EntityID, world: HostEditWorld): Op[] {
 		const spawns: Op[] = [];
 		const links: Op[] = [];
 		const toggles: Op[] = [];
+		// contract: RELATION-20
 		const doomed = world.doomedWith(root);
 		const dying = new Set<StoredEntity>(doomed);
 		for (const id of doomed) {
 			const ref = this._refs.of(id);
 			spawns.push({ kind: "spawn", ref, components: world.componentsOf(id) });
 			for (const { relation, exclusive, source, target } of world.linksOf(id)) {
-				// The source lists a link between two dying entities.
 				if (source !== id && dying.has(source)) continue;
 				links.push({
 					kind: "link",
@@ -353,7 +330,6 @@ class EditStep {
 	}
 }
 
-/** Internal transaction: the steps, and the plain commands that they stand for. */
 class EditTxn implements EditorTransaction {
 	readonly steps: EditStep[] = [];
 
@@ -374,21 +350,16 @@ function commandsOf(ops: readonly Op[]): HostCommand[] {
 	return ops.flatMap((op) => commandOf(op) ?? []);
 }
 
-/** `(entity, component, field)` → string key for the setField shadow. */
 function fieldKey(ref: EntityRef, def: ComponentHandle, field: string): string {
 	return `${ref.key}:${def.id}:${field}`;
 }
 
-/** What `pendingField` gives until the read channel catches up with `step`. */
 interface PendingValue {
 	readonly step: EditStep;
 	readonly value: number;
-	/** What the channel read when the edit landed, `undefined` before that. */
 	readonly seen: number | undefined;
 }
 
-/** Builder → in-flight transaction. Module-scoped so the mutable escape hatch
- * never appears on the published `TransactionBuilder` type. */
 const txns = new WeakMap<TransactionBuilder, EditTxn>();
 
 /**
@@ -398,9 +369,6 @@ const txns = new WeakMap<TransactionBuilder, EditTxn>();
  * Obtained from {@link Editor.transaction}. Never constructed directly.
  */
 export class TransactionBuilder {
-	/** Values staged by this build, layered over the editor's shared shadow. Kept
-	 * transaction-local so an aborted build (the callback throws before commit)
-	 * leaves the shared shadow untouched. */
 	private readonly _staged = new Map<string, number>();
 
 	/** @internal */
@@ -432,6 +400,7 @@ export class TransactionBuilder {
 		onSpawned?: (entityId: EntityID) => void
 	): this;
 	spawn(components: readonly SpawnEntry[], onSpawned?: (entityId: EntityID) => void): this {
+		// contract: COMMAND-4
 		const copies = components.map(({ def, values }) => ({
 			def,
 			values: this._copyValues(def, values)
@@ -487,6 +456,7 @@ export class TransactionBuilder {
 			kind: "add_component",
 			ref: this._refs.of(entityId),
 			def: def as ComponentDef,
+			// contract: COMMAND-4
 			values: this._copyValues(def as ComponentDef, values)
 		});
 		return this;
@@ -537,9 +507,7 @@ export class TransactionBuilder {
 export class Editor {
 	private readonly _undoStack: EditTxn[] = [];
 	private readonly _redoStack: EditTxn[] = [];
-	/** onChange subscribers, see {@link onChange}. */
 	private readonly _listeners: (() => void)[] = [];
-	/** Per-`(entity, component, field)` shadow of edited values, for `pendingField`. */
 	private readonly _shadow = new Map<string, PendingValue>();
 	private readonly _refs = new EntityRefs();
 
@@ -560,6 +528,7 @@ export class Editor {
 			(step, stored) => this._land(step, stored),
 			this._queue["_copyValues"]
 		);
+		// contract: EDITOR-6
 		build(builder);
 		return this._commit(txns.get(builder)!);
 	}
@@ -717,6 +686,7 @@ export class Editor {
 	 * (entity despawned or component removed), or when the queue drops the edit. `value` (the read channel) is always
 	 * the source of truth. `pending` is only the optimistic bridge.
 	 */
+	// contract: EDITOR-5
 	pendingField(entityId: EntityID, def: ComponentHandle, field: string): number | undefined {
 		const ref = this._refs.peek(entityId);
 		if (ref === undefined) return undefined;
@@ -724,7 +694,6 @@ export class Editor {
 		const pending = this._shadow.get(key);
 		if (pending === undefined) return undefined;
 		const committed = this._readField(entityId, def as ComponentDef, field);
-		// The slot is gone, the edit shows, or the channel moved on after the edit landed.
 		const done =
 			committed === undefined ||
 			Object.is(committed, pending.value) ||
@@ -734,11 +703,8 @@ export class Editor {
 		return undefined;
 	}
 
-	/** Enqueue forward commands, record the transaction, clear redo, sync shadow. */
 	private _commit(txn: EditTxn): EditorTransaction {
-		// An empty transaction (its build added nothing) is a no-op: don't push a
-		// phantom undo entry that `undo()` would pop to enqueue nothing, and don't
-		// wipe the redo stack for an edit that touches the world not at all.
+		// contract: EDITOR-7
 		if (txn.steps.length === 0) return txn;
 		this._enqueue(txn);
 		this._undoStack.push(txn);
@@ -754,7 +720,6 @@ export class Editor {
 		}
 	}
 
-	/** Keep the setField shadow in step with the edits only enqueued. */
 	private _setShadow(step: EditStep, value: number | undefined): void {
 		const op = step.forward;
 		if (op.kind !== "set_field") return;
@@ -763,6 +728,7 @@ export class Editor {
 		else this._shadow.set(key, { step, value, seen: undefined });
 	}
 
+	// contract: EDITOR-5
 	private _land(step: EditStep, stored: number | undefined): void {
 		const op = step.forward;
 		if (op.kind !== "set_field") return;

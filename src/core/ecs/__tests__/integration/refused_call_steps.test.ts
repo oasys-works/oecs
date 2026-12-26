@@ -335,6 +335,7 @@ const groups = {
 };
 describe.each(["heap", "shared"] as const)("a refused call changes nothing on %s", (backing) => {
 	describe.each(Object.entries(groups))("%s", (_, cases) => {
+		// contract: STORE-5, STORE-9, ENTITY-5, ARCH-5
 		it.each(Object.keys(cases))("%s", (name) => everyRefusal(cases[name], backing));
 	});
 
@@ -373,6 +374,7 @@ describe("a queued spawn that is refused", () => {
 		return () => w.ecs.update(1);
 	};
 
+	// contract: DEFER-11
 	it.each([
 		["no archetype of its way exists", 0],
 		["the first archetype of its way exists", 1],
@@ -398,6 +400,7 @@ describe("a queued spawn that is refused", () => {
 		expect(refusal(act(build(after)))).toBeNull();
 	});
 
+	// contract: DEFER-11
 	it.each([
 		["a new archetype", 1, false],
 		["a second new archetype", 2, false],
@@ -471,6 +474,7 @@ describe("a refused remove beside an onSet observer", () => {
 		return { w, seen, ids };
 	}
 
+	// contract: CHANGE-18
 	it.each(Object.keys(calls))("%s reports each write once", (name) => {
 		const { w, seen, ids } = make(used(make(ROOMY).w));
 		for (const e of ids) w.ecs.setField(e, w.A, "x", 5);
@@ -484,6 +488,7 @@ describe("a refused remove beside an onSet observer", () => {
 });
 
 describe("a batch call that cannot move disabled entities", () => {
+	// contract: ROW-2
 	it.each(["add", "remove"])("%s leaves no archetype and no larger one", (kind) => {
 		const w = build(ROOMY);
 		const { ecs, A, B, C } = w;
@@ -506,6 +511,7 @@ describe("a batch call that cannot move disabled entities", () => {
 });
 
 describe("a call that was taken", () => {
+	// contract: STORE-15
 	it("keeps every entity when the store moves as a whole for rows, slots and an archetype", () => {
 		const w = build(ROOMY, WORN);
 		const { ecs, A, B } = w;

@@ -1,15 +1,8 @@
 /***
- * `ChangedQuery`, the change-detection view over a `Query`.
+ * `ChangedQuery`. A query that keeps only the archetypes with a changed component.
  *
- * `Query.changed(...defs)` mints one and the query cache holds it. The
- * wrapper is thin: composition re-derives the underlying query and re-wraps,
- * and iteration filters each matched archetype on its per-component changed
- * tick before it calls the body.
- *
- * It reaches the underlying query through its published members only
- * (`nonEmptyArchs`, `lastRunTick`, `changeTick`, `resolver`, `terms`,
- * `includesDisabled`, `assertDenseOnly`), so the file adds no seam. It never
- * constructs a `Query`, which is why the import is type-only.
+ * `Query.changed` makes one. It wraps that query and reads the change ticks of
+ * `archetype.ts`.
  ***/
 
 import type { ArchetypeView } from "./archetype";
@@ -23,6 +16,7 @@ import { DEV } from "../../dev_flag";
 
 export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 	private readonly _query: Query<Defs>;
+	// contract: QUERY-5
 	private readonly _changedIds: number[];
 
 	constructor(query: Query<Defs>, changedIds: number[]) {
@@ -39,15 +33,6 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 			}
 		}
 	}
-
-	// --- Composition, a ChangedQuery is a chainable filter, not a dead end.
-	// Each verb refines the underlying query and re-wraps, so the dense mask and
-	// query-cache identity are reused, because the base derive is cached. Only
-	// the thin wrapper is freshly allocated. `_changedIds` carry through unchanged and
-	// stay ⊆ the include mask (which only ever grows, via `and`), so the
-	// constructor's dev guard always still holds. Same set result as refining
-	// before `changed()`, `q.changed(P).not(D)` ≡ `q.not(D).changed(P)`,
-	// but it no longer matters which order you write it.
 
 	/** Also require these components (mirrors `Query.and`). */
 	public and<D extends ComponentDef[]>(...comps: D): ChangedQuery<[...Defs, ...D]> {
@@ -73,29 +58,21 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		cb: ((arch: ArchetypeView<Defs>) => void) & DenseOnly<Defs[number]>
 	): void;
 	public forEachArchetype(cb: (arch: ArchetypeView<Defs>) => void): void {
-		// Mirror Query.forEachArchetype's include-disabled handling.
 		if (this._query.includesDisabled) {
 			this._forEachAllRows(cb);
 			return;
 		}
-		// Default path: its own body, not a shared delegate,
-		// for the same reason as `Query.forEachArchetype`. This is a megamorphic call site
-		// V8 will not inline through, so the delegate hop is a real per-call cost.
-		// Do not re-introduce the hop.
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
-			// A changed-query loop is still iterating the underlying query, so it must
-			// publish the same optional scope `Query.forEachArchetype` does, otherwise
-			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
-			// no-scope branch and the `.optional(T)` gate never fires here.
-			// Dev-only. Prod runs the bare loop below byte-for-byte.
 			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
+					// contract: QUERY-15
 					for (let j = 0; j < ids.length; j++) {
 						if (arch.changedTick[ids[j]] > lastTick) {
 							arch.iterDepth++;
@@ -115,6 +92,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		}
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
+			// contract: QUERY-15
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
 					cb(arch);
@@ -135,6 +113,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 	public forEachColumns(cb: (cols: ChunkColumns<Defs>, count: number) => void): void {
 		const q = this._query;
 		const all = q.includesDisabled;
+		// contract: QUERY-11
 		const view = new ChunkColumns<Defs>();
 		view.tick = q.changeTick();
 		view.since = q.lastRunTick();
@@ -142,15 +121,18 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		const lastTick = view.since;
 		const archs = q.nonEmptyArchs();
 		const ids = this._changedIds;
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
 			q.assertDenseOnly("changed().forEachColumns");
 			accessCheck.enterOptionalScope(q.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
+					// contract: QUERY-15
 					for (let j = 0; j < ids.length; j++) {
 						if (arch.changedTick[ids[j]] > lastTick) {
 							view["_arch"] = arch;
+							// contract: ROW-3
 							view.arch = all ? allRowsOf(arch) : arch;
 							arch.iterDepth++;
 							try {
@@ -169,9 +151,11 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		}
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
+			// contract: QUERY-15
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
 					view["_arch"] = arch;
+					// contract: ROW-3
 					view.arch = all ? allRowsOf(arch) : arch;
 					cb(view, all ? arch.length : arch.enabledCount);
 					break;
@@ -180,22 +164,20 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		}
 	}
 
-	/** @internal, `forEachArchetype` for an `includeDisabled` query. */
+	/** @internal */
+	// contract: ROW-3
 	private _forEachAllRows(cb: (arch: ArchetypeView<Defs>) => void): void {
 		const lastTick = this._query.lastRunTick();
 		const archs = this._query.nonEmptyArchs();
 		const ids = this._changedIds;
+		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
 		if (DEV) {
-			// A changed-query loop is still iterating the underlying query, so it must
-			// publish the same optional scope `Query.forEachArchetype` does, otherwise
-			// `getOptionalColumnRead` falls into `assertOptionalFetch`'s lenient
-			// no-scope branch and the `.optional(T)` gate never fires here.
-			// Dev-only. Prod runs the bare loop below byte-for-byte.
 			this._query.assertDenseOnly("changed().forEachArchetype");
 			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
 			try {
 				for (let i = 0; i < archs.length; i++) {
 					const arch = archs[i];
+					// contract: QUERY-15
 					for (let j = 0; j < ids.length; j++) {
 						if (arch.changedTick[ids[j]] > lastTick) {
 							arch.iterDepth++;
@@ -215,6 +197,7 @@ export class ChangedQuery<Defs extends readonly ComponentDef[]> {
 		}
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
+			// contract: QUERY-15
 			for (let j = 0; j < ids.length; j++) {
 				if (arch.changedTick[ids[j]] > lastTick) {
 					cb(allRowsOf(arch));

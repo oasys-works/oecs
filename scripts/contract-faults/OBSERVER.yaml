@@ -1,0 +1,344 @@
+OBSERVER-1:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\t\tif (consumer.reads.has(w)) {"
+    to: "\t\t\t\tif (consumer.reads.has(w) && w < 0) {"
+  - file: src/plugins/observers/observer_registry.ts
+    from: a.cid - b.cid || a.id - b.id;
+    to: a.id - b.id;
+  - file: src/plugins/observers/observer_registry.ts
+    from: for (const o of entries.slice().sort(tie)) if (!seen.has(o)) out.push(o);
+    to: for (const o of entries) if (!seen.has(o)) out.push(o);
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tif (this._topo === null) this._topo = topoOrder(this._entries);"
+    to: "\t\tif (this._topo === null) this._topo = this._entries.slice();"
+OBSERVER-2:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
+      		if (DEV) accessCheck.enter(obs.descriptor);
+      		try {
+      			const trace
+    to: |-
+      		if (DEV) accessCheck.enter(obs.descriptor);
+      		try {
+      			const trace
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
+      			cache.set
+    to: "\t\t\tcache.set"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			this._radixOut = radixSortByIndex(res.scanned, this._radixOut, this._radixC0, this._radixC1);
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\t\t\t\t\tj >= m ||"
+    to: "\t\t\t\t\t\t\ti < n || j >= m ||"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
+      		const prev = DEV
+    to: |-
+      		eids.reverse();
+      		const prev = DEV
+OBSERVER-3:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\tif (obs.onRemove !== undefined) {"
+    to: |-
+      			if (obs.onAdd !== undefined && this._remBuckets.get(obs.cid)?.length) {
+      				const eids = this._addBuckets.get(obs.cid) ?? [];
+      				this._fireEach(obs, obs.onAdd, eids.splice(0), "add");
+      			}
+      			if (obs.onRemove !== undefined) {
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\tif (obs.onDisable !== undefined) {"
+    to: |-
+      			if (obs.onEnable !== undefined) {
+      				const eids = this._enaBuckets.get(obs.cid) ?? [];
+      				if (eids.length) this._fireEach(obs, obs.onEnable, eids.splice(0), "enable");
+      			}
+      			if (obs.onDisable !== undefined) {
+OBSERVER-4:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			while (i < eids.length && !obs.disposed) {
+      				try {
+      					while (i < eids.length && !obs.disposed) {
+      						const eid = eids[i++];
+      						// contract: OBSERVER-12
+    to: |-
+      			while (i < eids.length) {
+      				try {
+      					while (i < eids.length) {
+      						const eid = eids[i++];
+      						// contract: OBSERVER-12
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			while ((i < n || j < m) && !obs.disposed) {
+      				try {
+      					while ((i < n || j < m) && !obs.disposed) {
+    to: |-
+      			while (i < n || j < m) {
+      				try {
+      					while (i < n || j < m) {
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      				if (obs.disposed) return;
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._topo = null;
+      		const dispose
+    to: |-
+      		this._topo?.push(entry);
+      		this._topo ??= null;
+      		const dispose
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._sparseEntries = [...this._sparseEntries, entry];"
+    to: "\t\t(this._sparseEntries as SparseSetEntry[]).push(entry);"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			while (i < eids.length && !obs.disposed) {
+      				try {
+      					while (i < eids.length && !obs.disposed) {
+      						const eid = eids[i++];
+      						// contract: CHANGE-9
+    to: |-
+      			while (i < eids.length) {
+      				try {
+      					while (i < eids.length) {
+      						const eid = eids[i++];
+      						// contract: CHANGE-9
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			if (entry.disposed) return;
+      			// contract: OBSERVER-4
+      			entry.disposed = true;
+    to: "\t\t\tif (entry.disposed) return;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		if (entry.disposed) return;
+      		// contract: OBSERVER-4
+      		entry.disposed = true;
+    to: "\t\tif (entry.disposed) return;"
+OBSERVER-5:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._throwFault();
+      	}
+
+      	private _dispatchSparseSet
+    to: |-
+      	}
+
+      	private _dispatchSparseSet
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._fault ??= { error };"
+    to: "\t\tif (!this._store.simulating || this._fired || true) throw error;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._fault ??= { error };"
+    to: "\t\tthis._fault = { error };"
+OBSERVER-6:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tif (ok) obs.lastRunTick = tick;"
+    to: "\t\tobs.lastRunTick = tick;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tconst tick = this._ctx.advanceChangeTick() - 1;"
+    to: "\t\tconst tick = this._ctx.advanceChangeTick();"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			this._ctx.lastRunTick = obs.lastRunTick;
+      			this._fired = false;
+    to: "\t\t\tthis._fired = false;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._ctx.lastRunTick = obs.lastRunTick;
+      		let ok = false;
+    to: "\t\tlet ok = false;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			this._closeRun(obs, ok);
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			for (const [entry, tick] of runs) entry.lastRunTick = tick;
+    to: |
+      			void runs;
+OBSERVER-7:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			if (this._fired) this._closeRun(obs, this._faultCount === faults);
+      			// contract: OBSERVER-7
+      			this._ctx.lastRunTick = callerTick;
+    to: |-
+      			if (this._fired) this._closeRun(obs, this._faultCount === faults);
+      			if (this._faultCount !== faults) continue;
+      			this._ctx.lastRunTick = callerTick;
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			if (this._fired) this._closeRun(obs, this._faultCount === faults);
+      			// contract: OBSERVER-7
+      			this._ctx.lastRunTick = callerTick;
+    to: "\t\t\tif (this._fired) this._closeRun(obs, this._faultCount === faults);"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			this._ctx.lastRunTick = callerTick;
+      			this._store.simulating = simulating;
+    to: "\t\t\tthis._store.simulating = simulating;"
+OBSERVER-8:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\tlastSetTick: 0,"
+    to: "\t\t\tlastSetTick: this._ctx.advanceChangeTick() - 1,"
+OBSERVER-9:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tif (ran) obs.lastSetTick = this._closeRun(obs, this._faultCount === faults);"
+    to: "\t\tif (ran) obs.lastSetTick = this._closeRun(obs, this._faultCount === faults) - 1;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._store.simulating = simulating;
+      		if (DEV && prev !== null) accessCheck.enter(prev);
+      		// contract: OBSERVER-5
+    to: |-
+      		this._store.simulating = simulating;
+      		this.skipTo(this._ctx.advanceChangeTick());
+      		if (DEV && prev !== null) accessCheck.enter(prev);
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      						fn.call(config, eid, this._ctx);
+      						if (DEV) this._store.trace?.observerFired("set", obs.cid
+    to: |-
+      						fn.call(config, eid, this._ctx);
+      						this._store.drainSet(obs.cid, run + 1);
+      						if (DEV) this._store.trace?.observerFired("set", obs.cid
+OBSERVER-10:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			onAdd !== undefined ||
+      			onRemove !== undefined ||
+      			onDisable !== undefined ||
+      			onEnable !== undefined
+      		) {
+      			throw
+    to: |-
+      			onAdd !== undefined
+      		) {
+      			throw
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			granularity !== "entity" ||
+      			onAdd
+    to: "\t\t\tonAdd"
+OBSERVER-11:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tmerged[term] = Array.isArray(value) ? [...value] : value;"
+    to: "\t\tmerged[term] = value;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tconst value = access[term] ?? _INTERNAL_EMPTY_ACCESS[term];"
+    to: "\t\tconst value = { ...access }[term] ?? _INTERNAL_EMPTY_ACCESS[term];"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		const { onAdd, onRemove, onDisable, onEnable, onSet, granularity } = config;
+      		const isEntitySet
+    to: |-
+      		const { onAdd, onRemove, onDisable, onEnable, onSet, granularity } = { ...config } as ObserverConfig;
+      		const isEntitySet
+OBSERVER-12:
+  - file: src/plugins/observers/observer_registry.ts
+    from: fn.call(config, unsafeCast<EntityID>(eid), this._ctx);
+    to: fn(unsafeCast<EntityID>(eid), this._ctx);
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      						fn.call(config, eid, this._ctx);
+      						if (DEV) this._store.trace?.observerFired("set", obs.sid
+    to: |-
+      						fn(eid, this._ctx);
+      						void config;
+      						if (DEV) this._store.trace?.observerFired("set", obs.sid
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      						fn.call(config, eid, this._ctx);
+      						if (DEV) this._store.trace?.observerFired("set", obs.cid
+    to: |-
+      						fn(eid, this._ctx);
+      						void config;
+      						if (DEV) this._store.trace?.observerFired("set", obs.cid
+  - file: src/plugins/observers/observer_registry.ts
+    from: fn.call(obs.config, arch, this._ctx);
+    to: fn(arch, this._ctx);
+  - file: src/plugins/observers/observer_registry.ts
+    from: fn.call(obs.config, unsafeCast<EntityID>(eids[i]), this._ctx);
+    to: fn(unsafeCast<EntityID>(eids[i]), this._ctx);
+OBSERVER-13:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			dispose();
+      			throw error;
+      		}
+      		return { dispose, [DISPOSE]: dispose };
+      	}
+
+      	private _registerSparse
+    to: |-
+      			throw error;
+      		}
+      		return { dispose, [DISPOSE]: dispose };
+      	}
+
+      	private _registerSparse
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      			dispose();
+      			throw error;
+      		}
+      		return { dispose, [DISPOSE]: dispose };
+      	}
+
+      	private _dispose
+    to: |-
+      			throw error;
+      		}
+      		return { dispose, [DISPOSE]: dispose };
+      	}
+
+      	private _dispose
+OBSERVER-14:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\tif (entry.yieldExisting && entry.onAdd !== undefined) this._yieldExisting(entry);"
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tconst eids = this._store.collectEnabledWith(obs.cid);"
+    to: |-
+      		const eids: number[] = [];
+      		this._store.forEachChangedArchetype(obs.cid, -1, (a) => eids.push(...(a as unknown as { entityList: ArrayLike<number>; length: number }).entityList as never));
+OBSERVER-15:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "key: `${component} ${entry.descriptor.name}`"
+    to: "key: component"
+  - file: src/plugins/observers/observer_registry.ts
+    from: "key: `${component} ${entry.descriptor.name}`"
+    to: "key: entry.descriptor.name + component.slice(0, 5)"
+  - file: src/plugins/observers/index.ts
+    from: |
+      			host.store.eventReaders.observers = () => registry.eventPositions();
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: for (const { key, rank } of saved.observers) byKey.set(key, [...(byKey.get(key) ?? []), rank]);
+    to: for (const { rank } of saved.observers) byKey.set("", [...(byKey.get("") ?? []), rank]);
+  - file: src/plugins/events/event_registry.ts
+    from: "ranks?.length === group.length ? ranks[i] : null"
+    to: "ranks?.length === group.length ? ranks[0] : null"
+OBSERVER-16:
+  - file: src/plugins/observers/observer_registry.ts
+    from: Symbol.dispose ?? (Symbol.for("Symbol.dispose") as typeof Symbol.dispose)
+    to: Symbol.dispose
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		return { dispose, [DISPOSE]: dispose };
+      	}
+
+      	private _registerSparse
+    to: |-
+      		return { dispose } as ObserverHandle;
+      	}
+
+      	private _registerSparse

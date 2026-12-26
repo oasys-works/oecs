@@ -1,4 +1,4 @@
-/** Callers test `DEV`, so production keeps neither the call nor its text. */
+// contract: DEV-2
 export function assertWholeNumber(
 	value: number,
 	call: string,

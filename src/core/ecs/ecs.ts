@@ -1,68 +1,12 @@
 /***
- * ECS. Public ECS facade.
+ * ECS. The world object that an application holds.
  *
- * Single entry point that composes Store (data), Schedule (execution),
- * and SystemContext (system interface) into a unified API. An application
- * reaches the world through ECS, and a system body reaches it through the
- * SystemContext the schedule hands in. A plugin is the third caller, and it
- * reaches further: `ECS.create` hands each installed plugin a `PluginHost`
- * that carries the store, the bare world, the change feed and the system
- * context. See `plugin.ts` for what that host opens and why.
+ * It owns the parts of a world and joins them: `store.ts` holds the data,
+ * `schedule.ts` runs the systems, `system_context.ts` is what a system receives,
+ * and `query_cache.ts` keeps the queries. `ecs_options.ts` and `ecs_memory.ts` read
+ * its options. A plugin adds its facade through the host of `plugin.ts`.
  *
- * Architecture: Facade pattern over an archetype-based ECS.
- * - Entities are generational IDs (no object allocation)
- * - Components are typed array columns grouped by archetype
- * - Queries are cached and live-updated as new archetypes appear
- * - Systems are plain functions scheduled across the lifecycle phases
- *
- * Usage:
- *
- *   const ecs = new ECS({ fixedTimestep: 1 / 50 });
- *
- *   // Record syntax (per-field type control)
- *   const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
- *   const Energy = ecs.registerComponent({ current: "i32", max: "i32" });
- *
- *   // Array shorthand (uniform type, defaults to "f64")
- *   const Vel = ecs.registerComponent(["vx", "vy"] as const);
- *
- *   const Frozen = ecs.registerTag();
- *
- *   // A query is a live, cached view over matching archetypes.
- *   const movers = ecs.query(Pos, Vel);
- *
- *   // Systems declare the components they read and write (dev-mode access checking).
- *   const moveSys = ecs.registerSystem({
- *     reads: [Pos, Vel],
- *     writes: [Pos],
- *     fn: (ctx, dt) => {
- *       movers.forEach((arch) => {
- *         // Reads use getColumnRead (advisory read-only view of the column).
- *         const vx = arch.getColumnRead(Vel, "vx");
- *         const vy = arch.getColumnRead(Vel, "vy");
- *         const ids = arch.entityIds;
- *         for (let i = 0; i < arch.entityCount; i++) {
- *           // ctx.ref is the mutable default. It bumps the component's change tick.
- *           const pos = ctx.ref(Pos, ids[i]);
- *           pos.x += vx[i] * dt
- *           pos.y += vy[i] * dt
- *         }
- *       });
- *     },
- *   });
- *
- *   ecs.addSystems(SCHEDULE.UPDATE, moveSys);
- *   ecs.startup();
- *
- *   const e = ecs.spawn();
- *   ecs.addComponent(e, Pos, { x: 0, y: 0 });
- *   ecs.addComponent(e, Vel, { vx: 1, vy: 2 });
- *   ecs.addComponent(e, Frozen);
- *   ecs.flush();
- *
- *   // game loop
- *   ecs.update(1 / 60);
- *
+ * The band at the end of the class holds the members that only pass a call on.
  ***/
 
 import { Store, type Template, type TemplateOverrides } from "./store";
@@ -167,19 +111,11 @@ import {
 } from "./plugin_slots";
 import { DEV } from "../../dev_flag";
 
-/** `ECSOptions` moved to `ecs_options.ts` with the guards that read it. The
- * re-export holds the name a caller already imports from this module. */
 export type { ECSOptions };
 
-/** The plugins installed on a world. Each optional subsystem contributes
- * its facade property here, so a world that never installed one cannot name it.
- * The empty default keeps `ECS` usable unparameterised. */
 export type Plugins = object;
 
 export class ECS<C extends Plugins = object> implements QueryResolver {
-	/** Phantom. Carries the installed-plugin surface so `C` is measurable
-	 * to the compiler. Declared, never assigned, and erased from the emitted
-	 * JavaScript, so it costs a world nothing. */
 	declare readonly __plugins?: C;
 
 	/** Build a world with plugins installed.
@@ -201,13 +137,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const world = new ECS<PluginsOf<P>>(options);
 		const plugins = options?.plugins;
 		if (plugins !== undefined) {
-			// The list is walked in order, so a plugin that names a
-			// dependency has to come after it. Order is the whole check: a
-			// later plugin can read what an earlier one installed, never the
-			// reverse.
 			const installed = new Set<string>();
 			for (let i = 0; i < plugins.length; i++) {
 				const plugin = plugins[i] as unknown as Plugin<object>;
+				// contract: PLUGIN-1
 				const requires = plugin.requires;
 				if (requires !== undefined) {
 					for (let r = 0; r < requires.length; r++) {
@@ -215,9 +148,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 							throw pluginMissingError(requires[r], `${plugin.name} plugin`);
 					}
 				}
+				// contract: PLUGIN-1
 				if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
 				installed.add(plugin.name);
 				const surface = plugin.install(world._pluginHost());
+				// contract: PLUGIN-3
 				if (DEV) assertPluginSurface(world, plugin.name, surface);
 				addPluginSurface(world, surface);
 			}
@@ -225,8 +160,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return world as ECS<PluginsOf<P>> & PluginsOf<P>;
 	}
 
-	/** The host a plugin installs through. Built per world, once per
-	 * install. Cold path. */
 	private _pluginHost(): PluginHost {
 		return {
 			store: this._store,
@@ -244,10 +177,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			},
 			memory: this._pluginMemory(),
 			installRoute: (planner) => {
+				// contract: PLUGIN-5
 				if (this._routePlanner !== null) throw pluginInstalledTwiceError("route");
-				// Keyed and cold at install. The world caches the planner into
-				// the typed field the registration path already read, so no hot
-				// path learns that a route exists by name.
 				this._routePlanner = planner;
 				const schedule = this._schedule;
 				return { route: (dispatch) => schedule.setRoute(dispatch) };
@@ -256,19 +187,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		};
 	}
 
-	/** Where this world's bytes are, for a plugin that reads them directly.
-	 * Built once, at install.
-	 *
-	 * `backing` is a getter, because a reader can attach after a grow, and a
-	 * grow replaces the buffer the world started with. The wasm memory
-	 * survives a grow, so it answers first. Cold path. */
 	private _pluginMemory(): PluginMemory {
 		const memory = this._memory;
 		const store = this._store;
 		return {
 			get backing(): SharedArrayBuffer | WebAssembly.Memory | null {
+				// contract: PLUGIN-6
 				if (memory.wasmMemory !== null) return memory.wasmMemory;
 				const buffer = store.columnStore.buffer;
+				// contract: MEMORY-7, PLUGIN-6
 				const hasShared = typeof SharedArrayBuffer !== "undefined";
 				return hasShared && buffer instanceof SharedArrayBuffer ? buffer : null;
 			},
@@ -280,22 +207,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private readonly _store: Store;
 	private readonly _schedule: Schedule;
 	private readonly _ctx: SystemContext;
-	/** What each plugin contributes to the archetype closure `startup()`
-	 * plants. Empty on a world that installed no such plugin, and read once, at
-	 * startup. */
 	private readonly _prewarmSources: (() => readonly SystemDescriptor[])[] = [];
-	/** What each plugin ends when the world goes away, in install order. */
 	private readonly _disposeHooks: (() => void)[] = [];
-	/** The consumers of the tick-tail detection point, in install order. Each
-	 * one runs once per `update()` with the change tick of the point. Empty on
-	 * a world that installed no consumer, and the tail reads the length once. */
 	private readonly _settleHooks: ((run: number) => void)[] = [];
 
-	// --- Grouped facades ---
-	// Cohesive secondary surfaces, each wrapping the same Store entry points
-	// the pre-0.5 flat methods used. The flat forms went away in 0.5.0. The
-	// hot-path API stays flat: component ops, queries, spawn and destroy,
-	// sparse ops.
 	/** World resources, to register, get, set, remove and test. See
 	 * `ECSResources`. */
 	public readonly resources: ECSResources;
@@ -308,51 +223,26 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private readonly _systems: Set<SystemDescriptor> = new Set();
 	private _nextSystemId = 0;
 
-	// Tick counter for change detection
-
-	// DEV-only: true while this world's schedule is executing (startup and update).
-	// Distinguishes "a system of this world is on the stack" from "some other
-	// world's system opened the process-global accessCheck span", driving a
-	// second world from inside a system is a supported pattern, and its
-	// host-facade mutations must not trip this world's in-system guards.
 	private _updating = false;
 	private _started = false;
-	/** The change tick at which the last update that finished ended. */
 	private _updateEndTick = 0;
 	private _disposed = false;
 
 	private readonly _onAddedDone = new Set<SystemDescriptor>();
 
-	// Fixed timestep accumulator
 	private _fixedTimestep: number;
 	private _maxFixedSteps: number;
 
-	// Reusable BitSet for building query masks, avoids allocation per query() call
 	private readonly _scratchMask: BitSet = new BitSet();
 
 	private _nextQueryIdCounter: number = 0;
-	/** @internal The queries by mask set, not public API. */
+	/** @internal */
 	public readonly caches: QueryCache = new QueryCache();
 
-	// --- SAB layout subscribers (e.g. a compute backend) ---
-	// The engine publishes SAB-layout changes to whoever subscribed via
-	// `subscribeLayout`. The engine has no knowledge of what the
-	// listeners do with the layout, their typed call surfaces live in the
-	// consumer's own code.
 	private readonly _layoutSubscribers: StoreLayoutListener[] = [];
 
-	// The opt-in compute backend, or null (the default, pure-TS). A
-	// system carrying a `backendHandle` is routed here by the `Schedule` when
-	// this is set. Otherwise its `fn` runs. Attached via `attachBackend`.
 	private _backend: ComputeBackend | null = null;
 
-	// What the workers plugin installed, or null (the default). `registerSystem`
-	// reads it only inside `if (config.parallel !== undefined)`, so a world
-	// with no parallel system never touches it, and a world without the plugin
-	// builds no plan and runs the system's `fn`.
-	// The one system dispatch route, `null` until a plugin installs one. Read
-	// at registration, which is cold. The schedule holds its own typed field
-	// for the dispatch, so nothing on a frame path reads this.
 	private _routePlanner: SystemRoutePlanner | null = null;
 
 	private readonly _memory: ResolvedECSMemory;
@@ -374,12 +264,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	constructor(options?: ECSOptions) {
-		// Loud migration guard: the pre-release sizing knobs were
-		// *replaced*, not aliased. An untyped JS caller still passing them
-		// would otherwise be silently ignored, and a silently-dropped
-		// `bufferAllocator` means a WASM consumer's module would read a different
-		// buffer than the columns live in.
 		const hasOwn = Object.prototype.hasOwnProperty;
+		// contract: MEMORY-10
 		if (
 			options !== undefined &&
 			(hasOwn.call(options, "initial_capacity") || hasOwn.call(options, "buffer_allocator"))
@@ -391,9 +277,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 					"and buffer_allocator as memory.wasm (WASM-backed) or memory.allocator (custom in-place)"
 			);
 		}
-		// Typo tripwire: an unknown key (e.g. `initialCapacity`) would otherwise
-		// be silently ignored, excess-property checking doesn't fire on a value
-		// built through a variable or spread. Dev-only, warn not throw.
+		// contract: WORLD-7
 		if (DEV && options !== undefined) {
 			for (const key of Object.keys(options)) {
 				if (!ECS_OPTION_KEYS.has(key)) {
@@ -405,11 +289,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		}
 		const memory: ResolvedECSMemory = resolveECSMemory(options?.memory);
 		this._memory = memory;
-		// `onBufferReplaced` fires after every extend and grow so any subscribed
-		// listener (typically a compute backend) can re-walk the layout
-		// descriptor. The callback is captured here rather than in Store
-		// so Store has no reason to know about layout listeners, the
-		// layering stays one-way.
 		this._store = new Store({
 			initialCapacity: memory.columnCapacity,
 			columnShare: memory.columnShare,
@@ -421,6 +300,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				budgetEntities: memory.budgetEntities
 			},
 			storeBase: memory.storeBase,
+			// contract: BACKEND-4
 			onBufferReplaced: () => {
 				const subs = this._layoutSubscribers;
 				for (let i = 0; i < subs.length; i++) {
@@ -435,31 +315,20 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._schedule = new Schedule(options?.onWarn);
 		this.resources = new ECSResources(this._store);
 		this.snapshots = new ECSSnapshots(this._store);
-		// Reserve a slot for every plugin facade this package ships, filled
-		// or not. `ECS.create` then assigns into an existing property instead of
-		// adding one, so a world with plugins and a world without share one
-		// hidden shape. Measured: without this, `spawn` on a bare world slowed
-		// once a plugin world existed in the same process, because the call
-		// site saw two shapes. The names cost no import, so the core still
-		// carries none of the plugin code. A plugin outside this package
-		// adds a slot and pays that cost.
-		//
-		// Each slot holds a reader that names the missing plugin, not
-		// `undefined`. `ECS.create` overwrites the value, so the shape is the
-		// same either way.
 		const slots = this as unknown as Record<string, unknown>;
+		// contract: PLUGIN-4
 		slots.relations = MISSING_RELATIONS;
 		slots.events = MISSING_EVENTS;
 		slots.observe = missingObserve;
 		slots.transact = missingTransact;
 		slots.workers = MISSING_WORKERS;
 		this._ctx = new SystemContext(this._store);
-		// Observers dispatch through the shared SystemContext + accessCheck. The
-		// store calls the structural hook between fixed-point flush rounds. OnSet
-		// is driven from `update()`'s tail (the post-update detection point).
 
+		// contract: SYSTEM-14
 		this._store.onTransact(() => this._schedule.saveRunTicks());
+		// contract: SYSTEM-15
 		this._store.eventReaders.systems = () => this._schedule.eventPositions();
+		// contract: CHANGE-5
 		this._store.onTransact(() => {
 			const { lastRunTick } = this._ctx;
 			const updateEndTick = this._updateEndTick;
@@ -468,6 +337,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				this._updateEndTick = updateEndTick;
 			};
 		});
+		// contract: RESOURCE-2
 		this._store.onTransact(() => this._store.resources.save());
 
 		this._fixedTimestep = validateFixedTimestep(options?.fixedTimestep ?? DEFAULT_FIXED_TIMESTEP);
@@ -508,6 +378,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * backend, a Worker proxy, a debug recorder) and drives it from its own
 	 * code. A `ComputeBackend` is subscribed automatically by `attachBackend`,
 	 * so most consumers call that rather than this directly. */
+	// contract: BACKEND-4
 	public subscribeLayout(listener: StoreLayoutListener): () => void {
 		this._layoutSubscribers.push(listener);
 		listener.setLayout(this._memory.storeBase);
@@ -540,9 +411,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		}
 		this._backend = backend;
 		this._schedule.setBackend(backend);
+		// contract: BACKEND-4
 		const unsubscribeLayout = this.subscribeLayout(backend);
 		return () => {
 			unsubscribeLayout();
+			// contract: BACKEND-5
 			if (this._backend === backend) {
 				this._backend = null;
 				this._schedule.setBackend(null);
@@ -602,9 +475,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		schema: S,
 		opts?: ComponentRegisterOptions<"dense">
 	): DenseComponentDef<S>;
-	// Overload 2: array shorthand (uniform type, defaults to "f64"). On a
-	// `{ deterministic: true }` world the "f64" default is rejected, pass
-	// an explicit integer type, e.g. `registerComponent(["x","y"], "i32")`.
 	public registerComponent<const F extends readonly string[]>(
 		fields: F,
 		opts: ComponentRegisterOptions<"sparse"> & { readonly storage: "sparse" }
@@ -619,7 +489,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		type?: T,
 		opts?: ComponentRegisterOptions<"dense">
 	): DenseComponentDef<{ readonly [K in F[number]]: T }>;
-	// Implementation
 	public registerComponent(
 		schemaOrFields: Record<string, TypedArrayTag> | readonly string[],
 		typeOrOpts?: TypedArrayTag | ComponentRegisterOptions,
@@ -629,6 +498,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		let schema = schemaOrFields as Record<string, TypedArrayTag>;
 		if (Array.isArray(schemaOrFields)) {
 			const t = typeof typeOrOpts === "string" ? typeOrOpts : "f64";
+			// contract: COMP-8
 			schema = Object.create(null) as Record<string, TypedArrayTag>;
 			for (const field of schemaOrFields) schema[field] = t;
 		}
@@ -682,7 +552,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			if (template !== undefined) assertTemplate(template, "spawn");
 		}
 		if (template === undefined) return this._store.createEntity();
-		// Branches here, because a branch in the store body costs a dense spawn a tenth.
 		if (template.sparse !== null) return this._store.spawnSparse(template, overrides);
 		return this._store.spawn(template, overrides);
 	}
@@ -714,7 +583,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		for (let i = 0; i < items.length; i++) {
 			arch = store.nextArchetype(arch, bundleDef(items[i] as BundleOrDef));
 			if (arch !== null) continue;
-			// A value that throws must leave no new archetype, so read them all first.
+			// contract: COMP-2
 			const plain: BundleOrDef[] = [];
 			for (let n = 0; n < items.length; n++) {
 				const item = items[n] as BundleOrDef;
@@ -724,6 +593,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			store.plantBundle(plain);
 			return this.spawnBundle(...plain);
 		}
+		// contract: COMP-2
 		const staged = store.stageBundle(arch);
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i] as BundleOrDef;
@@ -755,24 +625,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.spawnMany(template, count, overrides);
 	}
 
-	/** DEV-only: throw when an *immediate* host structural mutator is called
-	 * from inside one of this world's system bodies. An observer callback and an
-	 * `onAdded` hook run in the same access span, so the guard covers them too.
-	 * One rule covers every host structural mutator: `despawn`, `addComponent`,
-	 * `addComponents`, `removeComponent`, `removeComponents`,
-	 * `batchAddComponent`, `batchRemoveComponent`, `disable`, `enable`, and the
-	 * spawn family (`spawn`, `spawnBundle` and `spawnMany`).
-	 * An immediate structural op mid-schedule can move or swap rows
-	 * a running query is walking. A spawn-append into that archetype can trip a
-	 * column realloc under it. Neither is visible to observers. The archetype-level
-	 * `_iterDepth` guard only catches mutations touching the archetype currently
-	 * being iterated (and the append paths skip even that), so an op landing
-	 * elsewhere would silently skip observers. The receiver rule ("inside a
-	 * system, use ctx.commands") is enforced wholesale here.
-	 *
-	 * `_updating` scopes the guard to this world: the accessCheck slot is
-	 * process-global, so without it a system of world A mutating world B (a
-	 * supported pattern. B is not mid-iteration) would false-throw. */
+	// contract: WORLD-1
 	private _assertOutsideSystem(op: string, alternative: string): void {
 		this._assertNotDisposed(op);
 		if (this._updating && accessCheck.current() !== null) {
@@ -808,16 +661,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._store.destroyEntity(entityId);
 		return this;
 	}
-
-	// --- Entity enable and disable ---
-	// A disabled entity keeps its components, relations, sparse data, and stable
-	// `EntityID`, but is excluded from queries by default (it sits in the disabled
-	// tail of its archetype, so `arch.entityCount` skips it). No archetype
-	// transition. Toggling is a single row swap. Host-side calls are immediate
-	// (mirrors `addComponent`). The deferred in-system path is
-	// `ctx.commands.disable` and `ctx.commands.enable`, because a row swap would
-	// corrupt an in-flight `forEachArchetype` over that archetype. An entity with no
-	// component has no row, and it keeps the state on its own.
 
 	/** Disable `entityId` (idempotent). Excluded from default queries until re-enabled. */
 	public disable(entityId: EntityID): this {
@@ -864,7 +707,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._assertOutsideSystem("addComponent", "ctx.commands.add (deferred to the phase flush)");
 			accessCheck.assertAdd(def);
 		}
-		// Branches here, so sparse calls do not train the dense body in the store.
 		if (isSparseDef(def)) this._store.addSparse(entityId, def, values ?? bundleValues(item));
 		else this._store.addComponent(entityId, def, values ?? bundleValues(item));
 		return this;
@@ -981,6 +823,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const id = def.id;
 		if (id >= SPARSE_ID_BASE)
 			return this._store.getSparseField(entityId, def as SparseComponentDef, field);
+		// contract: ENTITY-12
 		const arch = this._store.resolveLiveEntity("getField", entityId);
 		return arch.readField(this._store.resolvedRow, id, field);
 	}
@@ -1015,8 +858,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				`refRead: ${componentLabel(def)} has no columns in this archetype, the entity doesn't hold it, or it is a tag (no fields to ref)`,
 				{ component: def.id, entity: entityId }
 			);
-		// ! safe in prod (dev guard above): _accCols is populated for all components with fields in this archetype
 		const ref = createRef<S>(arch.accessorColumns[def.id]!, row);
+		// contract: REF-3
 		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
 		return ref;
 	}
@@ -1092,6 +935,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			return this._store.hasSparse(entityId, def)
 				? this._store.getSparseField(entityId, def, field)
 				: undefined;
+		// contract: ENTITY-12
 		if (!this._store.hasComponent(entityId, def)) return undefined;
 		const arch = this._store.resolveEntity(entityId);
 		return arch.readField(this._store.resolvedRow, def.id, field);
@@ -1112,13 +956,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.setSparseField(entityId, def, field, value);
 			return;
 		}
+		// contract: ENTITY-12
 		const arch = this._store.resolveLiveEntity("setField", entityId);
 		const row = this._store.resolvedRow;
 		const col = arch.getColumnMut(def, field, this._store.changeTick);
 		col[row] = value;
-		// Per-entity onSet observers drain the opt-in dirty list. Record
-		// this host-side write so an entity-granular observer sees it, matching
-		// `SystemContext.setField`. Gated so the no-observer path pays nothing.
 		if (this._store.anyDirtyTracked) this._store.noteSet(def.id as number, arch, row, entityId);
 	}
 
@@ -1154,12 +996,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * });
 	 */
 	public query<T extends ComponentDef[]>(...defs: T): Query<T> {
-		// Reuse scratchMask to avoid allocating a new BitSet per query call.
-		// Zero it out, set bits, then hand the scratch straight to the resolver:
-		// `resolveQuery` Borrows its mask arguments (it copies on the mint path,
-		// twice, and `Store.registerQuery` copies again), so the caller-side
-		// `.copy()` this used to do was pure garbage on the cache-hit path,
-		// a BitSet + backing `number[]` per `ecs.query(...)` call.
+		// contract: QUERY-2
 		const mask = this._scratchMask;
 		mask.words.fill(0);
 		return composeQuery(this, mask, defs);
@@ -1185,8 +1022,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		anyOf: BitSet | null,
 		defs: readonly ComponentDef[]
 	): Query<any> {
-		// Combine three hashes into one cache key using xor with golden-ratio
-		// multipliers to reduce collision probability between masks
 		const incHash = include.hash();
 		const excHash = exclude ? exclude.hash() : 0;
 		const anyHash = anyOf ? anyOf.hash() : 0;
@@ -1194,22 +1029,13 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			(incHash ^ Math.imul(excHash, HASH_GOLDEN_RATIO) ^ Math.imul(anyHash, HASH_SECONDARY_PRIME)) |
 			0;
 
+		// contract: QUERY-3
 		const cached = this.caches.findDedup(key, include, exclude, anyOf);
 		if (cached !== undefined) return cached.query;
 
-		// Mint path. The masks are copied three times below at three different
-		// moments (into `registerQuery`'s record, into the `Query`, and into the
-		// dedup entry), so the borrow contract documented above has to hold across
-		// all three: a callee that mutated `include` mid-mint would give the copies
-		// different contents and silently mis-key the cache. `ecs.query` passes a
-		// reusable scratch mask, and `Query.and`, `.not` and `.or` pass another
-		// Query's live mask, so a violation corrupts existing queries, not only a
-		// temporary. Everything reachable from here (`getMatchingArchetypes`,
-		// `bucketPush`) only reads them.
-		//
-		// Store.registerQuery returns a live Archetype[] that the Store will
-		// push new matching archetypes into as they are created
+		// contract: QUERY-1
 		const result = this._store.registerQuery(include, exclude ?? undefined, anyOf ?? undefined);
+		// contract: QUERY-2
 		const q = new Query(
 			result,
 			defs as ComponentDef[],
@@ -1220,6 +1046,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._nextQueryIdCounter++
 		);
 		this._store.updateQueryRef(result, q);
+		// contract: QUERY-2, QUERY-3
 		this.caches.addDedup(key, {
 			includeMask: include.copy(),
 			excludeMask: exclude?.copy() ?? null,
@@ -1284,9 +1111,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		QR extends ResourcesAccessDecl = readonly never[],
 		QW extends ResourcesAccessDecl = readonly never[]
 	>(config: TypedSystemConfig<R, W, Sp, Rm, De, Tr, RR, RW, QR, QW>): SystemDescriptor;
-	// any: overload implementation must unify bare fn, (fn, queryFn), SystemConfig,
-	// and the typed config (whose all-`any` instantiation stands in for every
-	// literal inference).
 	public registerSystem(
 		fnOrConfig:
 			| ((q: Query<any>, ctx: SystemContext, dt: number) => void)
@@ -1300,7 +1124,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 		if (typeof fnOrConfig === "function") {
 			if (queryFn !== undefined) {
-				// (fn, queryFn) overload, resolve query at registration time
 				const q = queryFn(new QueryBuilder(this));
 				const ctx = this._ctx;
 				const fn = fnOrConfig as (q: Query<any>, ctx: SystemContext, dt: number) => void;
@@ -1310,21 +1133,16 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			}
 		} else {
 			self = fnOrConfig as SystemConfig;
+			// contract: SYSTEM-11
 			config = _readSystemConfig(self);
 		}
 
-		// Declared-access lint: catch a `queries` declaration that outruns
-		// `reads ∪ writes` at registration, before the system's first iteration.
 		if (DEV) this._assertNotDisposed("registerSystem");
 		if (DEV) _assertQueriesDeclared(config);
 		if (DEV) _assertSystemRunnable(config);
 
-		// The installed route resolves its plan here, once. The plugin owns the
-		// plan and its validation, so a world with no route leaves `routePlan`
-		// undefined and the system runs its `fn`. The planner answers `undefined`
-		// for a system it does not claim, which is why the core spells no
-		// plugin's config member. Registration is cold.
 		const planner = this._routePlanner;
+		// contract: PLUGIN-5
 		const routePlan: object | undefined =
 			planner === null ? undefined : planner.plan(self ?? config);
 
@@ -1339,6 +1157,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	}
 
 	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): this {
+		// contract: SYSTEM-13
 		if (DEV) this._assertHoldsSystems(entries);
 		this._schedule.addSystems(phase, ...entries);
 		return this;
@@ -1369,13 +1188,16 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			}
 			return this;
 		}
-		// All before `onRemoved`, because that hook can throw or call this again.
+		// contract: WORLD-5
 		this._systems.delete(system);
 		this._schedule.removeSystem(system);
+		// contract: PLUGIN-5
 		if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
+		// contract: COMMAND-21
 		const { simulating } = this._store;
 		this._store.simulating = true;
 		try {
+			// contract: SYSTEM-12
 			system.onRemoved?.call(system.self);
 		} finally {
 			this._store.simulating = simulating;
@@ -1412,37 +1234,36 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				);
 			}
 		}
-		// Archetype prewarm, walk every registered system's `spawns` +
-		// `transitions` to compute the archetype closure they can produce,
-		// and plant the whole set in a single `extendColumnStore` call. After
-		// this returns, every spawn and transition target hits the cached
-		// `archGetOrCreateFromMask` path, no per-add SAB extends, which
-		// was the O(N²) cost this avoids. Dynamically-generated masks not
-		// covered by the closure still hit the lazy single-mask fallback.
 		this._prewarmArchetypes();
 
 		if (DEV) this._updating = true;
 		let done = false;
+		// contract: DEFER-10
 		this._store.beginFrame();
 		const events = this._store.hasEvents ? this._store.events : null;
-		// The events up to this tick are from a hook or a phase that ended.
 		let keptTick = 0;
+		// contract: PHASE-15
 		const keepEvents = (): void => {
 			keptTick = this._store.advanceChangeTick() - 1;
 		};
 		keepEvents();
 		try {
+			// contract: COMMAND-21
 			this._store.simulating = true;
 			for (const descriptor of this._systems.values()) {
+				// contract: PHASE-6
 				if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
 				if (DEV) accessCheck.enter(descriptor);
 				try {
+					// contract: SYSTEM-12
 					descriptor.onAdded.call(descriptor.self, this._ctx);
 				} finally {
+					// contract: ACCESS-3
 					if (DEV) accessCheck.leave();
 				}
+				// contract: PHASE-6
 				this._onAddedDone.add(descriptor);
-				// A retry skips this hook, so what it queued must stay.
+				// contract: PHASE-15
 				this._store.beginFrame();
 				keepEvents();
 			}
@@ -1452,6 +1273,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			if (DEV) this._started = true;
 		} finally {
 			if (!done) {
+				// contract: DEFER-10, PHASE-15
 				this._store.abandonFrame();
 				if (events !== null) events.dropAfter(keptTick);
 			}
@@ -1472,14 +1294,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		}
 	}
 
-	/** Compute the archetype closure from every registered system's and
-	 * observer's `spawns` + `transitions` and ask the store to plant the
-	 * whole set in one `extendColumnStore` call. Observers carry the same
-	 * access shape systems do (a synthesized `SystemDescriptor`), so an
-	 * observer that spawns and transitions gets its target archetype prewarmed
-	 * too rather than first-touching lazily mid-tick. Exposed as
-	 * `private` because the only caller is `startup()`. Visible to tests via
-	 * the `archetypeCount` delta on the public ECS facade. */
+	// contract: ARCH-9
 	private _prewarmArchetypes(): void {
 		const sources = this._prewarmSources;
 		const contributed: SystemDescriptor[] = [];
@@ -1515,25 +1330,18 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._assertNotDisposed("update");
 			if (!this._started) this._assertNoStartupWork();
 		}
+		// contract: WORLD-2
 		validateDeltaTime(dt);
 		const clock = this._store.frameClock;
 		let settled = false;
-		// Multi-world re-entrancy: a system may drive a *second* world's
-		// tick from inside its own open access span, e.g. a host running N
-		// worlds where world A's system calls `worldB.update()`. The schedule's
-		// per-system `enter` and `leave` writes the single process-global
-		// `accessCheck` slot, so B's tick ends with the slot nulled, silently
-		// disabling dev access enforcement for the rest of A's system body (the
-		// `check*` guards early-return when no span is active). Snapshot the
-		// caller's span and restore it after the tick, the same save and restore the
-		// observer dispatch already performs for nested spans (`dispatchStructural`
-		// and `dispatchSet` on the registry). Dev-only. `prevAccessSpan` is
-		// null on the normal host-driven (non-nested) path, so the restore is a
-		// no-op there. This keeps each world isolated.
+		// contract: ACCESS-3
 		const prevAccessSpan = DEV ? accessCheck.current() : null;
+		// contract: DEFER-10
 		this._store.beginFrame();
+		// contract: PHASE-9
 		this._ctx.lastRunTick = this._updateEndTick;
 		const events = this._store.hasEvents ? this._store.events : null;
+		// contract: COMMAND-16, COMMAND-21
 		const { simulating, watches } = this._store;
 		for (let i = 0; i < watches.length; i++) watches[i].updateBegan(clock.nextTick, dt);
 		try {
@@ -1543,24 +1351,22 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.tick = clock.nextTick;
 			if (DEV) this._store.trace?.tickBegin(clock.nextTick, dt);
 
-			// Publish row counts before the first phase runs. Covers any
-			// immediate-mode `addComponents`, `removeComponents` or
-			// `despawn` the host did between updates, those mutate
-			// archetype lengths without touching the SAB descriptor.
-			// Subsequent phase boundaries re-publish via `ctx.flush()`, so
-			// any WASM scan in any phase sees fresh `row_count` fields.
+			// contract: BACKEND-2
 			this._store.publishRowCounts();
 
+			// contract: PHASE-5
 			if (this._schedule.hasFixedSystems()) {
 				const left = clock.accumulator;
 				clock.accumulator += dt;
 				const maxAcc = this._maxFixedSteps * this._fixedTimestep;
+				// contract: WORLD-3
 				if (clock.accumulator > maxAcc) {
 					clock.accumulator = maxAcc;
 				}
 				while (clock.accumulator >= this._fixedTimestep) {
+					// contract: PHASE-17
 					clock.accumulator -= this._fixedTimestep;
-					// `left + dt` can round up to two whole steps.
+					// contract: WORLD-4
 					if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)
 						clock.accumulator = left;
 					if (events !== null) events.beginStep();
@@ -1571,21 +1377,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 			this._schedule.runUpdate(this._ctx, dt);
 			this._store.simulating = false;
-			// The post-update detection point:
-			// per-entity onSet drains the dirty list, archetype-granular onSet scans
-			// the change tick, both in canonical order. The point gets its own
-			// change tick, above every run this frame, so an observer's baseline
-			// orders against every system's stamps and against the previous host
-			// window. onSet runs inside the update, so it reads the settled
-			// component snapshot *and* this tick's events, and the systems get what
-			// it emits in the next update. Any structural ops an onSet observer
-			// enqueues flush at the next tick's first phase boundary.
-			// The tick advances whether or not a consumer exists. It marks the
-			// detection point, which a `changed()` query reads on a world that
-			// installed no plugin. Only the dispatch is conditional.
 			const setTick = this._store.advanceChangeTick();
 			const settle = this._settleHooks;
 			let fault: { error: unknown } | null = null;
+			// contract: PLUGIN-7
 			for (let i = 0; i < settle.length; i++) {
 				try {
 					settle[i](setTick);
@@ -1595,18 +1390,19 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			}
 			if (fault !== null) throw fault.error;
 			if (DEV) this._store.trace?.tickEnd(clock.nextTick);
+			// contract: PHASE-17
 			clock.nextTick++;
-			// The host window. A write between two updates stamps the value this
-			// leaves, which is above every system's last run and above the onSet
-			// dispatch, so the next frame reports it once at both grains.
+			// contract: PHASE-9, PHASE-16
 			this._updateEndTick = this._store.advanceChangeTick() - 1;
 			settled = true;
 		} finally {
+			// contract: DEFER-10
 			if (!settled) this._store.abandonFrame();
 			if (events !== null) events.endUpdate(settled);
 			if (DEV) this._updating = false;
-			// Restore the outer world's access span (no-op when not nested).
+			// contract: ACCESS-3
 			if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);
+			// contract: COMMAND-21
 			this._store.simulating = simulating;
 			for (let i = 0; i < watches.length; i++) watches[i].updateEnded(settled);
 		}
@@ -1645,6 +1441,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		if (this._disposed) return;
 		this._disposed = true;
 		const faults: unknown[] = [];
+		// contract: WORLD-6
 		const attempt = (hook: () => void): void => {
 			try {
 				hook();
@@ -1652,15 +1449,12 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				faults.push(error);
 			}
 		};
-		// The workers hold the store bytes and keep the process alive, so they
-		// stop with the world. `dispose` is synchronous and the stop is not, so
-		// the plugin starts it here and a caller that wants the end awaits
-		// `world.workers.detach()` instead.
 		const disposers = this._disposeHooks;
 		for (let i = 0; i < disposers.length; i++) attempt(disposers[i]);
 		for (const descriptor of this._systems.values()) {
-			// First, so a hook that calls `removeSystem` runs no hook again.
+			// contract: WORLD-6
 			this._systems.delete(descriptor);
+			// contract: SYSTEM-12
 			attempt(() => descriptor.dispose?.call(descriptor.self));
 			attempt(() => descriptor.onRemoved?.call(descriptor.self));
 		}
@@ -1687,11 +1481,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	public template<Items extends readonly BundleOrDef[]>(
 		...items: StrictBundles<Items>
 	): Template<DefsOf<Items>> {
-		// DEV-only: reject the old array-of-entries call. Before the 0.5
-		// callable-bundle change the shape was `template([{ def, values }])`, and
-		// that shape stayed in one JSDoc example after the change. An array reaches
-		// `createTemplate`, which reads `entries[0].def.id` and fails with a
-		// `TypeError` about `id`. That error names the store, not the caller.
 		if (DEV && items.length === 1 && Array.isArray(items[0])) {
 			throw new ECSError(
 				ECS_ERROR.INVALID_TEMPLATE,
@@ -1709,26 +1498,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.createTemplate(entries) as unknown as Template<DefsOf<Items>>;
 	}
 
-	// ============================================================================
 	// === BEGIN STORE PASS-THROUGH BAND ===
-	//
-	// Every member below is a single mechanical delegation to a collaborator,
-	// one of `this._store`, `this._schedule` and `this._ctx`.
-	// It may also delegate to one the store exposes by name, one of
-	// `this._store.relations`, `.events`, `.resources` and `.snapshots`. Each is
-	// exactly one call or property read,
-	// optionally followed by `return this` for chaining. No branches, no loops,
-	// no dev checks, no argument adaptation beyond literal defaults. The named
-	// hop is not logic, it says which object owns the state, so the store no
-	// longer needs a forwarding method per operation. This section must stay
-	// logic-free, a method that outgrows the shape (gains a check, adapts a
-	// result, combines calls) moves above the band, next to the other real
-	// logic.
-	//
-	// Enforced by src/core/ecs/__tests__/unit/ecs_passthrough_guard.test.ts,
-	// which parses this file and asserts the shape of every member between
-	// the begin and end markers.
-	// ============================================================================
 
 	/** Resolve a consumer-declared SAB region's byte offset by `region_id`, or
 	 * 0 when absent. Generic, de-gamed replacement for the removed
@@ -1794,8 +1564,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.entityCount;
 	}
 
-	// No sparse branch in here: V8 stops peeling a loop over this call with one,
-	// and each test then costs a third more.
+	// contract: ACCESS-9
 	public hasComponent<D extends ComponentDef<any>>(
 		entityId: EntityID,
 		def: D & HasDense<D>
@@ -1803,6 +1572,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._store.hasComponent(entityId, def);
 	}
 
+	// contract: ACCESS-9
 	public hasSparse(entityId: EntityID, def: SparseComponentDef<any>): boolean {
 		return this._store.hasSparse(entityId, def);
 	}
@@ -1944,9 +1714,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	// === END STORE PASS-THROUGH BAND ===
 }
 
-/** @internal, test seam for the closure walk that `archetype_closure.ts`
- * holds. Exposed so the prewarm tests can exercise the walk without standing
- * up a full Store. */
+/** @internal */
 export const _ecsInternals = {
 	computeArchetypeClosure
 };

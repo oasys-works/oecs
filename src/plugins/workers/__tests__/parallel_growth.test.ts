@@ -78,6 +78,7 @@ function growPastCapacity(world: ReturnType<typeof integrateWorld>): void {
 }
 
 describe.each(BACKINGS)("a grow between two frames on the %s backing", (backing) => {
+	// contract: STORE-4, MEMORY-2
 	it("is followed by the workers", async () => {
 		const sequential = integrateWorld(backing);
 		sequential.ecs.update(DT);

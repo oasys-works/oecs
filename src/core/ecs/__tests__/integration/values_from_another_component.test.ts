@@ -141,6 +141,7 @@ const EACH = SOURCES.flatMap(([name, source]): [string, string, typeof source, b
 
 describe("a ref or a cursor gives the default for a field that its component lacks", () => {
 	for (const [write, run] of WRITES) {
+		// contract: COMP-1, DEFER-3
 		it.each(EACH)(`${write} from %s, %s`, (_, _m, source, made) => {
 			const w = build(made);
 			const got = run(w, w.ids[0], source(w, w.ids[0]));
@@ -148,6 +149,7 @@ describe("a ref or a cursor gives the default for a field that its component lac
 		});
 	}
 
+	// contract: COMP-1
 	it("a cursor that points at no entity still throws, and changes nothing", () => {
 		const w = build(true);
 		const before = [w.ecs.snapshots.stateHash(), w.ecs.entityCount];
@@ -170,6 +172,7 @@ describe("a ref or a cursor gives the default for a field that its component lac
 });
 
 describe("a ref or a cursor as the overrides of a spawn", () => {
+	// contract: SPAWN-2
 	it.each(SOURCES)("spawn and spawnMany take %s", (_, source) => {
 		const w = build(false);
 		const from = () => source(w, w.ids[0]);
@@ -180,5 +183,19 @@ describe("a ref or a cursor as the overrides of a spawn", () => {
 			expect(read(w, e, w.Pos3)).toEqual([5, 10, 11, 8]);
 		for (const e of [w.ecs.spawn(Loose, from()), ...w.ecs.spawnMany(Loose, 2, from())])
 			expect(read(w, e, sparse(w))).toEqual([5, 10, 11, 8]);
+	});
+});
+
+describe("a ref over a component that shares no first field name", () => {
+	// contract: COMP-1
+	it("leaves out a field whose name was registered before those of the component", () => {
+		const ecs = new ECS();
+		const First = ecs.registerComponent({ hole_a: "f64" });
+		const Second = ecs.registerComponent({ hole_b: "f64" });
+		const Both = ecs.registerComponent({ hole_a: "f64", hole_b: "f64" });
+		const from = ecs.spawnBundle(First({ hole_a: 3 }), Second({ hole_b: 4 }));
+		const to = ecs.spawn();
+		ecs.addComponent(to, Both, ecs.refRead(Second, from) as never);
+		expect([ecs.getField(to, Both, "hole_a"), ecs.getField(to, Both, "hole_b")]).toEqual([0, 4]);
 	});
 });

@@ -19,6 +19,7 @@ function setup() {
 }
 
 describe("Event memory", () => {
+	// contract: PRIMITIVE-9
 	it("emits in warm frames without allocating", async () => {
 		const { world, Ping, emit } = setup();
 		const cycle = (): void => {
@@ -48,6 +49,26 @@ describe("Event memory", () => {
 		expect(bytes / cycles).toBeLessThan(8);
 	});
 
+	// contract: PRIMITIVE-9
+	it("emits a signal in every fourth frame without allocating", async () => {
+		const { world, Ping } = setup();
+		const cycle = (): void => {
+			world.events.emit(Ping);
+			// The channel is empty again before the last of them ends.
+			for (let i = 0; i < 4; i++) world.update(0);
+		};
+		for (let i = 0; i < 10000; i++) cycle();
+		const cycles = 2000;
+		const measure = () =>
+			bytesAllocatedIn(["cycle", "emit", "emitSignal", "_list"], () => {
+				for (let i = 0; i < cycles; i++) cycle();
+			});
+		// The sampler misses the room of a list now and then, so the larger of two counts.
+		const bytes = Math.max(await measure(), await measure());
+		expect(bytes / cycles).toBeLessThan(100);
+	});
+
+	// contract: PRIMITIVE-9
 	it("gives back the memory of one very large frame", async () => {
 		const { world, emit } = setup();
 		emit(100);

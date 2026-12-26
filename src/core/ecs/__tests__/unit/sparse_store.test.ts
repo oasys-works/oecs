@@ -185,6 +185,7 @@ describe("sparse correctness under destroy + dense swap-remove", () => {
 		expect(store.getSparseField(c, Health, "hp")).toBe(30);
 	});
 
+	// contract: ENTITY-10
 	it("purges sparse data on destroy so a recycled slot starts clean (deferred)", () => {
 		const store = new Store();
 		const Health = store.registerSparseComponent(Hp);
@@ -200,6 +201,7 @@ describe("sparse correctness under destroy + dense swap-remove", () => {
 		expect(store.hasSparse(reused, Health)).toBe(false);
 	});
 
+	// contract: ENTITY-10
 	it("purges sparse data on immediate destroy too", () => {
 		const store = new Store();
 		const Health = store.registerSparseComponent(Hp);
@@ -235,5 +237,16 @@ describe("sparse interaction with dense add and remove on the same entity", () =
 		store.removeSparse(e, Health);
 		expect(store.hasSparse(e, Health)).toBe(false);
 		expect(store.hasComponent(e, Position)).toBe(true);
+	});
+});
+
+describe("omitted fields of a sparse component", () => {
+	// contract: COMP-1
+	it("an omitted float field is 0 after an add and after an overwrite", () => {
+		const store = new SparseComponentStore(["x", "y"], ["f64", "f64"]);
+		store.setRow(1, { x: 7 });
+		expect([store.getField(1, 0), store.getField(1, 1)]).toEqual([7, 0]);
+		store.setRow(1, { y: 5 });
+		expect([store.getField(1, 0), store.getField(1, 1)]).toEqual([0, 5]);
 	});
 });

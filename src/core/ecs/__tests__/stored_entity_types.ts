@@ -19,6 +19,7 @@ declare const stored: StoredEntity;
 declare const policy: OnDeleteTarget;
 declare const ui: HostCommandQueue;
 
+// contract: RELATION-21, ENTITY-18
 export function storedEntityTypes(): void {
 	const w = ECS.create({ plugins: [relations(), events(), observers()] });
 	const Hp = w.registerComponent({ v: "i32" });

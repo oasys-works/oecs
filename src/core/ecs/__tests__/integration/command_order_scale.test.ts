@@ -22,6 +22,7 @@ describe("adds and removes of the same components in one flush", () => {
 		return { world, comps, ids };
 	};
 
+	// contract: DEFER-7
 	it("leaves each pair as its last command says", () => {
 		let seed = 3;
 		const below = (n: number) => {

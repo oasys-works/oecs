@@ -1,33 +1,23 @@
 /***
- * BitSet, number[]-backed bit set with auto-grow.
+ * BitSet. A set of small whole numbers, one bit for each.
  *
- * Used as the archetype component signature. Each bit position corresponds
- * to a ComponentID. Operations (has, set and clear) are O(1), and mask
- * comparisons (contains, equals, overlaps) are O(words) where
- * words = ceil(maxComponentId / 32).
+ * The archetypes and the queries of the core use it as a component mask, with one
+ * bit for each component id.
  *
- * Bit layout within each 32-bit word:
- *   wordIndex = bit >>> BITS_PER_WORD_SHIFT   (divide by 32)
- *   bit_offset = bit & BITS_PER_WORD_MASK      (mod 32)
- *   test:  word & (1 << offset)
- *   set:   word |= (1 << offset)
- *   clear: word &= ~(1 << offset)
- *
+ *   words: 32 bits each | word of a bit: bit >>> 5 | place in it: bit & 31
  ***/
 
 import { DEV } from "../../dev_flag";
 import { assertWholeNumber } from "../argument";
 
-// Bit-manipulation constants for 32-bit word operations
 export const BITS_PER_WORD = 32;
-export const BITS_PER_WORD_SHIFT = 5; // log2(32)
-export const BITS_PER_WORD_MASK = 31; // 32 - 1
+export const BITS_PER_WORD_SHIFT = 5;
+export const BITS_PER_WORD_MASK = 31;
 
-// FNV-1a hash constants
 export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
 export const FNV1A_PRIME = 0x01000193;
 
-const INITIAL_WORD_COUNT = 4; // 128 component IDs before first grow
+const INITIAL_WORD_COUNT = 4;
 
 const MAX_BIT = 0xffffffff;
 
@@ -90,6 +80,7 @@ export class BitSet {
 	}
 
 	/** True if this is a superset of other (all bits in other are set in this). */
+	// contract: PRIMITIVE-1, PRIMITIVE-2
 	public contains(other: BitSet): boolean {
 		const otherWords = other.words;
 		const thisWords = this.words;
@@ -99,12 +90,12 @@ export class BitSet {
 			const o = otherWords[i];
 			if (o === 0) continue;
 			if (i >= thisLen) return false;
-			// The result of `&` is signed, so a compare with `o` fails for an unsigned word.
 			if ((o & ~thisWords[i]) !== 0) return false;
 		}
 		return true;
 	}
 
+	// contract: PRIMITIVE-1, PRIMITIVE-2
 	public equals(other: BitSet): boolean {
 		const a = this.words;
 		const b = other.words;
@@ -113,7 +104,6 @@ export class BitSet {
 		for (let i = 0; i < max; i++) {
 			const va = i < a.length ? a[i] : 0;
 			const vb = i < b.length ? b[i] : 0;
-			// The same bits can be a signed and an unsigned number.
 			if (va !== vb && (va ^ vb) !== 0) return false;
 		}
 		return true;
@@ -137,8 +127,7 @@ export class BitSet {
 			for (let i = 0; i < srcLen; i++) dst[i] = src[i];
 			for (let i = srcLen; i < dstLen; i++) dst[i] = 0;
 		} else {
-			// `target` is narrower, grow it to fit (matches `_grow`'s policy:
-			// double until covered, fill with zeros, then copy).
+			// contract: PRIMITIVE-8
 			let cap = dstLen > 0 ? dstLen : 1;
 			while (cap < srcLen) cap *= 2;
 			const next = new Array(cap).fill(0);
@@ -170,6 +159,7 @@ export class BitSet {
 	}
 
 	/** FNV-1a hash. Skips trailing zero words so differently-sized arrays with the same bits hash equally. */
+	// contract: PRIMITIVE-2
 	public hash(): number {
 		let h = FNV1A_OFFSET_BASIS;
 		const words = this.words;
@@ -184,6 +174,7 @@ export class BitSet {
 	}
 
 	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+	// contract: PRIMITIVE-1, PRIMITIVE-2
 	public compare(other: BitSet): number {
 		const a = this.words;
 		const b = other.words;
@@ -201,21 +192,18 @@ export class BitSet {
 		for (let i = 0; i < words.length; i++) {
 			let word = words[i];
 			if (word === 0) continue;
-			const base = i << BITS_PER_WORD_SHIFT; // i * 32
+			const base = i << BITS_PER_WORD_SHIFT;
 			while (word !== 0) {
-				// Isolate lowest set bit: e.g. 0b1010 → 0b0010
-				// (-word >>> 0) converts to unsigned to handle the sign bit correctly
 				const t = word & (-word >>> 0);
-				// Count leading zeros to find bit position: clz32(0b0010) = 30 → bit = 31-30 = 1
 				const bitPos = BITS_PER_WORD_MASK - Math.clz32(t);
 				fn(base + bitPos);
-				// Clear the bit we processed
 				word ^= t;
 			}
 		}
 	}
 
 	private _grow(minWords: number): void {
+		// contract: PRIMITIVE-8
 		let cap = this.words.length || 1;
 		while (cap < minWords) cap *= 2;
 		const next = new Array(cap).fill(0);

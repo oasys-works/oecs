@@ -1,13 +1,9 @@
 /***
- * SparseMap. O(1) integer-keyed map with cache-friendly dense iteration.
+ * SparseMap. A map with whole numbers as keys. It is the map next to `SparseSet`,
+ * and shares its key check and its loops.
  *
- * Keys are non-negative integers. Two parallel dense arrays (keys + values)
- * enable linear iteration. A sparse number[] maps key → dense index, so get,
- * set and delete are each O(1).
- *
- * Membership is verified by cross-referencing dense_keys[sparse[key]] === key,
- * so stale sparse entries are harmless. Deletion uses swap-and-pop.
- *
+ *   dense keys and dense values: packed, one row for each entry
+ *   sparse: key to row
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -26,6 +22,7 @@ class SparseMapIterator<V> implements IterableIterator<[number, V]> {
 		this._loop = new RowLoop(loops);
 	}
 
+	// contract: PRIMITIVE-4
 	next(): IteratorResult<[number, V]> {
 		const keys = this._keys;
 		const loop = this._loop;
@@ -67,6 +64,7 @@ export class SparseMap<V> {
 		return this._denseKeys;
 	}
 
+	// contract: PRIMITIVE-3
 	public has(key: number): boolean {
 		if (DEV) assertKey(key, "SparseMap.has");
 		return this._denseKeys[this._sparse[key]] === key;
@@ -93,12 +91,12 @@ export class SparseMap<V> {
 		if (!this.has(key)) return false;
 		const row = this._sparse[key];
 		const lastKey = this._denseKeys[this._denseKeys.length - 1];
-		// Swap-and-pop: move last entry into the deleted slot
 		this._denseKeys[row] = lastKey;
 		this._denseVals[row] = this._denseVals[this._denseVals.length - 1];
 		this._sparse[lastKey] = row;
 		this._denseKeys.pop();
 		this._denseVals.pop();
+		// contract: PRIMITIVE-4
 		this._loops.moved(row, this._denseKeys.length);
 		return true;
 	}
@@ -107,6 +105,7 @@ export class SparseMap<V> {
 		this._denseKeys.length = 0;
 		this._denseVals.length = 0;
 		this._sparse.length = 0;
+		// contract: PRIMITIVE-4
 		this._loops.moved(0, 0);
 	}
 
@@ -118,6 +117,7 @@ export class SparseMap<V> {
 		try {
 			for (;;) {
 				let row = next++;
+				// contract: PRIMITIVE-4
 				if (loop.ahead.next !== null || row >= keys.length) {
 					row = loop.turn(row, keys.length);
 					if (row < 0) break;

@@ -1,17 +1,9 @@
 /***
- * The snapshot plugin. Capture a live world, mount one back.
+ * The snapshots plugin. It adds `capture`, `restore` and their sparse halves to
+ * `ecs.snapshots`, and `ecs.transact`.
  *
- * Install it to give a world `capture` and `restore` and their sparse halves.
- * A world that does not install it keeps `ecs.snapshots.stateHash()` and
- * `ecs.snapshots.deterministic`, which are properties of the world itself, and
- * carries none of the serialization, framing or fail-closed validation code.
- *
- * The determinism opt-in is separate and still required: `capture` and
- * `restore` throw `DETERMINISM_DISABLED` on a world built without
- * `{ deterministic: true }`, installed or not. Installing the plugin grants
- * the surface. It does not grant canonical ordering.
- *
- * Cold path. Every method here serializes or validates a whole world.
+ * `SnapshotService` does the saves and `Transaction` the rollback. A world without
+ * the plugin keeps the `ECSSnapshots` of the core, with the state hash.
  ***/
 
 import { SnapshotService } from "./snapshot_service";

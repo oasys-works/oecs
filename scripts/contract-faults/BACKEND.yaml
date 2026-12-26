@@ -1,0 +1,106 @@
+BACKEND-1:
+  - file: src/core/ecs/schedule.ts
+    from: if (plan !== undefined && route!.run(plan, ctx, deltaTime, run)) {
+    to: if (plan !== undefined && (route!.run(plan, ctx, deltaTime, run), true)) {
+  - file: src/core/ecs/schedule.ts
+    from: "const plan = route !== null ? desc.routePlan : undefined;"
+    to: const plan = undefined as object | undefined;
+  - file: src/core/ecs/schedule.ts
+    from: "const handle = backend !== null ? desc.backendHandle : undefined;"
+    to: const handle = undefined as typeof desc.backendHandle;
+  - file: src/core/ecs/schedule.ts
+    from: const routed = backend !== null || route !== null;
+    to: |-
+      const routed = true;
+      		if (sorted.some((x) => x?.backendHandle !== undefined) && backend === null) return;
+BACKEND-2:
+  - file: src/core/ecs/schedule.ts
+    from: |
+      							ctx.publishRowCounts();
+    to: ""
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      this._store.flushDestroys();
+      		this._store.publishRowCounts();
+    to: this._store.flushDestroys();
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			this._store.publishRowCounts();
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |
+      ctx.publishRowCounts();
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\tthis._rowCountsDirty = true;"
+    to: "\t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: BACKEND-2
+      		this._rowCountsDirty = true;
+    to: "\t\t// contract: BACKEND-2\n\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      	private _onArchShrink(arch: Archetype): void {
+      		this._rowCountsDirty = true;
+    to: "\tprivate _onArchShrink(arch: Archetype): void {
+
+      \t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      	private _onArchGrow(arch: Archetype, preLen: number, preEnabled: number): void {
+      		this._rowCountsDirty = true;
+    to: "\tprivate _onArchGrow(arch: Archetype, preLen: number, preEnabled: number): void {
+
+      \t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      	private _onArchEnabledChange(arch: Archetype, preEnabled: number): void {
+      		this._rowCountsDirty = true;
+    to: "\tprivate _onArchEnabledChange(arch: Archetype, preEnabled: number): void {
+
+      \t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (touched.length === 0) return;
+      		this._rowCountsDirty = true;
+    to: "\t\tif (touched.length === 0) return;
+
+      \t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (removedRow) {
+      			this._rowCountsDirty = true;
+    to: "\t\tif (removedRow) {\n\t\t\t"
+BACKEND-3:
+  - file: src/core/ecs/schedule.ts
+    from: ctx["_store"].notePass(desc.writes, run);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      backend!.run(handle, deltaTime, frameTick);
+      							} finally {
+    to: |-
+      backend!.run(handle, deltaTime, frameTick);
+      							} catch (error) {
+      								throw error;
+      							}
+      							{
+  - file: src/core/ecs/store.ts
+    from: if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
+    to: void arch;
+BACKEND-4:
+  - file: src/core/ecs/ecs.ts
+    from: subs[i].setLayout(memory.storeBase);
+    to: void subs[i];
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		listener.setLayout(this._memory.storeBase);
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: const unsubscribeLayout = this.subscribeLayout(backend);
+    to: const unsubscribeLayout = () => {};
+BACKEND-5:
+  - file: src/core/ecs/ecs.ts
+    from: if (this._backend === backend) {
+    to: if (this._backend !== null) {

@@ -12,6 +12,7 @@ import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import { eventKey } from "../../event";
 import { FrameTraceRecorder, type FrameTraceEvent } from "../../frame_trace";
+import type { SystemContext } from "../../system_context";
 import { openAccess } from "../test_helpers";
 import { events } from "../../../../plugins/events";
 import { observers } from "../../../../plugins/observers";
@@ -60,6 +61,36 @@ describe("frame-trace seam", () => {
 		}
 	});
 
+	// contract: TRACE-3
+	it("the recorder keeps nothing of startup, and nothing between two updates", () => {
+		const world = ECS.create({ plugins: [observers()] });
+		const Pos = world.registerComponent({ x: "i32" });
+		world.observe(Pos, { onAdd: () => {} });
+		const rec = new FrameTraceRecorder();
+		world.setTrace(rec);
+		let held: SystemContext | undefined;
+		const system = (name: string) =>
+			world.registerSystem({
+				name,
+				exclusive: true,
+				reads: [],
+				writes: [],
+				fn: (ctx) => void (held = ctx)
+			});
+		world.addSystems(SCHEDULE.STARTUP, system("once"));
+		world.addSystems(SCHEDULE.UPDATE, system("each"));
+		world.startup();
+		expect(rec.frames()).toEqual([]);
+		world.update(1 / 60);
+		expect(rec.frames().length).toBe(1);
+		const started = rec.frames()[0]!.events.filter((e) => e.kind === "system_start");
+		expect(started.map((e) => e.system)).toEqual(["each"]);
+		const kept = rec.frames()[0]!.events.length;
+		held!.commands.spawn(Pos({ x: 1 }));
+		world.flush();
+		expect(rec.frames()[0]!.events.length).toBe(kept);
+	});
+
 	it("nests a queued command inside the issuing system's span", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -91,6 +122,7 @@ describe("frame-trace seam", () => {
 		expect(end).toBeGreaterThan(spawn);
 	});
 
+	// contract: TRACE-2
 	it("records every deferred op as command_queued, spawn's bundle attaches included", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -212,6 +244,33 @@ describe("frame-trace seam", () => {
 		expect(labels).toContain(`observer(${Vel.id})`); // bare-cid fallback
 	});
 
+	// contract: TRACE-7
+	it("an onSet by archetype names no entity, and one by entity names each", () => {
+		const world = ECS.create({ deterministic: true, plugins: [events(), observers()] });
+		const Pos = world.registerComponent({ x: "i32" });
+		const Vel = world.registerComponent({ x: "i32" });
+		const ids = [0, 1].map((x) => world.spawnBundle(Pos({ x }), Vel({ x })));
+		world.observe(Pos, { onSet: () => {} });
+		world.observe(Vel, { onSet: () => {}, granularity: "entity" });
+		world.startup();
+		world.update(1 / 60);
+		const rec = new FrameTraceRecorder();
+		world.setTrace(rec);
+		for (const id of ids) {
+			world.setField(id, Pos, "x", 5);
+			world.setField(id, Vel, "x", 5);
+		}
+		world.update(1 / 60);
+		const fired = rec
+			.frames()[0]!
+			.events.flatMap((e) => (e.kind === "observer_fired" ? [[e.op, e.entity]] : []));
+		expect(fired).toEqual([
+			["set", -1],
+			["set", ids[0]],
+			["set", ids[1]]
+		]);
+	});
+
 	it("records event emit and read", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -273,6 +332,7 @@ describe("frame-trace seam", () => {
 		expect(rec.frames().length).toBe(1);
 	});
 
+	// contract: TRACE-1
 	it("fires phaseBoundary at each phase's post-flush settle point, in order", () => {
 		// A sink that records flushEnd and phaseBoundary into one stream, so we can
 		// pin that phaseBoundary fires immediately after its phase's flushEnd, the
@@ -311,6 +371,7 @@ describe("frame-trace seam", () => {
 		]);
 	});
 
+	// contract: TRACE-1
 	it("the POST_UPDATE phaseBoundary hash reconciles with the per-tick stateHash", () => {
 		// stateHash() read at the POST_UPDATE boundary equals the post-update per-tick
 		// hash, for a world with no onSet observers, proving the seam fires at the

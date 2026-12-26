@@ -1,12 +1,8 @@
 /***
- * `ecs.relations`, the world surface the relations plugin adds.
+ * ECSRelations, the class behind ecs.relations.
  *
- * One hop onto the service the plugin built. The facade holds the service and
- * not the store, because the store types its relation slot as the narrow
- * `RelationHooks` seam the core declares, and the facade offers more than the
- * core calls.
- *
- * Constructed once per world. Holds no state of its own.
+ * The relations plugin makes one for each world. It holds the RelationService
+ * (relation_service.ts), forwards every call to it and has no state of its own.
  ***/
 
 import { unsafeCast } from "../../type_primitives";
@@ -26,7 +22,7 @@ import type { RelationService } from "./relation_service";
  * reads are cold-path. */
 export class ECSRelations {
 	private readonly _service: RelationService;
-	/** @internal constructed by the relations plugin. */
+	/** @internal */
 	constructor(service: RelationService) {
 		this._service = service;
 	}
@@ -43,6 +39,7 @@ export class ECSRelations {
 	 * dynamically-built options value falls to the erased overload and keeps
 	 * the runtime check as its only guard. They stamp the target type too, so a
 	 * `keep` target needs `isAlive` before use. */
+	// contract: RELATION-21
 	public register<P extends OnDeleteTarget = "clear">(opts?: {
 		readonly exclusive?: true;
 		readonly multi?: false;

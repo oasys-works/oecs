@@ -1,30 +1,11 @@
 /**
- * Per-world, per-frame structured trace seam.
+ * Frame trace. The interface that a world calls as a frame goes on, and a
+ * recorder that keeps the calls of each frame as plain data.
  *
- * A `FrameTraceSink` is a push interface the engine fires at well-defined points
- * inside one `ecs.update(dt)`. A consumer can then reconstruct exactly what
- * travelled through the ECS that single frame. It sees which systems ran (per
- * phase, in topo order), the structural commands each queued (`ctx.commands.*`),
- * the flush boundaries, the per-phase settle points (`phaseBoundary`, the safe
- * seam for an in-frame `stateHash`), which observers fired in response, and
- * which events were emitted and read.
- *
- * Unlike the global, callsite-keyed, count-aggregating `dispatchTrace` (this
- * dir), a `FrameTraceSink` is **per-world** and **ordered**: it captures the
- * causal sequence of one frame, not a population of dispatch counts. The two
- * answer different questions.
- *
- * Cost model: every call site is `if (DEV) store.trace?.…`, so a production
- * build dead-code-eliminates the whole branch, byte-identical to the existing
- * `if (DEV) accessCheck.enter(desc)` wrap it sits beside. The only un-gated
- * residue is the one nullable `Store.trace` field (a pointer, like
- * `Store._relations`). The seam only *reads*. It never perturbs
- * `stateHash`, ordering, or any observable behaviour.
- *
- * In-memory only, with no `node:fs` and no `node:path`. This module is transitively
- * reachable from the browser bundle (via core/ecs), so it must stay free of
- * Node built-ins, exactly like `dispatch_trace.ts`.
+ * One sink belongs to one world, through `ECS.setTrace`. `schedule.ts`,
+ * `system_context.ts`, `ecs.ts` and the observers plugin call it in dev builds.
  */
+
 import type { EntityID } from "./entity";
 import type { SystemDescriptor } from "./system";
 import type { PhaseName } from "./phase";
@@ -94,10 +75,6 @@ export interface FrameTraceSink {
 	eventRead(key: string, count: number): void;
 }
 
-// ---------------------------------------------------------------------------
-// The in-tree recorder, buckets the flat event stream into one frame per tick.
-// ---------------------------------------------------------------------------
-
 /** One captured event, as plain JSON-serialisable data (string names + numeric
  * ids), so a `FrameTrace[]` streams straight to a browser renderer. */
 export type FrameTraceEvent =
@@ -128,8 +105,6 @@ export interface FrameTrace {
 	readonly events: FrameTraceEvent[];
 }
 
-/** Resolve a descriptor to a stable, human-readable label. Named systems show
- * their name. Unnamed ones fall back to a synthesized `system#<id>`. */
 function labelOf(d: SystemDescriptor): string {
 	return d.name ?? `system#${d.id}`;
 }
@@ -143,6 +118,7 @@ function labelOf(d: SystemDescriptor): string {
  */
 export class FrameTraceRecorder implements FrameTraceSink {
 	private readonly _frames: FrameTrace[] = [];
+	// contract: TRACE-3
 	private _current: FrameTrace | null = null;
 
 	tickBegin(tick: number, dt: number): void {

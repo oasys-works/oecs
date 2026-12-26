@@ -85,6 +85,7 @@ describe("the entity-id ring codecs", () => {
 		expect(world.hasComponent(e, Other)).toBe(true);
 	});
 
+	// contract: COMMAND-14
 	it("packs the entity id as a u32 LE at offset zero, and zeroes the rest", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32" }) as CellDef;

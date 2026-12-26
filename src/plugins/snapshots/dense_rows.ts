@@ -1,11 +1,8 @@
 /***
- * The rows of a saved world, read from its dense section and checked.
+ * The rows of a saved world, read from the dense section of a save and checked.
  *
- * A restore copies these rows into the live store. It does not mount the saved
- * bytes, so the save may have other archetypes and other capacities than the
- * live world. Everything here is read-only: a refusal leaves the world as it was.
- *
- * Cold path.
+ * `snapshot_service.ts` loads the result into the living store. The section has the
+ * layout of the shared store, which `../../core/store` describes.
  ***/
 
 import { BitSet } from "../../type_primitives";
@@ -37,18 +34,14 @@ import { ECSRestoreError } from "../../core/ecs/utils/error";
 
 export interface SavedArchetype {
 	readonly mask: BitSet;
-	/** Entity id of each row. */
 	readonly ids: Int32Array;
 	readonly enabledCount: number;
-	/** The live rows of each column, in layout order. */
 	readonly columns: readonly Uint8Array[];
 }
 
 export interface SavedRows {
 	readonly archetypes: readonly SavedArchetype[];
-	/** One entry for each slot ever issued. */
 	readonly generations: Int32Array;
-	/** Position in `archetypes`, or `UNASSIGNED` for a free slot. */
 	readonly entityArchetypes: Int32Array;
 	readonly entityRows: Int32Array;
 	readonly regions: readonly Uint8Array[];
@@ -77,8 +70,7 @@ function readDescriptors(dense: Uint8Array): {
 		);
 	}
 	const abi = view.getUint32(STORE_HEADER_OFFSETS.sim_abi_version, true);
-	// Version 0 reads as version 1: a version 0 store always sat at byte 0, so
-	// its offsets are offsets from the header. The 0.5 line wrote version 0.
+	// contract: SAVE-2
 	if (abi !== SIM_ABI_VERSION && abi !== LEGACY_ABSOLUTE_ABI_VERSION) {
 		refuse(`dense section incompatible sim_abi_version: snapshot=${abi}, build=${SIM_ABI_VERSION}`);
 	}
@@ -94,6 +86,7 @@ function readDescriptors(dense: Uint8Array): {
 			`dense entityIndexOff ${header.entityIndexOff} is outside the section (${dense.byteLength} bytes)`
 		);
 	}
+	// contract: SAVE-2
 	const descriptors = readLayoutDescriptorRegion(
 		view,
 		header.layoutDescriptorOff,
@@ -112,6 +105,7 @@ function readMask(words: readonly number[]): BitSet {
 	return mask;
 }
 
+// contract: RESTORE-4
 function readColumns(
 	dense: Uint8Array,
 	desc: ArchetypeDescriptor,
@@ -163,11 +157,13 @@ function readColumns(
 	return columns;
 }
 
+// contract: RESTORE-9
 function checkGeneration(index: number, generation: number): void {
 	if (generation < 0 || generation > MAX_LIVE_GENERATION)
 		refuse(`slot ${index} holds generation ${generation}, which no entity can have`);
 }
 
+// contract: RESTORE-9
 function checkFreeList(host: HostState, archetypes: Int32Array, generations: Int32Array): void {
 	let alive = 0;
 	for (let i = 0; i < archetypes.length; i++) if (archetypes[i] !== UNASSIGNED) alive++;
@@ -181,7 +177,7 @@ function checkFreeList(host: HostState, archetypes: Int32Array, generations: Int
 		if (index >= archetypes.length || archetypes[index] !== UNASSIGNED || seen[index] === 1)
 			refuse(`the free list names slot ${index}, which is not free`);
 		seen[index] = 1;
-		// The complement marks a free slot. An older version saved none.
+		// contract: ENTITY-3, SAVE-5
 		checkGeneration(index, generations[index] < 0 ? ~generations[index] : generations[index]);
 	}
 }
@@ -196,6 +192,7 @@ export function readSavedRows(
 		const { view, entityIndexOff, descriptors } = readDescriptors(dense);
 		const capacity = entityIndexCapacity(view, entityIndexOff);
 		const savedLimit = entityIndexLimit(view, entityIndexOff);
+		// contract: RESTORE-4
 		if (savedLimit !== limit || capacity > MAX_INDEX + 1) {
 			refuse(
 				`entity-index capacity mismatch: live=${limit}, snapshot=${savedLimit}. ` +
@@ -209,7 +206,7 @@ export function readSavedRows(
 		if (entityIndexOff + entityIndexRegionBytes(capacity) > dense.byteLength) {
 			refuse(`the entity index reads past the ${dense.byteLength}-byte dense section`);
 		}
-		// Copies, because a section can start at any byte of the frame.
+		// contract: RESTORE-10
 		const slots = (column: number): Int32Array => {
 			const at = entityIndexOff + ENTITY_INDEX_HEADER_BYTES + column * capacity * 4;
 			return new Int32Array(dense.slice(at, at + issued * 4).buffer);
@@ -245,6 +242,7 @@ export function readSavedRows(
 			};
 		});
 
+		// contract: RESTORE-9
 		if (masks.size !== descriptors.length) refuse("two archetypes hold the same components");
 
 		let placed = 0;
@@ -253,10 +251,12 @@ export function readSavedRows(
 			const at = positions.get(entityArchetypes[i]);
 			const row = entityRows[i];
 			const ids = at === undefined ? undefined : archetypes[at].ids;
+			// contract: ENTITY-7
 			const rowless =
 				at !== undefined &&
 				(row === UNASSIGNED || row === UNPLACED_DISABLED) &&
 				archetypes[at].mask.isEmpty();
+			// contract: RESTORE-9
 			if (ids === undefined || (!rowless && ids[row] !== UNASSIGNED)) {
 				refuse(`entity slot ${i} names row ${row} of archetype ${entityArchetypes[i]}`);
 			}
@@ -267,12 +267,14 @@ export function readSavedRows(
 			placed++;
 		}
 		const rows = archetypes.reduce((sum, a) => sum + a.ids.length, 0);
+		// contract: RESTORE-9
 		if (placed !== rows) refuse(`the snapshot has ${rows} rows and ${placed} entities in them`);
 		checkFreeList(host, entityArchetypes, generations);
 
 		const regions = live.regionBytes({ buffer: dense.buffer, view, storeBase: dense.byteOffset });
 		return { archetypes, generations, entityArchetypes, entityRows, regions };
 	} catch (e) {
+		// contract: RESTORE-2
 		if (e instanceof ECSRestoreError) throw e;
 		const why = e instanceof Error ? e.message : String(e);
 		throw new ECSRestoreError(`dense section layout is corrupt or truncated: ${why}`);

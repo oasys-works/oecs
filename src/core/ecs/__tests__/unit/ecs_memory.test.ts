@@ -56,6 +56,7 @@ describe("resolveECSMemory, axis A: how big", () => {
 		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
 	});
 
+	// contract: MEMORY-14
 	it("entities: derives columns and entity index, and no cap", () => {
 		const entities = 10_000;
 		const plan = resolveECSMemory({ entities });
@@ -86,6 +87,7 @@ describe("resolveECSMemory, axis A: how big", () => {
 		expectInvalid(() => resolveECSMemory({ entities: (1 << 20) + 1 }), "EntityID index space");
 	});
 
+	// contract: MEMORY-13
 	it("maxBytes: caller-declared cap, index clamped under it", () => {
 		const plan = resolveECSMemory({ maxBytes: 8 * MiB });
 		expect(plan.sizing).toBe("maxBytes");
@@ -197,6 +199,7 @@ describe("resolveECSMemory, axis B: what backs it", () => {
 		expect(plan.capBytes).toBe(16 * MiB);
 	});
 
+	// contract: MEMORY-1
 	it("allocator: runtime backstop rejects a non-in-place allocator", () => {
 		// boundary: deliberately defeating the InPlaceBufferAllocator brand, the
 		// whole point of this test is that the *runtime* backstop catches what an
@@ -212,6 +215,7 @@ describe("resolveECSMemory, axis B: what backs it", () => {
 	// the full EntityID reservation and ignored the declared cap, so the index
 	// alone (about 12.6 MiB) did not fit and the world could not be built at all.
 	// Every other backing already derived the index from the cap.
+	// contract: MEMORY-13
 	it("allocator: a small declared cap sizes the index to fit under it", () => {
 		const cap = 4 * MiB;
 		const plan = resolveECSMemory({
@@ -275,6 +279,7 @@ describe("ECS memory wiring", () => {
 		expect(world.wasmMemory).toBeInstanceOf(WebAssembly.Memory);
 	});
 
+	// contract: MEMORY-10
 	it("throws loudly on the removed pre-0.5 memory knobs", () => {
 		// boundary: the removed keys no longer typecheck. JSON-ingress shape
 		// mimics an unmigrated untyped caller.
@@ -284,6 +289,7 @@ describe("ECS memory wiring", () => {
 
 	// The pre-0.6 arms are removed, not aliased. A silently-ignored `budget`
 	// would size a world wrong and only surface as a cap failure much later.
+	// contract: MEMORY-10
 	it("throws loudly on each removed pre-0.6 arm and names the rewrite", () => {
 		const cases: readonly [string, string][] = [
 			['{ "budget": { "entities": 10 } }', "{ entities: N }"],
@@ -305,6 +311,7 @@ describe("ECS memory wiring", () => {
 });
 
 describe("Store in-place backstop + intent-aware cap fatal", () => {
+	// contract: MEMORY-1
 	it("Store rejects a non-in-place allocator at construction", () => {
 		// boundary: brand deliberately defeated to exercise the runtime assert.
 		const defeated = DEFAULT_SAB_ALLOCATOR as InPlaceBufferAllocator;
@@ -352,6 +359,7 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 	// that can throw, so a cap hit mid-spawn left a phantom-alive slot: counts
 	// over-counted by one, the id unreachable. The fix reserves column capacity
 	// before committing the slot, so the throw lands with the world untouched.
+	// contract: ENTITY-5
 	it("spawn cap hit leaves no phantom-alive slot", () => {
 		const cap = 1 * MiB;
 		const store = new Store({
@@ -382,6 +390,7 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 		for (const id of ids) expect(store.isAlive(id)).toBe(true);
 	});
 
+	// contract: ENTITY-5
 	it("spawnMany cap hit is atomic, no partial or phantom batch", () => {
 		const cap = 1 * MiB;
 		// Same index sizing as the clean-path test: 1<<16 slots reserve ~0.75 MiB,
@@ -411,5 +420,34 @@ describe("Store in-place backstop + intent-aware cap fatal", () => {
 		expect((thrown as ECSError).category).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
 		// All-or-nothing: the overflowing batch rolled back to the pre-call count.
 		expect(store.entityCount).toBe(before);
+	});
+});
+
+describe("memory.entities is also a limit of the entity slots", () => {
+	// contract: MEMORY-15
+	it("takes twice the count or more, and then refuses the next entity", () => {
+		const ecs = new ECS({ memory: { entities: 3000 } });
+		ecs.spawnMany(ecs.template(ecs.registerTag()), 6000);
+		const slots = ecs.memoryPlan.entityIndexCapacity;
+		while (ecs.entityCount < slots) ecs.spawn();
+		expect(slots).toBeGreaterThanOrEqual(6000);
+		let error: unknown;
+		try {
+			ecs.spawn();
+		} catch (e) {
+			error = e;
+		}
+		expect((error as ECSError).category).toBe(ECS_ERROR.EID_MAX_INDEX_OVERFLOW);
+		expect(ecs.entityCount).toBe(slots);
+	});
+});
+
+describe("the entity slots of a world on a small WebAssembly.Memory of the engine", () => {
+	// contract: MEMORY-13
+	it("leave room for the columns, also behind the part of the module", () => {
+		const slots = (storeBase?: number) =>
+			resolveECSMemory({ storeBase, backing: { wasm: { maximumPages: 64 } } }).entityIndexCapacity;
+		expect(slots()).toBe(65536);
+		expect(slots(48 * 65536)).toBe(16384);
 	});
 });

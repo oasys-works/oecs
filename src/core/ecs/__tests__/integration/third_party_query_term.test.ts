@@ -119,6 +119,7 @@ describe("an archetype term written outside this package", () => {
 		expect(base.where(term) === base.where(term)).toBe(true);
 	});
 
+	// contract: QUERY-1
 	it("judges an archetype that appears after the query was built", () => {
 		const w = world();
 		const A = w.registerComponent({ v: "i32" }, { name: "A" });
@@ -144,6 +145,7 @@ describe("an archetype term written outside this package", () => {
 		expect(again).toEqual([later]);
 	});
 
+	// contract: QUERY-7
 	it("refuses the three readers that answer from the unfiltered list", () => {
 		const w = world();
 		const A = w.registerComponent({ v: "i32" }, { name: "A" });

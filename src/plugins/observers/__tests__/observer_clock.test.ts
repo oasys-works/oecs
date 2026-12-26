@@ -126,6 +126,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 				Array.from({ length: perFrame }, () => [f, [0, 2, 7].includes(f) ? 1 : 0])
 			);
 		for (const extra of ["nothing", "a rare system", "another observer"] as const) {
+			// contract: OBSERVER-6
 			it(`${name}: compares with its own previous run, with ${extra} beside it`, () => {
 				expect(run(extra)).toEqual(expected(name === "onSet by archetype" ? 1 : 2));
 			});
@@ -202,6 +203,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 		expect(hits).toEqual([1, 0, 0, 1, 0, 0]);
 	});
 
+	// contract: OBSERVER-6, OBSERVER-7
 	it("yieldExisting is a run, on the host and in a system", () => {
 		for (const where of ["host", "system"] as const) {
 			const w = build();
@@ -235,6 +237,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 		}
 	});
 
+	// contract: OBSERVER-6
 	it("a host write right after yieldExisting is seen by the next run", () => {
 		const w = build();
 		const hits: number[] = [];
@@ -251,6 +254,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 		expect(hits).toEqual([1, 1, 1, 0]);
 	});
 
+	// contract: OBSERVER-6
 	it("keeps the change when the callback threw", () => {
 		const w = build();
 		const hits: number[] = [];
@@ -273,6 +277,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 		expect(hits).toEqual([1, 0, 1, 0]);
 	});
 
+	// contract: OBSERVER-6
 	it("goes back with a frame that is rolled back", () => {
 		for (const def of ["P", "S"] as const) {
 			const w = build();
@@ -301,6 +306,7 @@ describe("SAFE-34 changed() in an observer callback", () => {
 
 describe("SAFE-34 an observer inside a system", () => {
 	for (const fail of [false, true]) {
+		// contract: OBSERVER-7
 		it(`leaves the system's clock as it found it${fail ? ", when a callback throws" : ""}`, () => {
 			const w = build();
 			const before: number[] = [];
@@ -332,6 +338,7 @@ describe("SAFE-34 an observer inside a system", () => {
 });
 
 describe("SAFE-69 onSet hears a write made after it looked", () => {
+	// contract: OBSERVER-9
 	it("control: an observer that writes what it watches, by archetype, does not hear itself", () => {
 		const w = build();
 		let fired = 0;
@@ -347,7 +354,39 @@ describe("SAFE-69 onSet hears a write made after it looked", () => {
 		expect(fired).toBe(1);
 	});
 
+	// contract: OBSERVER-9
+	it("by entity, it hears itself in the next update", () => {
+		const w = build();
+		const heard: number[] = [];
+		let frame = 0;
+		w.ecs.observe(w.P, {
+			access: w.access,
+			granularity: "entity",
+			onSet: (id, ctx) => {
+				heard.push(frame);
+				if (frame < 3) ctx.setField(id, w.P, "x", frame);
+			}
+		});
+		w.ecs.startup();
+		w.ecs.setField(w.e, w.P, "x", 1);
+		for (; frame < 6; frame++) w.frames(1);
+		expect(heard).toEqual([0, 1, 2, 3]);
+	});
+
+	// contract: OBSERVER-8
+	it("by archetype, a new observer first hears of every archetype, whenever it was written", () => {
+		const w = build();
+		w.ecs.startup();
+		w.frames(3);
+		const heard: number[] = [];
+		let frame = 0;
+		w.ecs.observe(w.P, { onSet: () => void heard.push(frame) });
+		for (; frame < 4; frame++) w.frames(1);
+		expect(heard).toEqual([0]);
+	});
+
 	for (const granularity of ["archetype", "entity"] as const) {
+		// contract: OBSERVER-9
 		it(`by ${granularity}: from an observer that runs later in the same dispatch`, () => {
 			const w = build();
 			const heard: number[] = [];
@@ -456,6 +495,7 @@ describe("SAFE-69 onSet hears a write made after it looked", () => {
 		expect(heard).toEqual([2]);
 	});
 
+	// contract: CHANGE-13
 	it("hears a host write in the same window as the registration", () => {
 		for (const how of ["dense chunk loop", "sparse, registered again"] as const) {
 			const w = build();

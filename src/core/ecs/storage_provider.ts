@@ -1,11 +1,8 @@
 /***
- * The storage seam. A plugin gives the core a store it owns beside the core's own.
+ * Storage provider. The interface of a store that a plugin owns and the world
+ * hashes, saves and clears together with its own.
  *
- * The store then takes part in the destroy purge, `stateHash` and the world
- * snapshot. `PluginHost.registerStorage` hands it over.
- *
- * A leaf, so the store, the plugin host and the snapshot plugin import it
- * without a cycle.
+ * `PluginHost.registerStorage` takes one. `store.ts` and the snapshots plugin call it.
  ***/
 
 import type { EntityID } from "./entity";

@@ -6,6 +6,7 @@ import type { EntityID } from "../../entity";
 import { openAccess } from "../test_helpers";
 
 describe("ctx.commands (deferred structural facade)", () => {
+	// contract: DEFER-1
 	it("spawn, add and despawn apply at the phase flush", () => {
 		const world = new ECS({ memory: { columnCapacity: 16 } });
 		const Pos = world.registerComponent({ x: "f64", y: "f64" });
@@ -37,6 +38,7 @@ describe("ctx.commands (deferred structural facade)", () => {
 		expect(world.isAlive(victim)).toBe(false);
 	});
 
+	// contract: DEFER-1
 	it("remove is deferred to the flush", () => {
 		const world = new ECS({ memory: { columnCapacity: 16 } });
 		const Pos = world.registerComponent({ x: "f64", y: "f64" });
@@ -83,5 +85,58 @@ describe("ctx.commands (deferred structural facade)", () => {
 		});
 		expect(visible).toBe(0);
 		expect(world.isAlive(e)).toBe(true);
+	});
+
+	// contract: DEFER-2
+	it("a spawned entity lives at once, and its components come with the flush", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent({ x: "f64" });
+		const q = world.query(Pos);
+		let e: EntityID | undefined;
+		const seen: unknown[] = [];
+		const look = () => seen.push(world.isAlive(e!), world.hasComponent(e!, Pos), q.entityCount);
+		const system = (fn: () => void) =>
+			world.registerSystem({ exclusive: true, reads: [], writes: [], fn });
+		world.addSystems(
+			SCHEDULE.PRE_UPDATE,
+			world.registerSystem({
+				exclusive: true,
+				reads: [],
+				writes: [],
+				fn: (ctx) => {
+					e = ctx.commands.spawn(Pos({ x: 1 }));
+					look();
+				}
+			}),
+			system(look)
+		);
+		world.addSystems(SCHEDULE.UPDATE, system(look));
+		world.startup();
+		world.update(0);
+		expect(seen).toEqual([true, false, 0, true, false, 0, true, true, 1]);
+	});
+
+	// contract: DEFER-6
+	it("add takes values with a field named def", () => {
+		const world = new ECS();
+		const Armor = world.registerComponent({ def: "i32", hp: "i32" });
+		const Pos = world.registerComponent({ x: "i32" });
+		const a = world.spawn();
+		const b = world.spawn();
+		world.addSystems(
+			SCHEDULE.UPDATE,
+			world.registerSystem({
+				...openAccess([Armor, Pos]),
+				fn: (ctx) => {
+					if (ctx.ecsTick > 0) return;
+					ctx.commands.add(a, Armor, { def: 7, hp: 9 });
+					ctx.commands.add(b, Armor, Pos({ x: 3 }));
+				}
+			})
+		);
+		world.startup();
+		world.update(0);
+		expect([world.getField(a, Armor, "def"), world.getField(a, Armor, "hp")]).toEqual([7, 9]);
+		expect([world.getField(b, Armor, "def"), world.getField(b, Pos, "x")]).toEqual([0, 3]);
 	});
 });

@@ -81,6 +81,7 @@ function expected(seq: Op[], name: "P" | "Q", had: boolean) {
 
 describe("commands on one component apply in call order", () => {
 	for (const observed of [false, true]) {
+		// contract: DEFER-7
 		it(`every sequence of up to 4 commands on 2 components, observers ${observed}`, () => {
 			const w = makeWorld(observed);
 			const { world, P, Q, log, queue } = w;
@@ -126,6 +127,7 @@ describe("commands on one component apply in call order", () => {
 		});
 	}
 
+	// contract: OBSERVER-3, DEFER-7
 	it("a replaced component reports onRemove before onAdd", () => {
 		const w = makeWorld(true);
 		const e = w.world.spawn();

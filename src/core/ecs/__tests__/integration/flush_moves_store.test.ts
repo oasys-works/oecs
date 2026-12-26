@@ -317,6 +317,7 @@ describe.each(["one large archetype", "many small archetypes"] as const)(
 			["with no observer", false],
 			["with observers", true]
 		] as const)("%s", (_, observed) => {
+			// contract: ROW-6, ENTITY-14
 			it.each(Object.keys(CASES))("%s", (name) => {
 				const still = run(CASES[name], { size, observed, planted: true });
 				expect(still.moved, "the control moves").toBe(false);
@@ -335,6 +336,7 @@ describe.each(["one large archetype", "many small archetypes"] as const)(
 );
 
 describe.each(Object.keys(MEMORY))("on %s", (backing) => {
+	// contract: STORE-14, STORE-16, ENTITY-14
 	it("a flush that moves the store keeps every command", () => {
 		const options = { size: "one large archetype", observed: true } as const;
 		const memory = () => MEMORY[backing]();

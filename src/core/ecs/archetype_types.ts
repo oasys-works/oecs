@@ -1,16 +1,8 @@
 /***
- * The archetype identity and the read-only row window, as types.
+ * Archetype types. The id of an archetype, and the read-only view of its rows
+ * that queries give to a caller.
  *
- * A leaf. It imports the component and entity shapes and nothing else from the
- * world, so a module that needs the shape of an archetype does not reach for
- * `archetype.ts` and its class. `archetype.ts` re-exports both names, so a
- * caller outside the package sees no move.
- *
- * The split exists because these two names travel far. The change feed, the
- * observer seam and the plugin seam all describe an archetype without ever
- * building one. Naming `archetype.ts` from those files puts every one of them
- * in the same import component as the storage code, which blocks extracting any
- * of them. `src/__tests__/import_graph.test.ts` pins what is left.
+ * `archetype.ts` implements the view. This file imports no storage code.
  ***/
 
 import type { Brand } from "../../type_primitives";

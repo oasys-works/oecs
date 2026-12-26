@@ -23,6 +23,7 @@ import { ECS } from "../../ecs";
 import { ECS_ERROR, ECSError } from "../../utils/error";
 import { widthView } from "../../row_kinds";
 import { TYPE_TAG } from "../../../store/descriptor";
+import { DEV } from "../../../../dev_flag";
 
 // One field of each column type. The values are chosen so that each type
 // converts them differently: a negative for the signed types, a wrap for the
@@ -59,6 +60,7 @@ function readAll(ecs: ECS, def: ReturnType<ECS["registerComponent"]>, e: number)
 }
 
 describe("eight element kinds in one archetype", () => {
+	// contract: ARCH-6
 	it("keeps every column's bits across add, remove, swap-remove, disable and enable", () => {
 		const ecs = new ECS();
 		const K = ecs.registerComponent(AllKinds);
@@ -112,6 +114,7 @@ describe("eight element kinds in one archetype", () => {
 		expect(ecs.getField(e, Pos, "x")).toBe(3);
 	});
 
+	// contract: ROW-8
 	it("the width view shares the bytes and keeps an explicit length", () => {
 		const buffer = new ArrayBuffer(64);
 		const i32 = new Int32Array(buffer, 8, 4);
@@ -141,6 +144,7 @@ describe("eight element kinds in one archetype", () => {
 });
 
 describe("accessors share one prototype", () => {
+	// contract: REF-1
 	it("refs and cursors of different components have the same prototype", () => {
 		const ecs = new ECS();
 		const A = ecs.registerComponent({ ax: "f64" });
@@ -172,6 +176,7 @@ describe("accessors share one prototype", () => {
 		expect(readAll(ecs, K, e)).toEqual(stored);
 	});
 
+	// contract: ROW-8, REF-6
 	it("a name that two components give different types reads correctly on both", () => {
 		const ecs = new ECS();
 		// The same name with two types, and a third component that repeats the
@@ -223,5 +228,101 @@ describe("accessors share one prototype", () => {
 		const ca = ecs.cursor(A).at(e) as unknown as Record<string, number>;
 		expect(() => (ca.bx = 5)).toThrow(ECSError);
 		expect(ecs.getField(e, B, "bx")).toBe(2);
+	});
+});
+
+describe("the prototype of a sparse cursor", () => {
+	// contract: REF-1
+	it("a sparse cursor has the prototype of a ref", () => {
+		const ecs = new ECS();
+		const A = ecs.registerComponent({ ax: "f64" });
+		const S = ecs.registerComponent({ sx: "i32" }, { storage: "sparse" });
+		const e = ecs.spawnBundle(A({ ax: 1 }));
+		const proto = Object.getPrototypeOf(ecs.refRead(A, e));
+		expect(Object.getPrototypeOf(ecs.cursor(S))).toBe(proto);
+		expect(Object.getPrototypeOf(ecs.cursorRead(S))).toBe(proto);
+	});
+});
+
+describe("field names that belong to another component or to every object", () => {
+	const read = (accessor: object, name: string) => (accessor as Record<string, unknown>)[name];
+
+	// contract: REF-4
+	it("a field the component lacks never reads as the field of another component", () => {
+		const ecs = new ECS();
+		const A = ecs.registerComponent({ lack_a: "f64" });
+		const B = ecs.registerComponent({ lack_b: "f64" });
+		const e = ecs.spawnBundle(A({ lack_a: 1 }), B({ lack_b: 2 }));
+		const got: unknown[] = [];
+		for (const [def, name] of [
+			[A, "lack_b"],
+			[B, "lack_a"]
+		] as const) {
+			try {
+				got.push(read(ecs.refRead(def as typeof A, e), name));
+			} catch {
+				got.push(undefined);
+			}
+		}
+		expect(got).toEqual([undefined, undefined]);
+	});
+
+	// contract: REF-4
+	it.runIf(DEV)(
+		"a field the component lacks names the mistake, whichever name was registered first",
+		() => {
+			const ecs = new ECS();
+			const A = ecs.registerComponent({ miss_a: "f64" });
+			const B = ecs.registerComponent({ miss_b: "f64" });
+			const e = ecs.spawnBundle(A({ miss_a: 1 }), B({ miss_b: 2 }));
+			for (const get of [
+				() => read(ecs.refRead(A, e), "miss_b"),
+				() => read(ecs.refRead(B, e), "miss_a")
+			]) {
+				expect(get).toThrow(ECSError);
+				expect(get).toThrow("is not a field of the component");
+			}
+		}
+	);
+
+	// contract: COMP-8
+	it("a name that every object has is a field only of the component that declares it", () => {
+		const ecs = new ECS();
+		const Plain = ecs.registerComponent({ own_x: "f64" });
+		const Named = ecs.registerComponent(["toString"] as const);
+		const e = ecs.spawnBundle(Plain({ own_x: 1 }));
+		ecs.addComponent(e, Named, { toString: 5 } as never);
+		expect(() => ecs.fieldId(Plain, "toString" as never)).toThrow(ECSError);
+		expect(ecs.fieldId(Named, "toString")).toBe(0);
+		expect(ecs.getField(e, Named, "toString")).toBe(5);
+		expect(read(ecs.refRead(Named, e), "toString")).toBe(5);
+		expect(read(ecs.refRead(Plain, e), "valueOf")).toBeUndefined();
+
+		const Sparse = ecs.registerComponent(["own_s"] as const, { storage: "sparse" });
+		ecs.addComponent(e, Sparse, { own_s: 1 });
+		let got: unknown;
+		try {
+			got = (ecs.getField as (e: number, def: unknown, field: string) => number).call(
+				ecs,
+				e,
+				Sparse,
+				"toString"
+			);
+		} catch (err) {
+			got = (err as ECSError).category;
+		}
+		expect(got).toBe(DEV ? ECS_ERROR.FIELD_NOT_REGISTERED : 0);
+	});
+});
+
+describe("a component from a list of field names", () => {
+	// contract: COMP-8
+	it("has a field for each name in the list, also for __proto__", () => {
+		const ecs = new ECS();
+		const P = ecs.registerComponent(["__proto__", "y"] as const, "i32");
+		const e = ecs.spawn();
+		ecs.addComponent(e, P({ y: 4 }));
+		ecs.setField(e, P, "__proto__", 3);
+		expect([ecs.getField(e, P, "__proto__"), ecs.getField(e, P, "y")]).toEqual([3, 4]);
 	});
 });

@@ -73,6 +73,7 @@ function busyWorld() {
 describe("a save of a world with events", () => {
 	const LAST = 12;
 
+	// contract: EVENT-15, EVENT-16
 	it("a restored reader gets exactly what it would have got", () => {
 		for (let at = 0; at < LAST; at++) {
 			const first = busyWorld();
@@ -116,6 +117,7 @@ describe("a save of a world with events", () => {
 		expect(runs.at(-1)).toEqual([1]);
 	});
 
+	// contract: EVENT-15
 	it("holds the place of the host in the stretch between two updates", () => {
 		const w = ruleWorld();
 		w.ecs.startup();
@@ -134,6 +136,22 @@ describe("a save of a world with events", () => {
 		expect(other.read()).toEqual([]);
 	});
 
+	// contract: EVENT-21
+	it("knows a system whose name starts with a byte order mark", () => {
+		const world = () => {
+			const w = ruleWorld();
+			const { runs } = w.reader(PHASE.UPDATE, undefined, "\uFEFFread");
+			w.ecs.startup();
+			return { w, runs };
+		};
+		const from = world();
+		from.w.emit(1);
+		const to = world();
+		to.w.ecs.snapshots.restore(from.w.ecs.snapshots.capture());
+		to.w.update();
+		expect([to.runs, to.w.warnings]).toEqual([[[1]], []]);
+	});
+
 	it("drops the events of the world before", () => {
 		const w = ruleWorld();
 		const { runs } = w.reader();
@@ -147,6 +165,7 @@ describe("a save of a world with events", () => {
 		expect(runs).toEqual([[2]]);
 	});
 
+	// contract: EVENT-15
 	it.each([
 		["in a pause", 0, []],
 		["when time moves", SHORT, [1]]
@@ -165,6 +184,7 @@ describe("a save of a world with events", () => {
 		expect(runs).toEqual([expected]);
 	});
 
+	// contract: EVENT-17
 	it("that drops its events, or has none, ends the pause", () => {
 		const paused = (names: string[]) => {
 			const w = ruleWorld();
@@ -193,6 +213,7 @@ describe("a save of a world with events", () => {
 		expect(got(withEvents(save(["a"], true), new Uint8Array(0)))).toEqual([[7]]);
 	});
 
+	// contract: EVENT-18
 	it.each([
 		["one step", 1, 1],
 		["two steps", 0, 2],
@@ -263,6 +284,23 @@ describe("a save for another world", () => {
 		expect(w.warnings).toEqual([]);
 	});
 
+	// contract: SYSTEM-15
+	it("gets the events of a world that has removed a system", () => {
+		const from = ruleWorld();
+		const extra = from.ecs.registerSystem({ name: "x", reads: [], writes: [], fn: () => {} });
+		from.ecs.addSystems(PHASE.UPDATE, extra);
+		for (const name of ["a", "b", "c"]) from.reader(PHASE.UPDATE, undefined, name);
+		from.ecs.startup();
+		from.ecs.removeSystem(extra);
+		from.update();
+		from.emit(1);
+		const w = ruleWorld();
+		const got = restored(from.ecs.snapshots.capture(), w, ["a", "b", "c"]);
+		expect(got).toEqual([[1], [1], [1]]);
+		expect(w.warnings).toEqual([]);
+	});
+
+	// contract: SYSTEM-15
 	it.each([
 		["another name", ["a", "c"]],
 		["another order", ["b", "a"]],
@@ -280,6 +318,7 @@ describe("a save for another world", () => {
 		expect(quiet.warnings).toEqual([]);
 	});
 
+	// contract: EVENT-17
 	it.each([
 		["another event", ["n"], "M"],
 		["other fields", ["m"], "L"],
@@ -316,6 +355,7 @@ describe("a save for another world", () => {
 		expect(warnings).toEqual(DROPPED);
 	});
 
+	// contract: EVENT-17
 	it("from a world without the events plugin has no events", () => {
 		const save = bare([]).snapshots.capture();
 		expect(eventsLength(save)).toBe(0);
@@ -325,6 +365,7 @@ describe("a save for another world", () => {
 		expect([w.waiting(), w.warnings]).toEqual([0, []]);
 	});
 
+	// contract: SAVE-5
 	it("that the version before wrote loads, and has no events", () => {
 		expect(view(SAVE_VERSION_4).getUint32(4, true)).toBe(4);
 		const { ecs, warnings, Pos, Mark, Likes, Hit } = oldWorld();
@@ -357,6 +398,7 @@ describe("a save for another world", () => {
 		expect([got, warnings]).toEqual([[[]], []]);
 	});
 
+	// contract: SAVE-5
 	it("with no events section loads, and has no events", () => {
 		const from = saved();
 		from.ecs.spawnBundle(from.P({ x: 7 }));
@@ -402,10 +444,76 @@ describe("an observer in a save", () => {
 		return { log: to.log, warnings: to.warnings };
 	};
 
+	// contract: OBSERVER-15
 	it("is found by its name, and by its place among those with the same name", () => {
 		expect(load(saveOf(["a", "b", "a"]), ["b", "a", "a"]).log).toEqual(["b: 2", "a: 2", "a: 2"]);
 	});
 
+	// contract: OBSERVER-15
+	it("with the name of another one keeps its own place", () => {
+		const from = ruleWorld();
+		const to = ruleWorld();
+		const log: string[] = [];
+		const observe = (w: RuleWorld, which: string) =>
+			w.observe({
+				name: "same",
+				onAdd: (_e, ctx) => void log.push(`${which}: ${[...ctx.readEvents(w.K).n]}`)
+			});
+		const spawner = (w: RuleWorld) =>
+			w.system(PHASE.UPDATE, (ctx) => void ctx.commands.spawn(w.P({ x: 1 })));
+		observe(from, "old");
+		from.emitter(PHASE.PRE_UPDATE, () => 1);
+		spawner(from);
+		from.ecs.startup();
+		from.update();
+		observe(from, "new");
+		from.emit(2);
+		for (const which of ["old", "new"]) observe(to, which);
+		to.emitter(PHASE.PRE_UPDATE, () => undefined);
+		spawner(to);
+		to.ecs.startup();
+		to.ecs.snapshots.restore(from.ecs.snapshots.capture());
+		log.length = 0;
+		to.update();
+		expect(log).toEqual(["old: 2", "new: 1,2"]);
+	});
+
+	// contract: OBSERVER-15
+	it("is found by its component too", () => {
+		const world = (order: ("P" | "Q")[], first: boolean) => {
+			const w = ruleWorld();
+			const defs = { P: w.P, Q: w.ecs.registerComponent({ x: "i32" }, { name: "Q" }) };
+			const log: string[] = [];
+			for (const name of order) {
+				w.ecs.observe(defs[name], {
+					name: "o",
+					access: { exclusive: true } as never,
+					onAdd: (_e, ctx) => void log.push(`${name}: ${[...ctx.readEvents(w.K).n]}`)
+				});
+			}
+			let adds: ("P" | "Q")[] = [];
+			w.emitter(PHASE.PRE_UPDATE, (now) => (now === 1 && first ? 1 : undefined));
+			w.system(PHASE.UPDATE, (ctx) => {
+				for (const name of adds) ctx.commands.spawn(defs[name]({ x: 1 }));
+			});
+			w.ecs.startup();
+			const update = (...names: ("P" | "Q")[]) => {
+				adds = names;
+				w.update();
+			};
+			return { ...w, log, update };
+		};
+		const from = world(["P", "Q"], true);
+		from.update("P");
+		from.emit(2);
+		const save = from.ecs.snapshots.capture();
+		const to = world(["Q", "P"], false);
+		to.ecs.snapshots.restore(save);
+		to.update("P", "Q");
+		expect(to.log).toEqual(["P: 2", "Q: 1,2"]);
+	});
+
+	// contract: OBSERVER-15
 	it("counts as new when it isn't in the save, or not as often", () => {
 		expect(load(saveOf(["a", "b"]), ["a", "c"])).toEqual({ log: ["a: 2", "c: 1,2"], warnings: [] });
 		expect(load(saveOf(["a", "b"]), ["a", "a", "b"])).toEqual({
@@ -438,6 +546,7 @@ describe("a damaged events section", () => {
 		expect(same(w.ecs.snapshots.capture(), before)).toBe(true);
 	};
 
+	// contract: RESTORE-1, RESTORE-2
 	it("is refused when it is cut, and the world stays as it was", () => {
 		const save = full().ecs.snapshots.capture();
 		const events = eventsOf(save);

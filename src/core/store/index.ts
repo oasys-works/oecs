@@ -13,9 +13,6 @@ export {
 	isValidStoreHeader
 } from "./header";
 
-// Generic consumer-declared region registry (it de-games the SAB
-// substrate). The engine ships only the mechanism regions. A consumer declares
-// its own regions as `StoreRegionSpec`s addressed by an opaque `region_id`.
 export {
 	type StoreRegionSpec,
 	type RegionTableEntry,
@@ -126,9 +123,6 @@ export {
 	commandRingWriteHead
 } from "./command_ring";
 
-// Generic command-dispatch surface. A consumer binds a payload codec and a
-// handler for each opcode. The engine owns no opcode name. A consumer's opcode
-// enum and payload codecs live in the consumer's own module.
 export { type PayloadCodec, CommandDispatcher } from "./command_dispatch";
 
 export { BufferBackedColumn, StoreColumnOverflowError } from "./buffer_backed_column";
@@ -147,9 +141,6 @@ export { resizeColumnStore } from "./resize";
 
 export { type ExtendPlan, type ExtendResult, StoreExtendError, extendColumnStore } from "./extend";
 
-// Shared grow and extend layout and realloc building blocks, one home for the
-// tail-cursor layout rule, the realloc-and-republish choreography, and the
-// snapshot helpers both resize paths use.
 export { snapshotLiveColumns, restoreLiveColumns } from "./layout_ops";
 
 export {
@@ -204,8 +195,3 @@ export {
 	popAction,
 	pushAction
 } from "./action_ring";
-
-// The engine exposes the generic region table above and nothing narrower. A
-// named region, such as a terrain grid or a spawn anchor list, is consumer data
-// and not engine substrate, so it lives in the consumer that owns its shape and
-// reaches the bytes through the table.

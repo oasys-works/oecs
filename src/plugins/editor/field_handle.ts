@@ -1,21 +1,6 @@
 /**
- * fieldHandle, the inspector field handle, the two-way sugar that sits
- * back-to-back with a live read channel.
- *
- * An inspector field is a read through a live channel, such as a
- * `@oasys/oecs/solid` view, and a write through a `setField` host command.
- * {@link fieldHandle} pairs them: `handle.value` reads the channel, and
- * `handle.set(v)` enqueues a `setField` via the {@link Editor}, so the field
- * feels two-way while staying safe (the write applies at the drain point, never
- * from the callback) and undoable (it is a reified editor command on the bus).
- *
- * The read side is a caller-supplied thunk, not an import of one channel: the
- * handle names no UI framework, and the caller wires it to whatever channel it
- * already has, `() => view.cell(entityId)()?.x` for one. Read it inside a
- * tracking scope, a Solid `createMemo` or a `<For>` row body, and the handle's
- * value tracks that channel. The write lands on the next tick, because the bus
- * drains at the schedule head, and the same channel then publishes the new
- * value.
+ * The handle of one field in an inspector. It reads through a function of the caller,
+ * or through the reader of the `Editor`, and writes through the `Editor`.
  */
 import type { ComponentDef, ComponentSchema, EntityID } from "../../core/ecs";
 import type { Editor } from "./editor";

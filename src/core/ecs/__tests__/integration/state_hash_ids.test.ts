@@ -88,6 +88,7 @@ describe("SAFE-144, the hash covers the ids", () => {
 		expect(a.hash()).not.toBe(b.hash());
 	});
 
+	// contract: HASH-6
 	it("sees the order of the free slots, because it decides the next ids", () => {
 		const [a, b] = [build(), build()];
 		for (const id of [a.first, a.second]) a.ecs.despawn(id);
@@ -128,5 +129,30 @@ describe("SAFE-144, the hash covers the ids", () => {
 			}
 		});
 		expect(twin.hash()).toBe(live.hash());
+	});
+});
+
+describe("SAFE-144, a hash of entities without a row", () => {
+	// contract: HASH-6
+	it("sees which life of a slot an entity with no component is in", () => {
+		const of = (lives: number) => {
+			const ecs = ECS.create({ deterministic: true, plugins: [snapshots()] });
+			for (let i = 1; i < lives; i++) ecs.despawn(ecs.spawn());
+			const e = ecs.spawn();
+			return [ecs.snapshots.stateHash(), e] as const;
+		};
+		expect(of(1)[1]).not.toBe(of(2)[1]);
+		expect(of(1)[0]).not.toBe(of(2)[0]);
+		expect(of(2)[0]).toBe(of(2)[0]);
+	});
+
+	// contract: HASH-7
+	it("sees that the last row of an archetype is disabled", () => {
+		const { ecs, second, hash } = build();
+		const before = hash();
+		ecs.disable(second);
+		expect(hash()).not.toBe(before);
+		ecs.enable(second);
+		expect(hash()).toBe(before);
 	});
 });

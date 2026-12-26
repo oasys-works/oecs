@@ -292,6 +292,7 @@ const expectedOf = (got: number[], x: number, y: number) =>
 
 describe("SAFE-16 values are read before the engine moves a row", () => {
 	for (const [write, run] of WRITES) {
+		// contract: COMP-2
 		it.each(EACH)(
 			`${write} takes the values of the entity itself from %s, %s`,
 			(_, _m, source, made) => {
@@ -328,6 +329,7 @@ describe("SAFE-16 values are read before the engine moves a row", () => {
 		]);
 	});
 
+	// contract: COMP-2
 	it.each(["Pos", "Spark"] as const)("an overwrite can swap the two fields of %s", (name) => {
 		const { ecs, ids, pairOf, ...defs } = build();
 		const def = defs[name] as typeof defs.Pos;
@@ -412,6 +414,7 @@ describe("SAFE-16 values are read before the engine moves a row", () => {
 		expect(held()).toBe(first);
 	});
 
+	// contract: DEFER-8
 	it("a queued command keeps the values of the moment of the call", () => {
 		const w = build();
 		const { Prev, ids, queue, editor } = w;
@@ -515,6 +518,7 @@ describe("SAFE-16 a value that throws leaves the world as it was", () => {
 		[name, "into a new archetype", call, false],
 		[name, "into one that exists", call, true]
 	]);
+	// contract: DEFER-3, COMP-2
 	it.each(EACH_CALL)("%s, %s", (name, _, call, made) => {
 		const w = build(made);
 		if (name === "batchAddComponent") w.ecs.enable(w.ids[4]);
@@ -525,6 +529,7 @@ describe("SAFE-16 a value that throws leaves the world as it was", () => {
 		expect(w.pairOf(w.ids[0], w.Prev)).toEqual([3, 4]);
 	});
 
+	// contract: EVENT-10
 	it("events.emit keeps the columns of a channel in step", () => {
 		const w = build();
 		inFrame(w, (ctx) => {

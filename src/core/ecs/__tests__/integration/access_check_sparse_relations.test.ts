@@ -11,6 +11,7 @@
 // spaces never alias one another.
 
 import { describe, expect, it } from "vitest";
+import { resourceKey } from "../../resource";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import type { SystemContext } from "../../system_context";
@@ -182,6 +183,7 @@ describe("Sparse access validation", () => {
 		expect(tick).toThrow(/system 'sparse_read_only'.*write.*sparse component.*did not declare/);
 	});
 
+	// contract: ACCESS-9
 	it("hasSparse is a membership probe and is not access-checked", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
@@ -264,6 +266,7 @@ describe("Relation access validation", () => {
 		expect(tick).toThrow(/system 'relation_reader'.*relation.*did not declare/);
 	});
 
+	// contract: ACCESS-1
 	it("a declared relationWrites implicitly authorises reads of the same relation", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Targets = world.relations.register();
@@ -287,6 +290,7 @@ describe("Relation access validation", () => {
 		expect(observed).toBe(b);
 	});
 
+	// contract: ACCESS-9
 	it("hasRelation is a membership probe and is not access-checked", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Targets = world.relations.register();
@@ -373,5 +377,56 @@ describe("Sparse and relation access outside any system", () => {
 			world.relations.targetOf(a, Targets);
 			world.relations.remove(a, Targets, b);
 		}).not.toThrow();
+	});
+});
+
+describe("a question to the world itself, inside a system", () => {
+	// contract: ACCESS-9
+	it("needs no declaration either", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
+		const Pos = world.registerComponent(["x"] as const);
+		const Score = resourceKey<number>("Score");
+		world.resources.register(Score, 1);
+		const e = world.spawnBundle(Pos, Cooldown);
+		let seen: boolean[] = [];
+		const tick = runOnce(
+			world,
+			base({
+				name: "world_prober",
+				fn() {
+					seen = [
+						world.hasComponent(e, Pos),
+						world.hasSparse(e, Cooldown),
+						world.resources.has(Score)
+					];
+				}
+			})
+		);
+		expect(tick).not.toThrow();
+		expect(seen).toEqual([true, true, true]);
+	});
+});
+
+describe("the access check after a startup", () => {
+	// contract: ACCESS-3
+	it("is over for the host, also after an onAdded hook that throws", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x"] as const);
+		const e = world.spawnBundle(Pos({ x: 4 }));
+		let bad = true;
+		const system = base({
+			name: "hooked",
+			fn() {},
+			onAdded() {
+				if (bad) throw new Error("bad");
+			}
+		});
+		world.registerSystem(system);
+		expect(() => world.startup()).toThrow("bad");
+		expect(world.getField(e, Pos, "x")).toBe(4);
+		bad = false;
+		world.startup();
+		expect(world.getField(e, Pos, "x")).toBe(4);
 	});
 });

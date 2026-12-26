@@ -85,6 +85,7 @@ describe("a walk of one query inside a walk of another", () => {
 		});
 	});
 
+	// contract: ROW-3
 	it("keeps each callback's count when both walks give the same archetype", () => {
 		const { pos, posAll } = world();
 		const seen: number[] = [];
@@ -263,6 +264,7 @@ describe("a walk of one query inside a walk of another", () => {
 			]);
 		});
 
+		// contract: ROW-3
 		it("control: has every member that a default walk gives", () => {
 			const { pos, posAll } = world();
 			const read = (q: Query<Defs>) => {
@@ -284,6 +286,7 @@ describe("a walk of one query inside a walk of another", () => {
 			expect(read(posAll)).toEqual(plain);
 		});
 
+		// contract: ROW-3
 		it("control: writes and stamps the real archetype", () => {
 			const { ecs, Pos, pos, posAll } = world();
 			ecs.trackRows(Pos);
@@ -302,6 +305,7 @@ describe("a walk of one query inside a walk of another", () => {
 		});
 	});
 
+	// contract: ROW-3
 	it("gives the archetypes of a query its own count, inside and outside a walk", () => {
 		const { pos, posAll } = world();
 		const counts = () => [pos, posAll].map((q) => q.archetypes[0].entityCount);
@@ -313,5 +317,18 @@ describe("a walk of one query inside a walk of another", () => {
 			[1, 2],
 			[1, 2]
 		]);
+	});
+
+	// contract: ROW-3
+	it("every walk with includeDisabled gives a view that counts the disabled rows", () => {
+		const { Pos, posAll } = world();
+		const counts: number[] = [];
+		const see = (arch: { readonly entityCount: number }) => void counts.push(arch.entityCount);
+		posAll.forEachArchetype(see);
+		posAll.forEachColumns((cols) => see(cols.arch));
+		posAll.some((arch) => (see(arch), false));
+		posAll.changed(Pos).forEachArchetype(see);
+		posAll.changed(Pos).forEachColumns((cols) => see(cols.arch));
+		expect(counts).toEqual([2, 2, 2, 2, 2]);
 	});
 });

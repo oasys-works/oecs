@@ -35,6 +35,7 @@ describe("action_ring header", () => {
 		expect(actionRingOverflow(view, off)).toBe(false);
 	});
 
+	// contract: RING-3
 	it("rejects non-power-of-two capacity", () => {
 		const buffer = new ArrayBuffer(1024);
 		const view = new DataView(buffer);
@@ -88,6 +89,7 @@ describe("pushAction and popAction round-trip", () => {
 });
 
 describe("overflow", () => {
+	// contract: RING-2
 	it("sets overflow and returns false when full", () => {
 		const { view, off } = makeRing(4);
 		const payload = new Uint8Array([1]);
@@ -134,6 +136,7 @@ describe("drainActionRing", () => {
 		expect(pendingActionCount(view, off)).toBe(0);
 	});
 
+	// contract: RING-4
 	it("handler gets a fresh buffer per call (no aliasing across pops)", () => {
 		const { view, off } = makeRing();
 		pushAction(view, off, new Uint8Array([1, 2, 3]));
@@ -171,12 +174,14 @@ describe("zero-length entry", () => {
 		Atomics.store(heads, ACTION_RING_HEADER_OFFSETS.write_head / 4, (writeHead + 1) >>> 0);
 	}
 
+	// contract: RING-1
 	it("pushAction rejects an empty payload", () => {
 		const { view, off } = makeRing();
 		expect(() => pushAction(view, off, new Uint8Array(0))).toThrow(ActionRingError);
 		expect(pendingActionCount(view, off)).toBe(0);
 	});
 
+	// contract: RING-6
 	it("drain delivers a zero-length entry and does not stall entries behind it", () => {
 		const { view, off } = makeRing();
 		// [0-byte entry, then a normal entry], pre-fix the drain terminated on
@@ -214,6 +219,7 @@ describe("Atomics head ordering", () => {
 		return new Int32Array(view.buffer, view.byteOffset + off, 4);
 	}
 
+	// contract: RING-5
 	it("push advances write_head via an Atomics-readable counter", () => {
 		const { view, off } = makeRing(4);
 		const h = heads(view, off);
@@ -223,6 +229,7 @@ describe("Atomics head ordering", () => {
 		expect(Atomics.load(h, ACTION_RING_HEADER_OFFSETS.read_head / 4)).toBe(0);
 	});
 
+	// contract: RING-5
 	it("pop advances read_head via an Atomics-readable counter", () => {
 		const { view, off } = makeRing(4);
 		const h = heads(view, off);
@@ -260,6 +267,20 @@ describe("Atomics head ordering", () => {
 		expect(Array.from(out.subarray(0, 3))).toEqual([5, 6, 7]);
 	});
 
+	// contract: STORE-1
+	it("works over a view that starts inside its buffer, and leaves the bytes before it alone", () => {
+		const start = 64;
+		const buffer = new ArrayBuffer(start + actionRingBytes(4));
+		const view = new DataView(buffer, start);
+		initActionRing(view, 0, 4);
+		expect(pushAction(view, 0, new Uint8Array([5, 6, 7]))).toBe(true);
+		expect(new Uint8Array(buffer, 0, start).some((byte) => byte !== 0)).toBe(false);
+		const out = new Uint8Array(ACTION_RING_MAX_PAYLOAD_BYTES);
+		expect(popAction(view, 0, out)).toBe(3);
+		expect(Array.from(out.subarray(0, 3))).toEqual([5, 6, 7]);
+	});
+
+	// contract: RING-7
 	it("rejects a misaligned ring offset (Atomics needs 4-byte alignment)", () => {
 		const buffer = new ArrayBuffer(actionRingBytes(4) + 8);
 		const view = new DataView(buffer);

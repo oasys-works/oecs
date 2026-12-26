@@ -98,6 +98,7 @@ describe("cursor", () => {
 		expect(ecs.getField(e, Pos, "x")).toBe(43);
 	});
 
+	// contract: CHANGE-1, CHANGE-14
 	it("stamps the change tick on a mutable cursor but not a read-only one", () => {
 		// White-box on `_changedTick`, like the `getColumnMut` cases in
 		// integration/change_detection.test.ts: `changed()` compares against the
@@ -153,6 +154,7 @@ describe("cursor", () => {
 		expect(seen).toBe(1);
 	});
 
+	// contract: REF-5
 	it("rejects a component whose field name collides with at()", () => {
 		const ecs = new ECS();
 		const Odd = ecs.registerComponent({ at: "f64" }, { name: "Odd" });
@@ -184,6 +186,7 @@ describe("cursor", () => {
 			fn
 		});
 
+		// contract: ACCESS-14
 		it("throws for a host-made cursor that a system body uses", () => {
 			const ecs = new ECS();
 			const Pos = ecs.registerComponent({ x: "f64" }, { name: "Pos" });
@@ -211,6 +214,7 @@ describe("cursor", () => {
 			expect(ecs.getField(e, Pos, "x")).toBe(1); // the write never landed
 		});
 
+		// contract: ACCESS-14
 		it("throws for a ctx cursor that escapes into another system", () => {
 			// Worse than the host case: the cursor satisfies the DeclaredWrite
 			// typestate in the system that makes it, and then writes an undeclared
@@ -253,6 +257,7 @@ describe("cursor", () => {
 			expect(ecs.getField(e, Pos, "x")).toBe(1);
 		});
 
+		// contract: ACCESS-14
 		it("checks a read-only cursor against reads, not writes", () => {
 			// `cursorRead` needs `reads` only, a system that declares the component
 			// read-only may point one, and the mutable variant still may not.
@@ -345,5 +350,67 @@ describe("cursor", () => {
 		ecs.addSystems(SCHEDULE.UPDATE, sys);
 		ecs.update(1 / 60);
 		for (const e of ids) expect(ecs.getField(e, Pos, "x")).toBe(3);
+	});
+});
+
+describe("cursor names and the first at()", () => {
+	// contract: REF-7
+	it("throws when a field is read or written before the first at()", () => {
+		const ecs = new ECS();
+		const Pos = ecs.registerComponent({ x: "f64" });
+		const p = ecs.cursor(Pos);
+		expect(() => p.x).toThrow();
+		expect(() => {
+			p.x = 1;
+		}).toThrow();
+	});
+
+	// contract: REF-5
+	it("refuses a cursor over a sparse component with a field named at", () => {
+		const ecs = new ECS();
+		const Odd = ecs.registerComponent({ at: "f64" }, { storage: "sparse" });
+		expect(() => ecs.cursor(Odd)).toThrow("collides");
+	});
+
+	// contract: REF-5
+	it("a field named at in one component leaves the cursors of the others working", () => {
+		const ecs = new ECS();
+		ecs.registerComponent({ at: "f64" });
+		const Pos = ecs.registerComponent({ x: "f64" });
+		const Heat = ecs.registerComponent({ h: "f64" }, { storage: "sparse" });
+		const e = ecs.spawnBundle(Pos({ x: 4 }));
+		ecs.addComponent(e, Heat, { h: 6 });
+		expect(ecs.cursor(Pos).at(e).x).toBe(4);
+		expect(ecs.cursor(Heat).at(e).h).toBe(6);
+	});
+});
+
+describe("a cursor over a sparse component that a system body uses", () => {
+	// contract: ACCESS-14
+	it("needs the access that the system declared", () => {
+		const ecs = new ECS();
+		const Cool = ecs.registerComponent({ v: "f64" }, { name: "Cool", storage: "sparse" });
+		const e = ecs.spawnBundle(Cool({ v: 1 }));
+		const cursors = [ecs.cursor(Cool), ecs.cursorRead(Cool)];
+		const errors: string[][] = [];
+		const attempt = () =>
+			cursors.map((cursor) => {
+				try {
+					cursor.at(e);
+					return "";
+				} catch (err) {
+					return String(err);
+				}
+			});
+		for (const reads of [[], [Cool]])
+			ecs.addSystems(
+				SCHEDULE.UPDATE,
+				ecs.registerSystem({ reads, writes: [], fn: () => void errors.push(attempt()) })
+			);
+		ecs.update(1 / 60);
+		expect(errors[0][0]).toMatch(/write on sparse component 0 .*did not declare it/);
+		expect(errors[0][1]).toMatch(/read on sparse component 0 .*did not declare it/);
+		expect(errors[1][0]).toMatch(/write on sparse component 0 .*did not declare it/);
+		expect(errors[1][1]).toBe("");
 	});
 });

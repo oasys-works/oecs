@@ -87,6 +87,7 @@ function expectSame({ ecs, kinds }: ReturnType<typeof build>, model: Model): voi
 }
 
 describe("links after a target dies, against a model", () => {
+	// contract: RELATION-1, RELATION-5, RELATION-8
 	it.each([1, 2, 3, 4, 5, 6, 7, 8])("host and system despawns, seed %i", (seed) => {
 		const rnd = random(seed);
 		const w = build();
@@ -151,6 +152,7 @@ describe("links after a target dies, against a model", () => {
 });
 
 describe("a clear relation", () => {
+	// contract: RELATION-8
 	it("cleans a target far past the starting capacity", () => {
 		const { ecs, kinds, spawn } = build(20_000);
 		const { def } = kinds[2];
@@ -161,6 +163,18 @@ describe("a clear relation", () => {
 		expect(ecs.relations.has(src, def)).toBe(false);
 	});
 
+	// contract: RELATION-8
+	it("cleans a target that was linked before one far past the starting capacity", () => {
+		const { ecs, kinds, spawn } = build(20_000);
+		const { def } = kinds[2];
+		const ids = Array.from({ length: 10_000 }, spawn);
+		ecs.relations.add(ids[0], def, ids[1]);
+		ecs.relations.add(ids[2], def, ids[9_999]);
+		ecs.despawn(ids[1]);
+		expect(ecs.relations.has(ids[0], def)).toBe(false);
+	});
+
+	// contract: RELATION-8
 	it("cleans the entity that reuses a target's slot", () => {
 		const { ecs, kinds, spawn } = build();
 		const { def } = kinds[2];

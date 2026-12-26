@@ -25,13 +25,14 @@
  * by no query, a pre-existing ECS property, not specific to this term).
  */
 
+import { DEV } from "../../../dev_flag";
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import type { RelationDef } from "../../../core/ecs/relation";
 import { registerChildOf } from "../builtin_relations";
 import { HIERARCHY_UNBOUNDED } from "../../../core/ecs/query_terms";
 import { SCHEDULE } from "../../../core/ecs/phase";
-import type { EntityID } from "../../../core/ecs/entity";
+import { getEntityIndex, type EntityID } from "../../../core/ecs/entity";
 import type { SystemContext } from "../../../core/ecs/system_context";
 import type { SystemConfig } from "../../../core/ecs/system";
 import { relations } from "../../relations";
@@ -45,6 +46,7 @@ function order(q: { forEachEntity(cb: (e: EntityID) => void): void }): number[] 
 }
 
 describe(".hierarchy(R), canonical depth ordering", () => {
+	// contract: RELATION-16
 	it("yields parents before children: depth ascending, then eid ascending in band", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
@@ -95,6 +97,7 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([solo as number]);
 	});
 
+	// contract: RELATION-16
 	it("orders a forest globally by eid within a band, not parent-grouped (vs bfs)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
@@ -152,6 +155,39 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 
 		// child is now a root (dead parent → depth 0), grand is its child (depth 1).
 		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([child, grand].map(Number));
+	});
+});
+
+describe(".hierarchy(R), what the depth counts", () => {
+	// contract: RELATION-14
+	it("a dead parent whose slot has a new entity still makes a root", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = registerChildOf(world, { onDeleteTarget: "keep" });
+		const top = world.spawn();
+		const parent = world.spawn();
+		const child = world.spawn();
+		world.addComponent(child, Node);
+		world.relations.add(child, ChildOf, parent);
+		world.despawn(parent);
+		world.flush();
+		const next = world.spawn();
+		expect(getEntityIndex(next)).toBe(getEntityIndex(parent));
+		world.relations.add(next, ChildOf, top);
+		expect(order(world.query(Node).hierarchy(ChildOf, 0))).toEqual([child as number]);
+	});
+
+	// contract: RELATION-16
+	it("a parent that the query does not match", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = registerChildOf(world);
+		const parent = world.spawn();
+		const child = world.spawn();
+		const root = world.spawn();
+		for (const e of [child, root]) world.addComponent(e, Node);
+		world.relations.add(child, ChildOf, parent);
+		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([root, child].map(Number));
 	});
 });
 
@@ -308,7 +344,8 @@ describe(".hierarchy(R), guards", () => {
 		).toThrow(/multi-target/);
 	});
 
-	it("throws RELATION_CYCLE on a cyclic chain in __DEV__", () => {
+	// contract: RELATION-15
+	it.runIf(DEV)("throws RELATION_CYCLE on a cyclic chain in __DEV__", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
 		const ChildOf = world.relations.register(); // exclusive; bypass child_of for a raw cycle
@@ -325,6 +362,7 @@ describe(".hierarchy(R), guards", () => {
 		).toThrow(/cycle/i);
 	});
 
+	// contract: QUERY-6
 	it("forEachArchetype, count and archetypeCount reject a hierarchy query (no per-archetype span)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();

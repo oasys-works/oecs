@@ -25,6 +25,7 @@ describe("SAFE-89 a bit set that starts with no word", () => {
 		["new BitSet([])", () => new BitSet([])],
 		["control: new BitSet([0])", () => new BitSet([0])]
 	] as const) {
+		// contract: PRIMITIVE-2, PRIMITIVE-8
 		it(`${name} works with every method`, () => {
 			for (const bit of [0, 31, 32, 200]) {
 				const set = make();
@@ -70,6 +71,7 @@ describe("SAFE-89 equal bits are equal", () => {
 	};
 
 	for (const word of words) {
+		// contract: PRIMITIVE-1
 		it(`0x${word.toString(16)} given as unsigned, as signed and bit by bit`, () => {
 			for (const place of [0, 1, 5]) {
 				const at = (value: number) => {
@@ -93,6 +95,7 @@ describe("SAFE-89 equal bits are equal", () => {
 		});
 	}
 
+	// contract: PRIMITIVE-1
 	it("a word written into `words` counts the same", () => {
 		const set = new BitSet();
 		set.words[1] = 0xf0000000;

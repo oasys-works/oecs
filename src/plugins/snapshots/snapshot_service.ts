@@ -1,22 +1,15 @@
 /***
- * SnapshotService, world snapshot and resume orchestration.
+ * SnapshotService, the capture and the restore of a world and of its sparse half.
  *
- * Owns the serialization, framing, and fail-closed validation of the
- * determinism-gated snapshot surface: the sparse and relation section
- * (`snapshotSparse` and `restoreSparse`), and the full-world capture and mount
- * (`snapshot` and `restore`). The `DETERMINISM_DISABLED` gate stays
- * on `Store`'s public delegations. This service assumes the gate
- * already passed.
+ * It collects the sections of a save and loads them again. The frame and the host
+ * state are in `resume.ts`, the dense rows in `dense_rows.ts`, the events in
+ * `saved_events.ts` and the visit order in `visit_order.ts`. It reaches the world
+ * through `SnapshotHost` and the `EntityAllocator`, and `Store` calls it through
+ * `SnapshotHooks`.
  *
- * Boundary: the service reaches other state only
- * through explicit snapshot seams,
- *   - `EntityAllocator` exposes its own snapshot interface
- *     (`snapshotFreeIndices`, `setHighWater` and `restoreHostState`), passed
- *     in whole as the per-collaborator seam
- *   - live-world mutations that belong to the Store (new archetypes, cache
- *     invalidation) stay as Store-owned closures on `SnapshotHost`, so the
- *     service never assigns Store fields.
- */
+ * The sparse section is [u32 sparseLen][u32 relLen][sparse][relations]. The bytes of
+ * `captureSparse` have a u32 generation for each member behind it.
+ ***/
 
 import type { EntityID } from "../../core/ecs/entity";
 import { createEntityId } from "../../core/ecs/entity";
@@ -51,18 +44,15 @@ import { readSavedRows, type SavedRows } from "./dense_rows";
 import { parseSavedEvents, serializeSavedEvents } from "./saved_events";
 import { parseVisitOrder, serializeVisitOrder, type VisitOrder } from "./visit_order";
 
-/** A `snapshotSparse` buffer that passed its checks, split into its parts. */
 interface CheckedSparse {
 	readonly sparse: Uint8Array;
 	readonly relations: Uint8Array;
-	/** The member indices of each sparse store. */
 	readonly members: readonly Uint32Array[];
 }
 
 const GENERATION_BYTES = 4;
 
-/** Part a `snapshotSparse` buffer into its two sections and the generation of
- * each member. An older buffer has no generations. */
+// contract: RESTORE-11
 function splitGenerations(bytes: Uint8Array): {
 	sections: Uint8Array;
 	generations: DataView | null;
@@ -78,8 +68,6 @@ function splitGenerations(bytes: Uint8Array): {
 
 export class SnapshotService implements SnapshotHooks {
 	private readonly _host: SnapshotHost;
-	/** The allocator is its own snapshot seam: a free-list copy on
-	 * capture, `setHighWater` and `restoreHostState` on mount. */
 	private readonly _allocator: EntityAllocator;
 
 	constructor(host: SnapshotHost, allocator: EntityAllocator) {
@@ -87,15 +75,6 @@ export class SnapshotService implements SnapshotHooks {
 		this._allocator = allocator;
 	}
 
-	/** Serialize the sparse stores **and** relation side data to a self-contained
-	 * byte buffer, the sparse half of a world snapshot (the dense half is the
-	 * SAB snapshot). Two framed sections: the sparse stores (`snapshotSparseStores`,
-	 * where the exclusive relation targets and the multi membership ride) followed
-	 * by the relation side data (`snapshotRelations`, multi forward target
-	 * sets, which live outside the sparse store). Both are written in canonical
-	 * entity-index order, so two worlds with identical contents inserted in
-	 * different orders snapshot byte-for-byte the same. The reverse index
-	 * is derived and never serialized, `restoreSparse` rebuilds it. */
 	public snapshotSparse(): Uint8Array {
 		const sections = this._sparseSections();
 		const stores = this._host.sparseStores();
@@ -105,6 +84,7 @@ export class SnapshotService implements SnapshotHooks {
 		out.set(sections);
 		const view = new DataView(out.buffer);
 		let at = sections.length;
+		// contract: RESTORE-11
 		for (const store of stores) {
 			for (const index of store.canonicalIndices()) {
 				view.setUint32(at, gens[index], true);
@@ -117,7 +97,6 @@ export class SnapshotService implements SnapshotHooks {
 	private _sparseSections(): Uint8Array {
 		const sparse = snapshotSparseStores(this._host.sparseStores());
 		const rel = snapshotRelations(this._host.relationStores());
-		// Frame: u32 sparseLen, u32 relLen, then the two sections back to back.
 		const out = new Uint8Array(8 + sparse.length + rel.length);
 		const view = new DataView(out.buffer);
 		view.setUint32(0, sparse.length, true);
@@ -127,16 +106,7 @@ export class SnapshotService implements SnapshotHooks {
 		return out;
 	}
 
-	/** Repopulate the sparse stores from `snapshotSparse` bytes, replacing all
-	 * current sparse data (full-equality round-trip of membership and data), then
-	 * rebuild every relation's derived side indices: multi forward sets from the
-	 * relation section, and the reverse index for both cardinalities (exclusive
-	 * from the newly restored sparse target field, multi from the rebuilt forward
-	 * sets). The sparse components and relations must already be registered in
-	 * the same order, restore carries data, not the registration (which is
-	 * code). Throws `SparseRestoreError` if the snapshot's shape, field identity,
-	 * entity-index bounds, or frame length don't validate, before any store
-	 * changes. */
+	// contract: RESTORE-1
 	public restoreSparse(bytes: Uint8Array): void {
 		const { sections, generations } = splitGenerations(bytes);
 		const checked = this._checkSparse(sections);
@@ -144,8 +114,7 @@ export class SnapshotService implements SnapshotHooks {
 		this._applySparse(checked, null);
 	}
 
-	/** The bytes hold entity slots. A slot whose entity is gone would hand its
-	 * data to the next entity there. */
+	// contract: RESTORE-11
 	private _checkMembersAlive(members: readonly Uint32Array[], saved: DataView | null): void {
 		const count = members.reduce((sum, list) => sum + list.length, 0);
 		if (saved !== null && saved.byteLength !== count * GENERATION_BYTES) {
@@ -174,43 +143,29 @@ export class SnapshotService implements SnapshotHooks {
 		const stores = this._host.sparseStores();
 		restoreSparseStores(stores, checked.sparse);
 		if (order !== null)
+			// contract: SPARSE-3
 			for (let s = 0; s < stores.length; s++) stores[s].orderMembers(order.members[s]);
 		this._rebuildRelationIndices(checked.relations, order);
 	}
 
-	/** Rebuild every relation's derived side indices after the sparse stores have
-	 * been restored. `restoreRelations` resets all relations, rebuilds the multi
-	 * forward sets and their reverse edges from `relBytes`, and validates shape.
-	 * The exclusive reverse index can't be carried in the bytes (it's derivable),
-	 * so it's rebuilt here from the backing sparse store: every member row holds
-	 * `(source index → target EntityID)`, which is exactly one reverse edge. */
 	private _rebuildRelationIndices(relBytes: Uint8Array, order: VisitOrder | null): void {
 		const gens = this._host.generations();
 		const createId = (idx: number): EntityID => createEntityId(idx, gens[idx]);
 		const rels = this._host.relationStores();
+		// contract: RELATION-12
 		restoreRelations(rels, relBytes, createId);
-		// Exclusive relations rebuild their reverse index from the newly restored
-		// sparse target field. Multi relations already rebuilt theirs alongside the
-		// forward sets in `restoreRelations`. The cardinality split is virtual.
 		for (let r = 0; r < rels.length; r++) {
 			rels[r].rebuildReverse(createId);
+			// contract: RELATION-5
 			if (order !== null) rels[r].applySourceOrder(order.sources[r]);
+			// contract: RELATION-9
 			rels[r].dropDeadTargets(this._host.isAlive);
 		}
 	}
 
-	/** Capture the full live world to one self-contained byte buffer that
-	 * `restore` can load back into a live, ticking world. Six
-	 * sections (see `resume.ts`): the dense SAB column bytes, the sparse and
-	 * relation bytes, the host-side bookkeeping the SAB omits, the plugin
-	 * stores, the visit order, and the waiting events. */
 	public snapshot(): Uint8Array {
-		// Keep the dense descriptors self-consistent for any bare dense reader.
-		// The restore below reconstructs from the host state and a region scan,
-		// not from the descriptor row counts.
+		// contract: RESTORE-12
 		this._host.publishRowCounts();
-		// columnStoreBytesView returns a view that tracks later writes, copy it so
-		// the combined buffer is a stable owned snapshot.
 		const dense = new Uint8Array(columnStoreBytesView(this._host.columnStore()));
 		const sparse = this._sparseSections();
 		const host = serializeHostState(this._collectHostState());
@@ -218,9 +173,11 @@ export class SnapshotService implements SnapshotHooks {
 		const sections: StorageSection[] = [];
 		for (let i = 0; i < storages.length; i++) {
 			const provider = storages[i];
+			// contract: RESTORE-6
 			if (provider.capture === undefined) continue;
 			sections.push({ name: provider.name, bytes: provider.capture() });
 		}
+		// contract: RELATION-5, SPARSE-3
 		const order = serializeVisitOrder({
 			members: this._host.sparseStores().map((store) => store.indices),
 			sources: this._host.relationStores().map((rel) => rel.sourceOrder())
@@ -231,8 +188,6 @@ export class SnapshotService implements SnapshotHooks {
 		return frameWorldSnapshot(dense, sparse, host, storage, order, events);
 	}
 
-	/** Match the storage entries to the live stores, in order and by name, and
-	 * run each `validate`. Read-only, so a refusal leaves the world as it was. */
 	private _matchStorageSections(
 		storage: Uint8Array | null
 	): { provider: StorageProvider; bytes: Uint8Array }[] {
@@ -240,8 +195,7 @@ export class SnapshotService implements SnapshotHooks {
 		const storages = this._host.storages();
 		const live: StorageProvider[] = [];
 		for (let i = 0; i < storages.length; i++) {
-			// A store with no section would keep its data from before the
-			// restore, and a recycled id would then read a dead entity's data.
+			// contract: RESTORE-6
 			if (storages[i].capture === undefined) {
 				throw new ECSRestoreError(
 					`storage '${storages[i].name}' supplies no capture, so a restore cannot ` +
@@ -252,6 +206,7 @@ export class SnapshotService implements SnapshotHooks {
 		}
 		const names = (list: readonly { name: string }[]): string =>
 			list.length === 0 ? "none" : list.map((e) => `'${e.name}'`).join(", ");
+		// contract: RESTORE-4
 		let same = entries.length === live.length;
 		for (let i = 0; same && i < live.length; i++) same = entries[i].name === live[i].name;
 		if (!same) {
@@ -264,11 +219,11 @@ export class SnapshotService implements SnapshotHooks {
 		const matched: { provider: StorageProvider; bytes: Uint8Array }[] = [];
 		for (let i = 0; i < live.length; i++) {
 			const provider = live[i];
+			// contract: RESTORE-1, RESTORE-2, RESTORE-5
 			if (provider.validate !== undefined) {
 				try {
 					provider.validate(entries[i].bytes);
 				} catch (err) {
-					// The caller catches one error class for each restore layer.
 					if (err instanceof ECSRestoreError) throw err;
 					const why = err instanceof Error ? err.message : String(err);
 					throw new ECSRestoreError(`storage '${provider.name}' refused its section: ${why}`);
@@ -279,9 +234,6 @@ export class SnapshotService implements SnapshotHooks {
 		return matched;
 	}
 
-	/** Gather the host-side state a snapshot carries alongside the dense and
-	 * sparse bytes, see `snapshot()`. The free-list is copied, because it is a
-	 * live mutable. */
 	private _collectHostState(): HostState {
 		const archetypeRows: ArchetypeRowState[] = [];
 		const archs = this._host.archetypes();
@@ -298,16 +250,15 @@ export class SnapshotService implements SnapshotHooks {
 			tick: this._host.tick(),
 			entityHighWater: this._allocator.highWater,
 			entityAliveCount: this._allocator.aliveCount,
+			// contract: RESTORE-7
 			freeIndices: this._allocator.snapshotFreeIndices(),
 			archetypeRows,
+			// contract: PHASE-10, RESTORE-8
 			clock: this._host.frameClock()
 		};
 	}
 
-	/** Load a `snapshot()` buffer into the live world and leave it ready to keep
-	 * ticking. Everything that can fail runs before the first write to a row, so a
-	 * refused save changes nothing. The live store keeps its backing and its
-	 * capacities, and takes the saved rows. */
+	// contract: RESTORE-1
 	public restore(bytes: Uint8Array): void {
 		const sections = unframeWorldSnapshot(bytes);
 		const host = parseHostState(sections.host, sections.hasClock);
@@ -319,8 +270,7 @@ export class SnapshotService implements SnapshotHooks {
 		const events = sections.events === null ? null : parseSavedEvents(sections.events);
 		const storageSections = this._matchStorageSections(sections.storage);
 
-		// One request takes all the memory, so a limit that throws here leaves the
-		// world as it was. The loop below only makes room on the heap.
+		// contract: RESTORE-1, RESTORE-3
 		const ids = this._host.archetypesFor(
 			saved.archetypes.map((a) => a.mask),
 			saved.archetypes.map((a) => a.ids.length),
@@ -334,9 +284,10 @@ export class SnapshotService implements SnapshotHooks {
 
 		this._loadRows(saved, ids);
 		this._allocator.restoreHostState(host.freeIndices, host.entityAliveCount);
-		// Read again: the reserve above can move the backing.
+		// contract: RESTORE-3
 		this._host.regionBytes().forEach((live, i) => live.set(regions[i]));
 		this._host.setTick(host.tick);
+		// contract: PHASE-10, RESTORE-8
 		const clock = this._host.frameClock();
 		clock.nextTick = host.clock.nextTick;
 		clock.accumulator = host.clock.accumulator;
@@ -345,7 +296,7 @@ export class SnapshotService implements SnapshotHooks {
 		this._applySparse(sparse, order);
 		this._host.restoreEvents(events);
 
-		// Last, so each store reads the restored world.
+		// contract: RESTORE-5
 		for (let i = 0; i < storageSections.length; i++) {
 			storageSections[i].provider.restore!(storageSections[i].bytes);
 		}
@@ -353,6 +304,7 @@ export class SnapshotService implements SnapshotHooks {
 
 	private _loadRows(saved: SavedRows, ids: readonly number[]): void {
 		const archs = this._host.archetypes();
+		// contract: ARCH-2
 		for (let i = 0; i < archs.length; i++) archs[i].loadRows(undefined);
 		for (let i = 0; i < ids.length; i++) {
 			const arch = archs[ids[i]];
@@ -367,6 +319,7 @@ export class SnapshotService implements SnapshotHooks {
 		const issued = saved.generations.length;
 		const { entityArchetypes } = saved;
 		for (let i = 0; i < issued; i++)
+			// contract: RESTORE-3
 			if (entityArchetypes[i] !== UNASSIGNED) entityArchetypes[i] = ids[entityArchetypes[i]];
 		const before = this._allocator.highWater;
 		if (before > issued) {
@@ -380,6 +333,7 @@ export class SnapshotService implements SnapshotHooks {
 		this._allocator.publishLength();
 	}
 
+	// contract: RESTORE-4
 	private _matchRegions(saved: readonly Uint8Array[]): readonly Uint8Array[] {
 		const sizes = (list: readonly Uint8Array[]): string => list.map((r) => r.length).join(", ");
 		const live = this._host.regionBytes();
@@ -392,6 +346,7 @@ export class SnapshotService implements SnapshotHooks {
 		return saved;
 	}
 
+	// contract: RESTORE-9
 	private _checkOrder(order: VisitOrder, sparse: CheckedSparse): VisitOrder {
 		const same = (list: Uint32Array, members: Uint32Array): boolean => {
 			const a = list.slice().sort();
@@ -408,9 +363,6 @@ export class SnapshotService implements SnapshotHooks {
 		return order;
 	}
 
-	/** Read-only validation of a `snapshotSparse` section (the framed
-	 * `[sparseLen][relLen][sparse][rel]` buffer) against the live registry.
-	 * Throws `SparseRestoreError` on a mismatch. */
 	private _checkSparse(bytes: Uint8Array): CheckedSparse {
 		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		if (bytes.byteLength < 8) {
@@ -420,10 +372,7 @@ export class SnapshotService implements SnapshotHooks {
 		}
 		const sparseLen = view.getUint32(0, true);
 		const relLen = view.getUint32(4, true);
-		// Exact frame, not a lower bound: a buffer longer than the declared frame
-		// must be rejected too, or two buffers differing only in trailing padding
-		// would restore identically, the snapshot wouldn't be a canonical
-		// encoding.
+		// contract: RESTORE-2
 		if (8 + sparseLen + relLen !== bytes.byteLength) {
 			throw new SparseRestoreError(
 				`sparse snapshot frame mismatch: header declares 8+${sparseLen}+${relLen}=${8 + sparseLen + relLen} bytes, buffer is ${bytes.byteLength}`

@@ -36,6 +36,7 @@ describe("dispatch_trace.resolveCallsiteFromStack", () => {
 	];
 	const userFrame = "    at deathSystem (/repo/game/src/systems/combat/death.ts:42:10)";
 
+	// contract: TRACE-4
 	it("skips engine ECS frames and attributes the first user frame", () => {
 		const stack = [...engineFrames, userFrame].join("\n");
 		// Regression guard: if the engine frame skip is removed
@@ -44,6 +45,7 @@ describe("dispatch_trace.resolveCallsiteFromStack", () => {
 		expect(resolveCallsiteFromStack(stack, "/repo")).toBe("game/src/systems/combat/death.ts");
 	});
 
+	// contract: TRACE-4
 	it("skips the installed package under node_modules and attributes the first app frame", () => {
 		const stack = [
 			"Error",
@@ -62,6 +64,7 @@ describe("dispatch_trace.resolveCallsiteFromStack", () => {
 		expect(resolveCallsiteFromStack(stack, "/repo")).toBe("game/src/systems/combat/death.ts");
 	});
 
+	// contract: TRACE-4
 	it("returns null when every frame is inside the engine ECS package", () => {
 		const stack = engineFrames.join("\n");
 		expect(resolveCallsiteFromStack(stack, "/repo")).toBeNull();
@@ -176,5 +179,22 @@ describe("dispatch_trace tracer (constructed instance)", () => {
 		// Every other channel carries a label.
 		expect(send[0]!.key).toBe(7);
 		expect(handle.map((e) => e.key).sort()).toEqual([7, 9]);
+	});
+});
+
+describe("dispatch_trace without a process", () => {
+	// contract: TRACE-5
+	it("never runs, and a record does not throw", () => {
+		const tracer = create();
+		const own = Object.getOwnPropertyDescriptor(globalThis, "process")!;
+		let active: boolean;
+		Object.defineProperty(globalThis, "process", { value: undefined, configurable: true });
+		try {
+			active = tracer.isActive();
+			expect(() => tracer.recordEventEmit("hit")).not.toThrow();
+		} finally {
+			Object.defineProperty(globalThis, "process", own);
+		}
+		expect(active).toBe(false);
 	});
 });

@@ -159,6 +159,7 @@ describe("ECS system registration", () => {
 		expect(descriptor.fn).toBe(fn);
 	});
 
+	// contract: ACCESS-9
 	it("ctx exposes isAlive and hasComponent as shims for Store", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -294,6 +295,7 @@ describe("ECS fixed timestep", () => {
 		expect(receivedDt).toBeCloseTo(fixedDt);
 	});
 
+	// contract: WORLD-3
 	it("clamps accumulator to prevent spiral of death", () => {
 		const world = new ECS({ fixedTimestep: 1 / 60, maxFixedSteps: 4 });
 		let tickCount = 0;
@@ -677,6 +679,7 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).toThrow(/system 'res_writer'.*resource write/);
 	});
 
+	// contract: ACCESS-2
 	it("validation does not fire for accesses outside any system (setup and teardown)", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -697,6 +700,7 @@ describe("Runtime access validation", () => {
 		}).not.toThrow();
 	});
 
+	// contract: ACCESS-1
 	it("declared writes implicitly cover reads of the same component", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -726,6 +730,7 @@ describe("Runtime access validation", () => {
 		expect(world.getField(e, Pos, "x")).toBe(6);
 	});
 
+	// contract: ACCESS-1
 	it("declared spawns let the system addComponent for the spawned-archetype members", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["x"] as const);
@@ -750,6 +755,7 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).not.toThrow();
 	});
 
+	// contract: ACCESS-1
 	it("transitions declare add and remove component allowances", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);

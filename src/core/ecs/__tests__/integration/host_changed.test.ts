@@ -98,6 +98,7 @@ for (const [name, extra] of Object.entries(EXTRAS)) {
 			expect(got).toEqual([YES, NO, NO, YES, NO, NO, NO, NO]);
 		});
 
+		// contract: CHANGE-16
 		it("reports everything until the first update ends", () => {
 			const w = make();
 			w.set(1);
@@ -112,6 +113,7 @@ for (const [name, extra] of Object.entries(EXTRAS)) {
 			expect(w.seen()).toEqual(NO);
 		});
 
+		// contract: PHASE-9
 		it("reports a write between two updates now and after the next update", () => {
 			const w = make();
 			w.ecs.startup();
@@ -219,6 +221,24 @@ for (const [name, extra] of Object.entries(EXTRAS)) {
 			expect(w.seen()).toEqual(NO);
 		});
 
+		for (const phase of [SCHEDULE.UPDATE, SCHEDULE.FIXED_UPDATE]) {
+			// contract: PHASE-9
+			it(`a throw in ${phase} does not bring back a write that was reported`, () => {
+				const w = make();
+				let fail = false;
+				w.on(phase, () => void (fail && boom()));
+				w.on(phase, (ctx) => {
+					if (ctx.ecsTick === 3) ctx.setField(w.e, w.P, "x", 1);
+				});
+				w.ecs.startup();
+				for (let i = 0; i < 4; i++) w.tick();
+				expect(w.seen()).toEqual(YES);
+				fail = true;
+				expect(w.tick).toThrow("boom");
+				expect(w.seen()).toEqual(NO);
+			});
+		}
+
 		it("a restored snapshot counts as changed, now and after the next update", () => {
 			const w = make();
 			w.ecs.startup();
@@ -260,6 +280,7 @@ for (const [name, extra] of Object.entries(EXTRAS)) {
 
 describe("SAFE-34 changed() in a plugin hook", () => {
 	for (const hook of ["settle", "structural"] as const) {
+		// contract: PHASE-16
 		it(`a ${hook} hook sees what the host sees after this update`, () => {
 			const inside: number[] = [];
 			let count = () => 0;

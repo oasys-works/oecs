@@ -6,6 +6,7 @@ const sort = (nodes: string[], edges: [string, string[]][]) =>
 	topologicalSort(nodes, new Map(edges), byName);
 
 describe("SAFE-89 topologicalSort", () => {
+	// contract: PRIMITIVE-7
 	it("ignores an edge from a node that isn't in the list", () => {
 		expect(sort(["b", "a"], [["z", ["b"]]])).toEqual(["a", "b"]);
 		expect(
@@ -19,8 +20,18 @@ describe("SAFE-89 topologicalSort", () => {
 		).toEqual(["b", "a"]);
 	});
 
+	// contract: PRIMITIVE-7
 	it("control: ignores an edge to a node that isn't in the list", () => {
 		expect(sort(["b", "a"], [["b", ["z", "a"]]])).toEqual(["b", "a"]);
+	});
+
+	// contract: PRIMITIVE-7
+	it("ignores a path that runs through a node that isn't in the list", () => {
+		const path: [string, string[]][] = [
+			["b", ["z"]],
+			["z", ["a"]]
+		];
+		expect(sort(["a", "b"], path)).toEqual(["a", "b"]);
 	});
 
 	it("refuses a repeated node and names it", () => {

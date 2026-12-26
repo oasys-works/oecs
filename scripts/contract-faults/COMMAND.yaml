@@ -1,0 +1,534 @@
+COMMAND-1:
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      this._pending.push(
+      			store !== null
+    to: |-
+      this._pending.unshift(
+      			store !== null
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      this._pending.push(
+      			store !== null
+    to: |-
+      if (this._pending.length > 0) this._pending.push(
+      			store !== null
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      queue.drain(ctx, tap);
+      			if (ring !== undefined) {
+      				const buffer = ecs.columnStore;
+      				const ringOff = buffer.header.commandRingOff;
+      				// contract: RING-2
+      				if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, queue["_replay"]?.refuse ?? tap);
+      			}
+    to: |-
+      ring?.drain(ctx, ecs.columnStore.view, ecs.columnStore.header.commandRingOff, queue["_replay"]?.refuse ?? tap);
+      			queue.drain(ctx, tap);
+COMMAND-2:
+  - file: src/core/ecs/host_commands.ts
+    from: if (DEV && ctx.commands.hasPendingAdd(cmd.eid, cmd.def)) {
+    to: if (false) {
+  - file: src/core/ecs/host_commands.ts
+    from: if (DEV && ctx.commands.hasPendingAdd(cmd.eid, cmd.def)) {
+    to: if (DEV) {
+COMMAND-3:
+  - file: src/core/ecs/host_commands.ts
+    from: if (!ctx.isAlive(cmd.eid)) return undefined;
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      				return undefined;
+      			}
+      			ctx.setField(
+    to: |-
+      			}
+      			ctx.setField(
+  - file: src/core/ecs/host_commands.ts
+    from: if (ctx.isAlive(cmd.target)) ctx.addRelation(
+    to: ctx.addRelation(
+COMMAND-4:
+  - file: src/core/ecs/host_commands.ts
+    from: "copies[i] = { def, values: this._copyValues(def, values) };"
+    to: copies[i] = { def, values };
+  - file: src/core/ecs/host_commands.ts
+    from: this._copyValues(added, values)
+    to: values as any
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      components: this._copyEntries(cmd.components),
+      				// contract: COMMAND-5
+    to: "components: cmd.components,"
+  - file: src/core/ecs/host_commands.ts
+    from: "components: this._copyEntries(components), onSpawned"
+    to: components, onSpawned
+  - file: src/core/ecs/host_commands.ts
+    from: this._copyValues(cmd.def, cmd.values)
+    to: cmd.values
+  - file: src/core/ecs/host_commands.ts
+    from: "!DEV && Object.getPrototypeOf(values) === Object.prototype"
+    to: "true"
+  - file: src/plugins/editor/editor.ts
+    from: "values: this._copyValues(def, values)"
+    to: values
+  - file: src/plugins/editor/editor.ts
+    from: "values: this._copyValues(def as ComponentDef, values)"
+    to: "values: values as never"
+COMMAND-5:
+  - file: src/core/ecs/host_commands.ts
+    from: cmd.onSpawned?.bind(cmd)
+    to: cmd.onSpawned
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      				eid: cmd.eid,
+      				def: cmd.def,
+    to: ""
+COMMAND-6:
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      this._pending = this._batch;
+      		this._batch = batch;
+      		let world
+    to: |-
+      this._batch = batch;
+      		let world
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      this._pending = this._batch;
+      		this._batch = batch;
+      		// contract: COMMAND-21
+    to: |-
+      this._batch = batch;
+      		// contract: COMMAND-21
+COMMAND-7:
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: this._pending = batch.splice(this._next).concat(this._pending);
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      try {
+      				ctx.flush();
+      			} catch {}
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      try {
+      				ctx.flush();
+      			} catch {}
+    to: ctx.flush();
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
+    to: if (this._next < batch.length) this._pending = batch.slice(this._next - 1).concat(this._pending);
+COMMAND-8:
+  - file: src/core/ecs/host_commands.ts
+    from: while (this._next < batch.length) {
+    to: for (const size = batch.length; this._next < size; ) {
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      if (this._next >= batch.length) break;
+      					this._next++;
+    to: this._next++;
+  - file: src/core/ecs/host_commands.ts
+    from: this._batch.slice(this._next).concat(this._pending)
+    to: this._pending.slice()
+  - file: src/core/ecs/host_commands.ts
+    from: this._batch.length = this._next;
+    to: ""
+COMMAND-9:
+  - file: src/core/ecs/host_commands.ts
+    from: for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._entry.kind === "edit") this._entry.drop();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      for (const cmd of saved) this._pending.push(cmd);
+      			dropEdits(dropped);
+    to: for (const cmd of saved) this._pending.push(cmd);
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      dropEdits(dropped);
+      		return dropped.length;
+    to: return dropped.length;
+  - file: src/core/ecs/host_commands.ts
+    from: this._batch.slice(this._next).concat(this._pending)
+    to: this._pending.slice()
+  - file: src/plugins/editor/editor.ts
+    from: const drop = () => this._onDone(this, undefined);
+    to: const drop = () => {};
+COMMAND-10:
+  - file: src/core/ecs/host_commands.ts
+    from: if (cmd.settled) world.settle();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      if (cmd.settled) world.settle();
+      					// contract: COMMAND-8
+      					if (this._next >= batch.length) break;
+      					this._next++;
+    to: |-
+      this._next++;
+      					if (cmd.settled) world.settle();
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._store.hasPendingCommands) this.apply(
+    to: if (false) this.apply(
+  - file: src/plugins/editor/editor.ts
+    from: 'settled: forward.kind !== "spawn",'
+    to: "settled: false,"
+  - file: src/plugins/editor/editor.ts
+    from: "settled: true,"
+    to: "settled: false,"
+COMMAND-11:
+  - file: src/core/ecs/host_commands.ts
+    from: this._tap?.(cmd);
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: 'this.apply({ kind: "flush" })'
+    to: this._ctx.flush()
+COMMAND-12:
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      			pending();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: loaded?.();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: recorded?.();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: for (const restore of edits) restore();
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: ticks.length = tickCount;
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: sink.commands.length = commandCount;
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      this._sink = sink;
+      		};
+    to: "};"
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      this.inverse = inverse;
+      			refs();
+    to: refs();
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      this.inverse = inverse;
+      			refs();
+    to: this.inverse = inverse;
+  - file: src/plugins/editor/editor.ts
+    from: |
+      for (const ref of this._byId.values()) ref.id = undefined;
+    to: ""
+COMMAND-13:
+  - file: src/core/ecs/host_commands.ts
+    from: ecs.onRestore(() => queue.clear());
+    to: ecs.onRestore(() => {});
+  - file: src/core/ecs/store.ts
+    from: this.snapshots.restore(bytes);
+    to: |-
+      for (const hook of this._restoreHooks.slice()) hook();
+      		this.snapshots.restore(bytes);
+COMMAND-14:
+  - file: src/core/ecs/host_commands.ts
+    from: .setUint32(0, eid, true);
+    to: .setUint32(0, eid);
+  - file: src/core/ecs/host_commands.ts
+    from: return dv.getUint32(0, true) as EntityID;
+    to: return dv.getUint32(0) as EntityID;
+  - file: src/core/ecs/host_commands.ts
+    from: dv.setUint32(0, cmd.eid, true);
+    to: dv.setUint16(0, cmd.eid, true);
+  - file: src/core/ecs/host_commands.ts
+    from: dv.setFloat64(4, cmd.value, true);
+    to: dv.setFloat32(4, cmd.value, true);
+  - file: src/core/ecs/host_commands.ts
+    from: dv.getFloat64(4, true)
+    to: dv.getFloat64(4)
+  - file: src/core/ecs/host_commands.ts
+    from: "eid: dv.getUint32(0, true) as EntityID,"
+    to: "eid: dv.getUint32(0) as EntityID,"
+COMMAND-15:
+  - file: src/core/ecs/host_commands.ts
+    from: if (phaseLoopOf(phase) !== "fixed") continue;
+    to: if (phase !== SCHEDULE.FIXED_UPDATE) continue;
+  - file: src/core/ecs/host_commands.ts
+    from: if (phaseLoopOf(phase) !== "fixed") continue;
+    to: continue;
+COMMAND-16:
+  - file: src/core/ecs/host_commands.ts
+    from: store.watches = store.watches.filter((watch) => watch !== recording);
+    to: if (recording) (store.watches as any).splice(store.watches.indexOf(recording), 1);
+  - file: src/core/ecs/host_commands.ts
+    from: store.watches = [...store.watches, recording];
+    to: (store.watches as any).push(recording);
+  - file: src/core/ecs/ecs.ts
+    from: for (let i = 0; i < watches.length; i++) watches[i].updateEnded(settled);
+    to: for (const watch of this._store.watches) watch.updateEnded(settled);
+COMMAND-17:
+  - file: src/core/ecs/command_log.ts
+    from: if (this.fault !== undefined) throw this.fault;
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: if (this._next < this._commands.length)
+    to: if (false)
+  - file: src/core/ecs/command_log.ts
+    from: if (!failed && feed.fault === undefined) throw error;
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: if (recorded === undefined || recorded === replayed) return;
+    to: return;
+  - file: src/core/ecs/command_log.ts
+    from: if (tick.failed && !threw)
+    to: if (false)
+COMMAND-18:
+  - file: src/core/ecs/host_commands.ts
+    from: this._sink.openUpdate?.(tick, dt, loaded);
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: this._sink.openUpdate?.(tick, dt, loaded);
+    to: this._sink.openUpdate?.(tick, 1 / 60, loaded);
+COMMAND-19:
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._depth++ > 0) return;
+    to: this._depth++;
+  - file: src/core/ecs/host_commands.ts
+    from: if (--this._depth > 0) return;
+    to: this._depth--;
+COMMAND-20:
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      		this._drain++;
+    to: |
+      		this._drain = 0;
+  - file: src/core/ecs/command_log.ts
+    from: if (drain > 0 || sink.drains !== undefined) {
+    to: if (false) {
+  - file: src/core/ecs/command_log.ts
+    from: this._end += this._drains[++this._drain] ?? 0;
+    to: this._end = this._commands.length;
+COMMAND-21:
+  - file: src/core/ecs/host_commands.ts
+    from: this._sink.record(cmd, this._drain, this._store.simulating);
+    to: this._sink.record(cmd, this._drain, false);
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      		store.simulating = true;
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: "store !== null && store.simulating ? new SimulatedEntry(store, entry) : entry"
+    to: entry
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      			feed.check(cmd);
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      store.simulating = false;
+      							recording.openDrain();
+    to: recording.openDrain();
+  - file: src/core/ecs/command_log.ts
+    from: if (this._next >= this._end || this._simulated.has(this._next)) return undefined;
+    to: if (this._next >= this._end) return undefined;
+  - file: src/core/ecs/command_log.ts
+    from: "!this._simulated.has(this._next) || !sameParts(cmd, recorded)"
+    to: "!this._simulated.has(this._next)"
+  - file: src/core/ecs/command_log.ts
+    from: if (this._next < this._end)
+    to: if (false)
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		const { simulating } = this._store;
+      		// contract: COMMAND-21
+      		this._store.simulating = true;
+      		for (let oi = 0; oi < order.length; oi++) {
+      			const obs = order[oi];
+      			if (obs.disposed) continue;
+      			const callerTick
+    to: |-
+      		const { simulating } = this._store;
+      		for (let oi = 0; oi < order.length; oi++) {
+      			const obs = order[oi];
+      			if (obs.disposed) continue;
+      			const callerTick
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		const { simulating } = this._store;
+      		// contract: COMMAND-21
+      		this._store.simulating = true;
+      		for (let oi = 0; oi < order.length; oi++) {
+      			const obs = order[oi];
+      			if (obs.disposed) continue;
+      			if (obs.onSetEntity
+    to: |-
+      		const { simulating } = this._store;
+      		for (let oi = 0; oi < order.length; oi++) {
+      			const obs = order[oi];
+      			if (obs.disposed) continue;
+      			if (obs.onSetEntity
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		const { simulating } = this._store;
+      		// contract: COMMAND-21
+      		this._store.simulating = true;
+      		if (DEV) accessCheck.enter
+    to: |-
+      		const { simulating } = this._store;
+      		if (DEV) accessCheck.enter
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      		const { simulating } = this._store;
+      		this._store.simulating = true;
+    to: "\t\tconst { simulating } = this._store;"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			this._store.simulating = true;
+      			for (const descriptor
+    to: "\t\t\tfor (const descriptor"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			this._store.simulating = true;
+      			if (events !== null) events.beginUpdate
+    to: "\t\t\tif (events !== null) events.beginUpdate"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			this._store.simulating = simulating;
+      			for
+    to: |-
+      			this._store.simulating = false;
+      			for
+  - file: src/core/ecs/store.ts
+    from: this.simulating = false;
+    to: ""
+COMMAND-22:
+  - file: src/core/ecs/host_commands.ts
+    from: if (!(entry instanceof SimulatedEntry)) throw feed.refuse(entry);
+    to: |-
+      if (!(entry instanceof SimulatedEntry)) {
+      					this._next++;
+      					continue;
+      				}
+  - file: src/core/ecs/host_commands.ts
+    from: queue["_replay"]?.refuse ?? tap
+    to: tap
+  - file: src/core/ecs/command_log.ts
+    from: if (foreign !== undefined) feed.refuse(foreign);
+    to: ""
+COMMAND-23:
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      	}
+      	queue.clear();
+      }
+    to: |-
+      	}
+      }
+  - file: src/core/ecs/command_log.ts
+    from: store.restore(store.snapshot());
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      		ecs.flush();
+      		store.restore
+    to: "\t\tstore.restore"
+  - file: src/core/ecs/command_log.ts
+    from: if (tick.rewound) reload(ecs, queue);
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: if (ticks[count - 1] !== last) return false;
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: "this._depth > 0 ? undefined : this._points.get(save)"
+    to: undefined
+  - file: src/core/ecs/host_commands.ts
+    from: (point.loaded ?? "rewound")
+    to: '"rewound"'
+COMMAND-24:
+  - file: src/core/ecs/command_log.ts
+    from: if (tick.restored && opts?.beforeTick === undefined) {
+    to: if (false) {
+  - file: src/core/ecs/host_commands.ts
+    from: ': "restored";'
+    to: ": undefined;"
+COMMAND-25:
+  - file: src/core/ecs/host_commands.ts
+    from: if (!this._started) return;
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: this._depth > 0 || !this._started ||
+    to: ""
+COMMAND-26:
+  - file: src/core/ecs/host_commands.ts
+    from: if (ok) throw error;
+    to: throw error;
+COMMAND-27:
+  - file: src/core/ecs/command_log.ts
+    from: (!Number.isFinite(value) || Object.is(value, -0))
+    to: "false"
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      if (value !== null && typeof value === "object" && DEF_TAG in value) {
+      			throw
+    to: |-
+      if (false) {
+      			throw
+  - file: src/core/ecs/command_log.ts
+    from: return Number(value[NUMBER_TAG]);
+    to: return value;
+  - file: src/core/ecs/command_log.ts
+    from: typeof value[NUMBER_TAG] === "string"
+    to: NUMBER_TAG in value
+  - file: src/core/ecs/command_log.ts
+    from: return createComponentDef(asComponentId((value as Record<string, number>)[DEF_TAG]));
+    to: return value;
+COMMAND-28:
+  - file: src/core/ecs/command_log.ts
+    from: ">= INITIAL_GENERATION"
+    to: ">= 0"
+COMMAND-29:
+  - file: src/core/ecs/host_commands.ts
+    from: if (isUpdateDrain) recorder.openTick
+    to: recorder.openTick
+  - file: src/core/ecs/host_commands.ts
+    from: this._sink.openUpdate?.(
+    to: this._sink.openUpdate!(
+  - file: src/core/ecs/command_log.ts
+    from: if (last === undefined || last.tick !== tick) this._ticks
+    to: this._ticks
+  - file: src/core/ecs/command_log.ts
+    from: if (this._updating) return;
+    to: ""
+COMMAND-30:
+  - file: src/core/ecs/command_log.ts
+    from: '? { kind: "spawn", components: cmd.components }'
+    to: "? cmd"
+  - file: src/core/ecs/command_log.ts
+    from: key === "onSpawned" || sameParts
+    to: sameParts
+COMMAND-31:
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      return this._log;
+      	}
+
+      	/** A stable
+    to: |-
+      return this.snapshotLog();
+      	}
+
+      	/** A stable
+  - file: src/core/ecs/command_log.ts
+    from: const { startupDrains, startupSimulated } = this._log;
+    to: return this._log;
+COMMAND-32:
+  - file: src/core/ecs/command_log.ts
+    from: if (!deterministic && opts?.hash !== false && hashed) {
+    to: if (false) {

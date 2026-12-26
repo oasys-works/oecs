@@ -172,6 +172,7 @@ describe("N3 a free slot is dead for every id", () => {
 		expect(ecs.getField(seen[0] as EntityID, P, "x")).toBe(5);
 	});
 
+	// contract: ENTITY-3
 	it("a save of an older version, with free slots that look alive, loads as dead", () => {
 		const { ecs, P } = build();
 		const gone = ecs.spawnBundle(P({ x: 1 }));
@@ -191,6 +192,7 @@ describe("N3 a free slot is dead for every id", () => {
 		expect(loaded.ecs.spawn()).toBe(createEntityId(index, next));
 	});
 
+	// contract: RESTORE-9
 	it.each([
 		["a free slot past the last generation", 0, ~5000],
 		["a free slot of an older version past the last generation", 0, 5000],
@@ -212,6 +214,7 @@ describe("N3 a free slot is dead for every id", () => {
 		expect(ecs.snapshots.stateHash()).toBe(hash);
 	});
 
+	// contract: ENTITY-3
 	it("a kernel that compares the generation column finds no id for a free slot", () => {
 		const { ecs } = build();
 		const ids = Array.from({ length: 6 }, () => ecs.spawn());

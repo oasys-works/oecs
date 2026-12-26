@@ -138,6 +138,7 @@ const shapes: Record<string, () => SystemConfig & Counted> = {
 };
 
 describe.each(Object.keys(shapes))("SAFE-54 %s", (name) => {
+	// contract: SYSTEM-12
 	it("runs fn and the hooks with the config as this", () => {
 		const { ecs } = build();
 		const config = shapes[name]();
@@ -151,6 +152,7 @@ describe.each(Object.keys(shapes))("SAFE-54 %s", (name) => {
 		expect(config.calls).toEqual(["added", "fn 1", "fn 2", "removed"]);
 	});
 
+	// contract: SYSTEM-12
 	it("runs the dispose hook", () => {
 		const { ecs } = build();
 		const config = shapes[name]();
@@ -193,6 +195,7 @@ describe("SAFE-54 this", () => {
 		expect(b.calls).toEqual(["added", "fn 1", "fn 1"]);
 	});
 
+	// contract: SYSTEM-12
 	it("control: a function alone gets no this", () => {
 		const { ecs } = build();
 		const seen: unknown[] = [];
@@ -285,6 +288,7 @@ describe("SAFE-54 each reader of a config sees a getter of a base class", () => 
 			expect(system.name).toBe("mover");
 		});
 
+		// contract: SYSTEM-11
 		it("the backend", () => {
 			const { ecs } = build();
 			const ran: unknown[] = [];
@@ -341,6 +345,7 @@ describe("SAFE-54 each reader of a config sees a getter of a base class", () => 
 		});
 	});
 
+	// contract: SYSTEM-11
 	it("reads each getter one time, at registration", () => {
 		const ecs = create([]);
 		const Pos = ecs.registerComponent({ x: "f64" });
@@ -424,6 +429,7 @@ describe("SAFE-54 a route of another package", () => {
 		}
 	}
 
+	// contract: PLUGIN-5
 	it("sees the object of the caller, with its own members", () => {
 		const seen: unknown[] = [];
 		const kernels: string[] = [];
@@ -449,6 +455,7 @@ describe("SAFE-54 the same cause in the host queue", () => {
 		return { ...w, queue };
 	}
 
+	// contract: COMMAND-5
 	it("a spawn command keeps an inherited onSpawned and its this", () => {
 		const { ecs, Pos, queue } = queued();
 		class Spawn {
@@ -465,6 +472,7 @@ describe("SAFE-54 the same cause in the host queue", () => {
 		expect(ecs.getField(command.id!, Pos, "x")).toBe(3);
 	});
 
+	// contract: COMMAND-5
 	it("an add command keeps inherited members", () => {
 		const { ecs, Pos, queue } = queued();
 		const e = ecs.spawn();
@@ -520,6 +528,7 @@ describe("SAFE-54 the same cause in a plugin surface", () => {
 		install: () => surface
 	});
 
+	// contract: PLUGIN-2
 	it("a class instance gives the world its methods, getters and state", () => {
 		const surface = new Child();
 		const ecs = create([plugin(surface)]);
@@ -537,6 +546,7 @@ describe("SAFE-54 the same cause in a plugin surface", () => {
 		expect([ecs.hello(), ecs.box.n]).toEqual(["hi", 1]);
 	});
 
+	// contract: PLUGIN-2
 	it("control: a record of another realm, and one with no prototype", () => {
 		const other = runInNewContext("({ hello: () => 'hi' })") as { hello(): string };
 		const bare = Object.assign(Object.create(null) as object, { bye: () => "bye" });
@@ -544,6 +554,7 @@ describe("SAFE-54 the same cause in a plugin surface", () => {
 		expect([ecs.hello(), ecs.bye()]).toEqual(["hi", "bye"]);
 	});
 
+	// contract: PLUGIN-3
 	it.runIf(DEV)("an inherited method may not replace a method of the world", () => {
 		class Bad {
 			spawn() {}

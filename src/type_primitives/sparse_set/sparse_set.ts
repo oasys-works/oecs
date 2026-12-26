@@ -1,14 +1,9 @@
 /***
- * SparseSet. O(1) integer-key set with cache-friendly dense iteration.
+ * SparseSet. A set of whole numbers. The key check is in `key.ts` and the loops are
+ * in `loops.ts`.
  *
- * Keys are non-negative integers. A dense number[] holds members packed
- * at 0..size-1 for linear iteration. A sparse number[] maps
- * key → dense index, so has, add and delete are each O(1).
- *
- * Membership is verified by cross-referencing dense[sparse[key]] === key,
- * so stale sparse entries are harmless (no clearing needed on delete).
- * Deletion uses swap-and-pop to keep data contiguous.
- *
+ *   dense: the members, packed, one row for each
+ *   sparse: key to row
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -25,6 +20,7 @@ class SparseSetIterator implements IterableIterator<number> {
 		this._loop = new RowLoop(loops);
 	}
 
+	// contract: PRIMITIVE-4
 	next(): IteratorResult<number> {
 		const dense = this._dense;
 		const loop = this._loop;
@@ -35,7 +31,7 @@ class SparseSetIterator implements IterableIterator<number> {
 			next = loop.row;
 		}
 		this._row = next;
-		// One literal for both cases, because V8 then allocates no result in a warm loop.
+		// contract: PRIMITIVE-12
 		const done = row < 0;
 		return { value: done ? undefined : dense[row], done } as IteratorResult<number>;
 	}
@@ -63,6 +59,7 @@ export class SparseSet {
 		return this._dense;
 	}
 
+	// contract: PRIMITIVE-3
 	public has(key: number): boolean {
 		if (DEV) assertKey(key, "SparseSet.has");
 		return this._dense[this._sparse[key]] === key;
@@ -80,10 +77,10 @@ export class SparseSet {
 		if (!this.has(key)) return false;
 		const row = this._sparse[key];
 		const last = this._dense[this._dense.length - 1];
-		// Swap the last element into the deleted slot, then pop
 		this._dense[row] = last;
 		this._sparse[last] = row;
 		this._dense.pop();
+		// contract: PRIMITIVE-4
 		this._loops.moved(row, this._dense.length);
 		return true;
 	}
@@ -91,6 +88,7 @@ export class SparseSet {
 	public clear(): void {
 		this._dense.length = 0;
 		this._sparse.length = 0;
+		// contract: PRIMITIVE-4
 		this._loops.moved(0, 0);
 	}
 

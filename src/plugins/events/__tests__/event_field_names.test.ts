@@ -51,6 +51,7 @@ describe("the name of an event field", () => {
 		}
 	);
 
+	// contract: EVENT-22
 	it.each(["length", "__proto__"])('"%s" is refused by each way to register', (field) => {
 		const refused = [ECS_ERROR.FIELD_NOT_REGISTERED, field];
 		const registry = new EventRegistry();
@@ -64,6 +65,7 @@ describe("the name of an event field", () => {
 		}
 	});
 
+	// contract: EVENT-14, EVENT-22
 	it.each(["length", "__proto__"])(
 		'a refused "%s" leaves the key and the channels free',
 		(field) => {

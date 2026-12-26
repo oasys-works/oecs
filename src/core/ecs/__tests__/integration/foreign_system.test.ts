@@ -40,6 +40,7 @@ const foreign: Record<string, (w: ReturnType<typeof build>) => SystemDescriptor>
 };
 
 describe("SAFE-131 addSystems refuses a system", () => {
+	// contract: SYSTEM-13
 	it.each(Object.keys(foreign))("%s", (name) => {
 		const w = build();
 		const system = foreign[name](w);
@@ -66,6 +67,7 @@ describe("SAFE-131 addSystems refuses a system", () => {
 });
 
 describe("SAFE-134 addSystems refuses a call and adds none of its systems", () => {
+	// contract: SYSTEM-13
 	it.each(["one that is scheduled", "one that the call names two times"])("%s", (name) => {
 		const w = build();
 		const [first, twice, last] = [w.system("first"), w.system("twice"), w.system("last")];

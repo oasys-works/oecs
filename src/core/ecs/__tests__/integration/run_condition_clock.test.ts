@@ -86,6 +86,7 @@ describe("SAFE-34 changed() in a system's own run condition", () => {
 		});
 	}
 
+	// contract: PHASE-8
 	it("does not hear the system's own write, and hears a write by a later system", () => {
 		const w = build();
 		const own = w.log();
@@ -108,6 +109,7 @@ describe("SAFE-34 changed() in a system's own run condition", () => {
 		expect(other.at).toEqual([0, 3]);
 	});
 
+	// contract: PHASE-8
 	it("does not hear the system's own write after a flush that ran an observer", () => {
 		const w = build();
 		const own = w.log();
@@ -245,6 +247,7 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 		});
 	}
 
+	// contract: SYSTEM-8
 	it("runs again when a member threw", () => {
 		const w = build();
 		const set = systemSet("draw");
@@ -271,6 +274,7 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 	});
 
 	for (const heldFirst of [false, true])
+		// contract: SYSTEM-8
 		it(`SAFE-121 keeps the change for a member that its own condition held, ${heldFirst ? "listed first" : "listed last"}`, () => {
 			const w = build();
 			const [held, free] = [w.log(), w.log()];
@@ -303,6 +307,7 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 			expect(looks).toBe(2);
 		});
 
+	// contract: SYSTEM-7
 	it("SAFE-121 gives every member one moment, before the first of them runs", () => {
 		const w = build();
 		const held = w.log();
@@ -328,6 +333,7 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 		expect(held.at).toEqual([3]);
 	});
 
+	// contract: SYSTEM-14
 	it("goes back with a frame that is rolled back", () => {
 		const w = build();
 		const gated = w.log();
@@ -363,6 +369,7 @@ describe("SAFE-34 changed() in the condition of a set", () => {
 });
 
 describe("SAFE-34 a condition that throws", () => {
+	// contract: PHASE-7
 	it("leaves its system's clock, and a host write after it is seen", () => {
 		const w = build();
 		const seen: number[] = [];

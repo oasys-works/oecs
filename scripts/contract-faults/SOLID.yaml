@@ -1,0 +1,123 @@
+SOLID-1:
+  - file: src/plugins/solid/solid.ts
+    from: this._record(ev.addComp, ev.addEid, ev.addLen);
+    to: |-
+      this._record(ev.addComp, ev.addEid, ev.addLen);
+      		this._publishAll();
+  - file: src/plugins/solid/solid.ts
+    from: batch(this._publishAll);
+    to: for (const view of this._views) batch(() => view.publish(run));
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      private readonly _onSettle = (run: number): void => {
+      		if (this._views.length === 0) return;
+    to: "private readonly _onSettle = (run: number): void => {"
+SOLID-2:
+  - file: src/plugins/solid/solid.ts
+    from: if (set !== undefined) set(undefined);
+    to: |-
+      if (set !== undefined) set(undefined);
+      		this._cellGet.delete(eid);
+  - file: src/plugins/solid/solid.ts
+    from: let get = this._cellGet.get(id);
+    to: "let get = this._values.has(id) ? this._cellGet.get(id) : undefined;"
+SOLID-3:
+  - file: src/plugins/solid/solid.ts
+    from: ": (a, b) => a === b || (a !== undefined && b !== undefined && eq(a, b));"
+    to: ": (a, b) => eq(a as V, b as V);"
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      this._equals === undefined
+      					? createSignal<V | undefined>(seed)
+      					: createSignal
+    to: createSignal
+SOLID-4:
+  - file: src/plugins/solid/solid.ts
+    from: this._baseline = host.store.advanceChangeTick() - 1;
+    to: this._baseline = 0;
+  - file: src/plugins/solid/solid.ts
+    from: this._baseline = host.store.advanceChangeTick() - 1;
+    to: this._baseline = host.store.advanceChangeTick();
+  - file: src/plugins/solid/solid.ts
+    from: this._baseline = this._store.advanceChangeTick() - 1;
+    to: this._baseline = run;
+SOLID-5:
+  - file: src/plugins/solid/solid.ts
+    from: if (this._hasFields) this._cursor.at(eid);
+    to: this._cursor.at(eid);
+  - file: src/plugins/solid/solid.ts
+    from: if (this._hasFields) this._cursor.at(this._eid);
+    to: this._cursor.at(this._eid);
+SOLID-6:
+  - file: src/plugins/solid/solid.ts
+    from: onCleanup(() => ref.deref()?.dispose());
+    to: ""
+  - file: src/plugins/solid/solid.ts
+    from: const ref = new WeakRef(view);
+    to: "const ref = { deref: () => view };"
+SOLID-7:
+  - file: src/plugins/solid/solid.ts
+    from: i < eids.length && !this.ended;
+    to: i < eids.length;
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      i < scanned.length && !this.ended; i++)
+      				if
+    to: |-
+      i < scanned.length; i++)
+      				if
+  - file: src/plugins/solid/solid.ts
+    from: i < listed.length && !this.ended; i++)
+    to: i < listed.length; i++)
+  - file: src/plugins/solid/solid.ts
+    from: i < n && !this.ended;
+    to: i < n;
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      => {
+      		// contract: SOLID-7
+      		if (this.ended) return;
+    to: => {
+  - file: src/plugins/solid/solid.ts
+    from: const views = this._views.slice();
+    to: const views = this._views as InstalledView[];
+  - file: src/plugins/solid/solid.ts
+    from: if (!views[i].ended) views[i].publish(run);
+    to: views[i].publish(run);
+SOLID-8:
+  - file: src/plugins/solid/solid.ts
+    from: if (this._settled) this._resync();
+    to: ""
+  - file: src/plugins/solid/solid.ts
+    from: host.store.onRestore(() => this._resync());
+    to: ""
+SOLID-9:
+  - file: src/plugins/solid/solid.ts
+    from: this._write(fields[i], this._defaults[i]);
+    to: ""
+SOLID-10:
+  - file: src/plugins/solid/solid.ts
+    from: typeof id !== "number" || id >= FIRST_SPARSE_ID
+    to: typeof id !== "number"
+  - file: src/plugins/solid/solid.ts
+    build: production
+    from: typeof id !== "number" || id >= FIRST_SPARSE_ID
+    to: typeof id !== "number"
+SOLID-11:
+  - file: src/plugins/solid/solid.ts
+    from: if (bucket[i].wantsSet) set = true;
+    to: set = bucket[i].wantsSet;
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      		this._reconfigure(view.cid);
+      	}
+
+      	private _add
+    to: |-
+      	}
+
+      	private _add
+SOLID-12:
+  - file: src/plugins/solid/solid.ts
+    from: if (DEV) this._changes.hasComponent(id, this._def);
+    to: ""

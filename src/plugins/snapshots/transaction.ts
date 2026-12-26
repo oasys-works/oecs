@@ -1,11 +1,9 @@
 /***
- * Transaction, one `update()` that either lands or leaves no trace.
+ * Transaction, the copy of the world around one `ecs.transact()`.
  *
- * It copies the live rows before the frame and writes them back when the frame
- * throws. The copy never leaves the process, so unlike a capture it takes float
- * columns, and it survives an archetype that the failed frame created.
- *
- * Cold per call, and proportional to the live rows.
+ * It holds the arrays that each copy reuses. It reads and writes the world through
+ * `SnapshotHost`, as `snapshot_service.ts` does, and uses the codec of the relations
+ * from `../relations/relation_store.ts`.
  ***/
 
 import { DEV } from "../../dev_flag";
@@ -36,12 +34,14 @@ export class Transaction {
 
 	public run(frame: () => void): void {
 		if (DEV) accessCheck.assertNoValueRead("transact");
+		// contract: RESTORE-16
 		if (this._active) {
 			throw new ECSError(
 				ECS_ERROR.TRANSACTION_REFUSED,
 				"transact: this world already runs a transaction. Call it between frames"
 			);
 		}
+		// contract: RESTORE-6
 		for (const { name, capture } of this._host.storages()) {
 			if (capture !== undefined) continue;
 			throw new ECSError(
@@ -57,6 +57,7 @@ export class Transaction {
 				frame();
 			} catch (err) {
 				const failed = undo();
+				// contract: RESTORE-15
 				if (failed.length === 0) throw err;
 				throw new AggregateError(
 					[err, ...failed],
@@ -64,10 +65,12 @@ export class Transaction {
 				);
 			}
 		} finally {
+			// contract: RESTORE-16
 			this._active = false;
 		}
 	}
 
+	// contract: RESTORE-13
 	private _save(): () => unknown[] {
 		const host = this._host;
 		const allocator = this._allocator;
@@ -82,6 +85,7 @@ export class Transaction {
 		const archCount = archs.length;
 		for (let i = 0; i < archCount; i++) this._rows[i] = archs[i].saveRows(this._rows[i]);
 		this._rowCapacities.length = 0;
+		// contract: RESTORE-14
 		host.rowCapacities(this._rowCapacities);
 		const sparse = host.sparseStores();
 		const sparseCount = sparse.length;
@@ -89,6 +93,7 @@ export class Transaction {
 			this._members[i] = sparse[i].saveMembers(this._members[i]);
 		const relationCount = host.relationStores().length;
 		const relations = snapshotRelations(host.relationStores());
+		// contract: RELATION-5
 		const sources = host.relationStores().map((rel) => rel.sourceOrder());
 		const regions = host.regionBytes().map((bytes) => bytes.slice());
 		const scheduling = host.saveScheduling();
@@ -109,7 +114,9 @@ export class Transaction {
 			allocator.restoreHostState(free, aliveCount);
 
 			const live = host.archetypes();
+			// contract: ARCH-2, STORE-22
 			for (let i = 0; i < live.length; i++) live[i].loadRows(undefined);
+			// contract: RESTORE-14
 			const moved = host.shrinkColumns(this._rowCapacities);
 			for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);
 			const stores = host.sparseStores();
@@ -119,17 +126,21 @@ export class Transaction {
 			const createId = (index: number): EntityID => createEntityId(index, gens[index]);
 			const rels = host.relationStores();
 			for (let r = relationCount; r < rels.length; r++) rels[r].resetIndices();
+			// contract: RELATION-12
 			restoreRelations(rels.slice(0, relationCount), relations, createId);
 			for (let r = 0; r < relationCount; r++) {
 				rels[r].rebuildReverse(createId);
+				// contract: RELATION-5
 				rels[r].applySourceOrder(sources[r]);
 			}
+			// contract: RESTORE-13
 			host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
 			scheduling();
 			host.setTick(tick);
 			Object.assign(host.frameClock(), { nextTick, accumulator });
 			host.invalidateCaches();
 
+			// contract: RESTORE-15
 			const failed: unknown[] = [];
 			const attempt = (put: () => void): void => {
 				try {

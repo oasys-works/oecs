@@ -1,30 +1,10 @@
 /***
- * accessCheck, runtime enforcement of a system's declared access.
+ * The access check. Holds what the running system declared, and refuses what it
+ * did not.
  *
- * Module-level singleton that enforces a system's declared access surface
- * (`reads`, `writes`, `spawns`, `removes`, `despawns`, `transitions`,
- * `resourceReads` and `resourceWrites`, plus the optional relation
- * terms) at runtime in `DEV`. Schedule calls
- * `accessCheck.enter(desc)` before invoking the system's `fn` (or
- * `onAdded`) and `accessCheck.leave()` after. SystemContext + Archetype
- * call the per-op `check_*` methods which throw `ECSError` if the running
- * system touches something it did not declare.
- *
- * Lookups are O(1): per-descriptor `Set<number>` (component ids) and
- * `Set<symbol>` (resource keys) are computed on first `enter()` and cached
- * on the descriptor via a non-enumerable property bag (see `_access_sets`).
- * The cost in dev is a single Set.has per access. In prod the entire module
- * is dead-code-eliminated by `DEV` guards at every call site.
- *
- * Dense and sparse components share one id space, so one set holds both.
- * Relations (`RelationID`) are a separate id space, so they get their own
- * `Set<number>` and a relation id never collides with a component id. A
- * relation write implies a read, exactly as for components.
- *
- * Outside-of-system calls (e.g. `ecs.addComponent(...)` from setup
- * code, or accesses inside `onAdded` callbacks before `enter()` is called
- * by Schedule for that descriptor) are intentionally not checked. There's
- * no active system to attribute the violation to.
+ * One instance serves the process. `schedule.ts`, `ecs.ts` and the observers
+ * plugin say what runs now. `system_context.ts`, `archetype.ts`, the queries and
+ * the plugins ask it before they touch the world.
  ***/
 
 import type { ComponentDef, ComponentHandle } from "./component";
@@ -36,6 +16,7 @@ import { ECSError, ECS_ERROR } from "./utils/error";
 import { componentLabel } from "./debug_names";
 import { assertNoValueRead } from "./value_read";
 
+// contract: ACCESS-1, ACCESS-7
 interface AccessSets {
 	reads: Set<number>;
 	writes: Set<number>;
@@ -44,21 +25,15 @@ interface AccessSets {
 	canDespawn: boolean;
 	resourceReads: Set<symbol>;
 	resourceWrites: Set<symbol>;
-	// Separate id spaces from the dense sets above, see file header.
 	relationReads: Set<number>;
 	relationWrites: Set<number>;
-	// Keyed by identity.
 	domainReads: Set<AccessDomain>;
 	domainWrites: Set<AccessDomain>;
 }
 
-// WeakMap keyed on the frozen descriptor. The descriptor object is frozen and
-// non-extensible (Object.freeze in registerSystem), so a symbol-keyed slot
-// via defineProperty would fail. A WeakMap doesn't require mutating the
-// descriptor and lets GC collect the cached sets when the descriptor goes
-// away.
 const accessSetsCache = new WeakMap<SystemDescriptor, AccessSets>();
 
+// contract: ACCESS-1, ACCESS-7
 function computeSets(desc: SystemDescriptor): AccessSets {
 	const reads = new Set<number>();
 	const writes = new Set<number>();
@@ -74,12 +49,7 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 	for (let i = 0; i < desc.writes.length; i++) {
 		const cid = desc.writes[i].id;
 		writes.add(cid);
-		// A write implies a read, reading the same field
-		// you write is normal (e.g. decrementing a counter you also read).
 		reads.add(cid);
-		// A declared write is also an authorised target of addComponent
-		// (the system "owns" the column, so spawning a new value into it
-		// is consistent with its access surface).
 		addAllowed.add(cid);
 	}
 	for (let i = 0; i < desc.reads.length; i++) {
@@ -113,12 +83,8 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 	for (let i = 0; i < desc.resourceWrites.length; i++) {
 		const key = desc.resourceWrites[i] as unknown as symbol;
 		resourceWrites.add(key);
-		// A write implies a read, same as for components.
 		resourceReads.add(key);
 	}
-	// Relation terms are optional, so coalesce undefined to a no-op. Write implies
-	// read, same as for a component. Add and remove both consult
-	// `relationWrites`, because they trigger no archetype transition.
 	const relationW = desc.relationWrites;
 	if (relationW !== undefined) {
 		for (let i = 0; i < relationW.length; i++) {
@@ -131,7 +97,6 @@ function computeSets(desc: SystemDescriptor): AccessSets {
 	if (relationR !== undefined) {
 		for (let i = 0; i < relationR.length; i++) relationReads.add(relationR[i] as unknown as number);
 	}
-	// A domain write implies its read.
 	const domainW = desc.domainWrites;
 	if (domainW !== undefined) {
 		for (let i = 0; i < domainW.length; i++) {
@@ -167,10 +132,6 @@ function setsFor(desc: SystemDescriptor): AccessSets {
 	return computed;
 }
 
-/** The reads-only access surface a run condition declares. A condition
- * can only `reads` components (via a captured query) and `resourceReads`. Every
- * mutation set is empty by construction, so the same `check_*` machinery rejects
- * any write, structural or resource-write a misbehaving predicate attempts. */
 interface ConditionAccess {
 	readonly name: string;
 	readonly reads?: readonly ComponentDef[];
@@ -178,11 +139,9 @@ interface ConditionAccess {
 	readonly domainReads?: readonly AccessDomain[];
 }
 
-// Cached per condition object, built-ins and custom conditions are stable
-// singletons, so the reads-only sets compute once. A WeakMap (not a descriptor
-// property) because conditions are plain frozen-ish objects we don't mutate.
 const conditionSetsCache = new WeakMap<ConditionAccess, AccessSets>();
 
+// contract: ACCESS-5
 function computeConditionSets(cond: ConditionAccess): AccessSets {
 	const reads = new Set<number>();
 	const resourceReads = new Set<symbol>();
@@ -198,9 +157,6 @@ function computeConditionSets(cond: ConditionAccess): AccessSets {
 			resourceReads.add(cond.resourceReads[i] as unknown as symbol);
 		}
 	}
-	// Every mutation and structural set is empty: a condition that writes, adds,
-	// removes, destroys, or writes a resource fails the corresponding check.
-	// (Computed once per condition, so the fresh empty Sets are negligible.)
 	return {
 		reads,
 		writes: new Set<number>(),
@@ -226,33 +182,21 @@ function conditionSetsFor(cond: ConditionAccess): AccessSets {
 
 class AccessCheck {
 	private _activeSystem: SystemDescriptor | null = null;
+	// contract: ACCESS-2
 	private _activeSets: AccessSets | null = null;
-	// The label used in violation messages. Tracks `_activeSystem` for a system span,
-	// but a run-condition span has no descriptor, only this name, so the
-	// failure helpers read the label here rather than off `_activeSystem`.
 	private _activeName: string | null = null;
-	// An `_exclusive` system has full world access: every check_* below
-	// passes for the whole span. Kept as an explicit flag (rather than leaving
-	// `_activeSets` null) so `isActive()` stays truthful inside the span.
 	private _exclusive = false;
 
+	// contract: ACCESS-2, ACCESS-4
 	enter(desc: SystemDescriptor): void {
-		// `setsFor` throws on a malformed descriptor, so it runs before the span opens.
 		const exclusive = desc.exclusive === true;
 		const sets = exclusive ? null : setsFor(desc);
 		this._activeSystem = desc;
 		this._activeName = desc.name ?? `system_${desc.id}`;
 		this._exclusive = exclusive;
-		// Exclusive systems get full access: leaving `_activeSets` null makes every
-		// check_* below pass (they all early-return on `_activeSets === null`). No need
-		// to enumerate every component, the bypass is the whole point.
 		this._activeSets = sets;
 	}
 
-	/** Open a reads-only span for a run condition. No descriptor, a
-	 * condition can gate a whole SystemSet, so it isn't attributable to one
-	 * system, only its declared `reads` and `resourceReads` and a name for diagnostics.
-	 * Paired with `leave()`. */
 	enterCondition(cond: ConditionAccess): void {
 		const sets = conditionSetsFor(cond);
 		this._activeSystem = null;
@@ -260,6 +204,7 @@ class AccessCheck {
 		this._activeSets = sets;
 	}
 
+	// contract: ACCESS-3
 	leave(): void {
 		this._activeSystem = null;
 		this._activeName = null;
@@ -271,12 +216,11 @@ class AccessCheck {
 		return this._activeSets !== null || this._exclusive;
 	}
 
-	/** Current system descriptor, if any. Null during a run-condition span. */
 	current(): SystemDescriptor | null {
 		return this._activeSystem;
 	}
 
-	/** A plugin asks the core through this instance, because the count is there. */
+	// contract: PACKAGE-2
 	assertNoValueRead(op: string): void {
 		assertNoValueRead(op);
 	}
@@ -308,7 +252,6 @@ class AccessCheck {
 	assertDespawn(): void {
 		if (this._activeSets === null) return;
 		if (this._activeSets.canDespawn) return;
-		// ! safe: this.sets !== null implies this.activeName !== null
 		const name = this._activeName!;
 		throw new ECSError(
 			ECS_ERROR.ACCESS_UNDECLARED,
@@ -331,11 +274,6 @@ class AccessCheck {
 		this._failResource("write", key, "resourceWrites");
 	}
 
-	// --- Relation checks ---
-	// Keyed against the dedicated relation sets, see file header.
-	// `def as unknown as number` recovers the RelationID the branded handle
-	// erases to at runtime.
-
 	assertRelationRead(def: RelationDef): void {
 		if (this._activeSets === null) return;
 		const rid = def as unknown as number;
@@ -350,9 +288,6 @@ class AccessCheck {
 		this._failRelation("write", rid, "relationWrites");
 	}
 
-	// --- Plugin access domain checks ---
-	// `AccessDomain` calls these under `DEV` only.
-
 	assertDomainRead(domain: AccessDomain): void {
 		if (this._activeSets === null) return;
 		if (this._activeSets.domainReads.has(domain)) return;
@@ -365,11 +300,7 @@ class AccessCheck {
 		this._failDomain("write", domain, "domainWrites");
 	}
 
-	/** A `(*, T)` wildcard (`Query.forEachRelatedTo`) reads every
-	 * relation's reverse index, so it can't name a specific relation. It is
-	 * authorised by the `ANY_RELATION` sentinel in `relationReads`. Honoured here
-	 * exactly like a per-relation read, only keyed on the reserved sentinel id
-	 * (which computeSets folds into `relationReads` like any other entry). */
+	// contract: ACCESS-10
 	assertRelationReadAny(): void {
 		if (this._activeSets === null) return;
 		if (this._activeSets.relationReads.has(ANY_RELATION as unknown as number)) return;
@@ -380,26 +311,7 @@ class AccessCheck {
 		);
 	}
 
-	// --- Optional query-term scope ---
-	// The dense iterators of `Query` and `ChangedQuery` push the iterating
-	// query's `terms.optionalTerms` list for the span of the callback.
-	// `Archetype.getOptionalColumnRead` then verifies the fetched component was
-	// declared via `.optional(T)`, the term that authorizes the optional fetch.
-	// This is what makes the optional term *consumed* rather than decorative: like
-	// `reads:[T]` for required access, `.optional(T)` is the fetch's declaration,
-	// checked here in `DEV`. A stack (not a single slot) handles a re-entrant or
-	// nested `forEachArchetype`. The optional scope is independent of the per-system
-	// `enter` and `leave` above, a host-side `ecs.query(...).forEachArchetype` outside any
-	// system still establishes one. No active scope ⇒ lenient: a manual
-	// `query.archetypes` walk can't be attributed to an optional declaration, so it
-	// isn't checked, mirroring the unchecked outside-of-system calls in the header.
-	//
-	// Caveat: the gate always attributes to the innermost active
-	// `forEachArchetype`. If you nest `forEachArchetype` and call `getOptionalColumnRead` on an
-	// outer query's archetype inside the inner loop, it is checked against the inner
-	// query's terms (a false throw or false pass). Per-query attribution isn't worth
-	// the complexity for a dev-only assertion. Iterate one query at a time, or read
-	// the outer span before entering the inner loop.
+	// contract: ACCESS-11
 	private _optionalScopes: (readonly number[])[] = [];
 
 	enterOptionalScope(optional: readonly number[]): void {
@@ -410,9 +322,10 @@ class AccessCheck {
 		this._optionalScopes.pop();
 	}
 
+	// contract: ACCESS-11
 	assertOptionalFetch(def: ComponentHandle): void {
 		const depth = this._optionalScopes.length;
-		if (depth === 0) return; // no active forEachArchetype scope, lenient (see above)
+		if (depth === 0) return;
 		const scope = this._optionalScopes[depth - 1];
 		const cid = def.id;
 		for (let i = 0; i < scope.length; i++) {
@@ -425,8 +338,6 @@ class AccessCheck {
 	}
 
 	private _failComponent(op: string, def: ComponentHandle, missingField: string): never {
-		// ! safe: every caller bails when this.sets is null, and both `enter` and
-		// `enterCondition` set activeName alongside sets, so it is non-null here.
 		const name = this._activeName!;
 		const label = componentLabel(def);
 		throw new ECSError(
@@ -437,7 +348,6 @@ class AccessCheck {
 	}
 
 	private _failRelation(op: string, rid: number, missingField: string): never {
-		// ! safe: same as failComponent.
 		const name = this._activeName!;
 		throw new ECSError(
 			ECS_ERROR.ACCESS_UNDECLARED,
@@ -447,7 +357,6 @@ class AccessCheck {
 	}
 
 	private _failDomain(op: string, domain: AccessDomain, missingField: string): never {
-		// ! safe: same as failComponent.
 		const name = this._activeName!;
 		throw new ECSError(
 			ECS_ERROR.ACCESS_UNDECLARED,
@@ -457,7 +366,6 @@ class AccessCheck {
 	}
 
 	private _failResource(op: string, key: ResourceKey<any>, missingField: string): never {
-		// ! safe: same as failComponent.
 		const name = this._activeName!;
 		const label = (key as unknown as symbol).description ?? "<unnamed>";
 		throw new ECSError(
@@ -470,7 +378,7 @@ class AccessCheck {
 
 export const accessCheck: AccessCheck = new AccessCheck();
 
-/** @internal, test seam for unit tests that need a fresh tracker. */
+/** @internal */
 export const _accessCheckInternals = {
 	create: () => new AccessCheck(),
 	setsFor

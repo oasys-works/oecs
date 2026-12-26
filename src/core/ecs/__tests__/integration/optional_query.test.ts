@@ -19,6 +19,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import type { ArchetypeView } from "../../archetype";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import type { SystemContext } from "../../system_context";
@@ -283,6 +284,7 @@ describe("ECS optional query terms", () => {
 		expect(first.archetypes).toBe(plain.archetypes);
 	});
 
+	// contract: QUERY-3
 	it("optional(A, B) folds to the same instance as optional(A).optional(B)", () => {
 		const world = new ECS({ deterministic: true });
 		const Pos = world.registerComponent(Position, "i32");
@@ -333,6 +335,7 @@ describe("ECS optional query terms", () => {
 	// in either order (the order-dependent silent-drop regression).
 	//=========================================================
 
+	// contract: QUERY-5
 	it("keeps the optional term when .optional() precedes .and() (the dropped order)", () => {
 		const world = new ECS({ deterministic: true });
 		const Pos = world.registerComponent(Position, "i32");
@@ -410,6 +413,7 @@ describe("ECS optional query terms", () => {
 	// component to have been declared via .optional(T) on the iterating query.
 	//=========================================================
 
+	// contract: ACCESS-11
 	it("throws when fetching an optional column the query never declared", () => {
 		const world = new ECS({ deterministic: true });
 		const Pos = world.registerComponent(Position, "i32");
@@ -444,6 +448,28 @@ describe("ECS optional query terms", () => {
 				arch.getOptionalColumnRead(Vel, "vx");
 			})
 		).toThrow(/getOptionalColumnRead.*did not declare it/);
+	});
+
+	// contract: ACCESS-11
+	it("checks an optional fetch against the innermost loop, and against the outer one after it", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position, "i32");
+		const Vel = world.registerComponent(Velocity, "i32");
+		const Hp = world.registerComponent(Health, "i32");
+		world.spawnBundle(Pos({ x: 0, y: 0 }));
+		const outer = world.query(Pos).optional(Vel);
+		const inner = world.query(Pos).optional(Hp);
+		let runs = 0;
+		outer.forEachArchetype((a) => {
+			inner.forEachArchetype((b) => {
+				b.getOptionalColumnRead(Hp, "hp");
+				expect(() => b.getOptionalColumnRead(Vel, "vx")).toThrow(/did not declare it/);
+				runs++;
+			});
+			a.getOptionalColumnRead(Vel, "vx");
+			expect(() => a.getOptionalColumnRead(Hp, "hp")).toThrow(/did not declare it/);
+		});
+		expect(runs).toBe(1);
 	});
 
 	it("a changed-query loop gates the optional fetch too", () => {
@@ -505,4 +531,29 @@ describe("ECS optional query terms", () => {
 			})
 		).not.toThrow();
 	});
+
+	// contract: ACCESS-11
+	it.each([false, true])(
+		"every walk allows its own optional terms, includeDisabled %s",
+		(disabled) => {
+			const world = new ECS();
+			const Pos = world.registerComponent(Position, "i32");
+			const Vel = world.registerComponent(Velocity, "i32");
+			const Hp = world.registerComponent(Health, "i32");
+			world.spawnBundle(Pos({ x: 0, y: 0 }), Vel({ vx: 3, vy: 0 }));
+			const plain = world.query(Pos).optional(Vel);
+			const q = disabled ? plain.includeDisabled() : plain;
+			const read: unknown[] = [];
+			const see = (arch: ArchetypeView) => {
+				read.push(arch.getOptionalColumnRead(Vel, "vx")?.[0]);
+				expect(() => arch.getOptionalColumnRead(Hp, "hp")).toThrow(/did not declare it/);
+			};
+			q.forEachArchetype(see);
+			q.forEachColumns((cols) => see(cols.arch));
+			q.some((arch) => (see(arch), false));
+			q.changed(Pos).forEachArchetype(see);
+			q.changed(Pos).forEachColumns((cols) => see(cols.arch));
+			expect(read).toEqual([3, 3, 3, 3, 3]);
+		}
+	);
 });

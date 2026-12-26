@@ -2,7 +2,6 @@ import type { ECS } from "./ecs";
 import { ECS_ERROR, ECSError } from "./utils/error";
 
 type FrameCallback = (timestampMs: number) => void;
-// `any` and not `unknown`, so a `cancelFrame` that takes a number still compiles.
 type RequestFrame = (callback: FrameCallback) => any;
 type CancelFrame = (handle: any) => void;
 type FrameGlobal = {
@@ -64,8 +63,6 @@ export class FrameStepper {
 	private readonly _ecs: ECS;
 	private readonly _requestFrame?: RequestFrame;
 	private readonly _cancelFrame?: CancelFrame;
-	/** The callback of the current loop. A frame that carries another one was
-	 * asked for before a `pause()`. */
 	private _loop: FrameCallback | null = null;
 	private _waiting = false;
 	private _frameHandle: unknown;
@@ -80,6 +77,7 @@ export class FrameStepper {
 		const frameGlobal = globalThis as FrameGlobal;
 		this._requestFrame =
 			options.requestFrame ?? frameGlobal.requestAnimationFrame?.bind(globalThis);
+		// contract: PHASE-14
 		this._cancelFrame =
 			options.cancelFrame ??
 			(options.requestFrame === undefined
@@ -131,6 +129,7 @@ export class FrameStepper {
 				"FrameStepper.play() requires requestAnimationFrame or a requestFrame option"
 			);
 		}
+		// contract: PHASE-11
 		const loop: FrameCallback = (timestampMs) => {
 			if (this._loop === loop) this._runFrame(loop, timestampMs);
 		};
@@ -145,6 +144,7 @@ export class FrameStepper {
 	}
 
 	/** Stop the automatic frame loop. Manual `step()` still works while paused. */
+	// contract: PHASE-11, PHASE-14
 	public pause(): void {
 		this._loop = null;
 		this._lastTimestampMs = null;
@@ -164,6 +164,7 @@ export class FrameStepper {
 		this.pause();
 	}
 
+	// contract: PHASE-11, PHASE-14
 	private _requestNextFrame(loop: FrameCallback): void {
 		const handle: unknown = this._requestFrame?.(loop);
 		if (this._loop !== loop) {
@@ -174,9 +175,9 @@ export class FrameStepper {
 		this._frameHandle = handle;
 	}
 
+	// contract: PHASE-12, PHASE-13
 	private _runFrame(loop: FrameCallback, timestampMs: number): void {
 		this._waiting = false;
-		// First frame after play() has no previous timestamp, use fixedDt.
 		const rawDt =
 			this._lastTimestampMs === null ? this.fixedDt : (timestampMs - this._lastTimestampMs) / 1000;
 		this._lastTimestampMs = timestampMs;

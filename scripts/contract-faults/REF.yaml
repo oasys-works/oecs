@@ -1,0 +1,135 @@
+REF-1:
+  - file: src/core/ecs/ref.ts
+    from: |-
+      const ref = Object.create(ACCESSOR_PROTO) as Accessor;
+      	ref.__cols = cols;
+    to: |-
+      const ref = Object.create(Object.create(ACCESSOR_PROTO)) as Accessor;
+      	ref.__cols = cols;
+  - file: src/core/ecs/ref.ts
+    from: |-
+      const cursor = Object.create(ACCESSOR_PROTO) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = 0;
+      	Object
+    to: |-
+      const cursor = Object.create(Object.create(ACCESSOR_PROTO)) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = 0;
+      	Object
+  - file: src/core/ecs/ref.ts
+    from: |-
+      const cursor = Object.create(ACCESSOR_PROTO) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = 0;
+      	const at
+    to: |-
+      const cursor = Object.create(Object.create(ACCESSOR_PROTO)) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = 0;
+      	const at
+REF-2:
+  - file: src/core/ecs/archetype.ts
+    from: let acc = this.accessorColumns[cid];
+    to: "let acc: AccessorColumns | undefined = undefined as AccessorColumns | undefined;"
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      this.accCols[this._gids[f]] = next;
+      		}
+    to: "}"
+REF-3:
+  - file: src/core/ecs/ref.ts
+    from: if (home && !home.isAt(accessor.__entity!, accessor.__arch!, accessor.__row)) {
+    to: if (false) {
+  - file: src/core/ecs/ref.ts
+    from: a.__entity = entity;
+    to: |-
+      a.__entity = undefined;
+      	a.__home = undefined;
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		if (DEV) rememberRow(ref, this._store, entityId, arch.id);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      this.isAlive(entity) &&
+      			this._entityRows[index] === row &&
+    to: this.isAlive(entity) &&
+  - file: src/core/ecs/store.ts
+    from: |-
+      this.isAlive(entity) &&
+      			this._entityRows[index] === row &&
+    to: this._entityRows[index] === row &&
+REF-4:
+  - file: src/core/ecs/ref.ts
+    from: if (c === undefined || c === NO_COLUMN) {
+    to: if (c === undefined) {
+  - file: src/core/ecs/archetype.ts
+    from: .fill(NO_COLUMN);
+    to: .fill(bufs[offset]);
+  - file: src/core/ecs/ref.ts
+    from: if (c === undefined || c === NO_COLUMN) {
+    to: if (c === NO_COLUMN) {
+REF-5:
+  - file: src/core/ecs/ref.ts
+    from: '"__cols",'
+    to: ""
+  - file: src/core/ecs/ref.ts
+    from: '"__row",'
+    to: ""
+  - file: src/core/ecs/component_registry.ts
+    from: if (RESERVED_FIELD_NAMES.includes(fieldNames[i])) {
+    to: if (false) {
+  - file: src/core/ecs/ref.ts
+    from: |-
+      cols: AccessorColumns = EMPTY_COLS
+      ): ComponentCursor<S> {
+      	for (let i = 0; i < fieldNames.length; i++) {
+    to: |-
+      cols: AccessorColumns = EMPTY_COLS
+      ): ComponentCursor<S> {
+      	for (let i = 0; i < 0; i++) {
+  - file: src/core/ecs/ref.ts
+    from: |-
+      clock: ChangeClock | null = null
+      ): ComponentCursor<S> {
+      	for (let i = 0; i < fieldNames.length; i++) {
+    to: |-
+      clock: ChangeClock | null = null
+      ): ComponentCursor<S> {
+      	for (let i = 0; i < 0; i++) {
+  - file: src/core/ecs/ref.ts
+    from: |-
+      Object.defineProperty(cursor, CURSOR_RESERVED, {
+      		value: function at(this: Accessor, entity: unknown) {
+      			bind(this, entity);
+      			return this;
+      		},
+      		writable: false,
+      		enumerable: false,
+      		configurable: false
+      	});
+    to: |-
+      (cursor as any).at = function at(this: Accessor, entity: unknown) {
+      		bind(this, entity);
+      		return this;
+      	};
+  - file: src/core/ecs/store.ts
+    from: assertFieldNamesFree(fieldNames, "sparse component");
+    to: ""
+REF-6:
+  - file: src/core/ecs/ref.ts
+    from: let id = fieldNameIds.get(name);
+    to: "let id = fieldNameKinds.get(name) === kind ? fieldNameIds.get(name) : undefined;"
+REF-7:
+  - file: src/core/ecs/ref.ts
+    build: production
+    from: "const EMPTY_COLS: AccessorColumns = [];"
+    to: "const EMPTY_COLS: AccessorColumns = Array.from({ length: 99 }, () => new Float64Array(1));"
+  - file: src/core/ecs/ref.ts
+    from: |-
+      if (cols === EMPTY_COLS) {
+      		throw unpointedError(name);
+    to: |-
+      if (cols === EMPTY_COLS) {
+      		return new Float64Array(1);

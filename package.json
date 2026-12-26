@@ -256,8 +256,10 @@
 		"fmt": "oxfmt --write",
 		"fmt:check": "oxfmt --check",
 		"lint": "oxlint",
+		"test:prod": "vitest run --config vitest.prod.config.ts",
+		"contracts": "node scripts/contracts.mjs check",
 		"test:oracle": "vitest run --config bench/net-oracle/vitest.config.ts",
-		"verify": "pnpm fmt:check && pnpm lint && pnpm typecheck && vitest run && pnpm test:oracle && pnpm build",
+		"verify": "pnpm fmt:check && pnpm lint && pnpm typecheck && vitest run && pnpm test:prod && pnpm test:oracle && pnpm build",
 		"bench": "vitest bench",
 		"prepublishOnly": "pnpm verify"
 	},
@@ -293,7 +295,8 @@
 		"typescript": "~5.6.2",
 		"vite": "^6.0.3",
 		"vite-plugin-dts": "^4.5.3",
-		"vitest": "^4.0.18"
+		"vitest": "^4.0.18",
+		"yaml": "^2.9.1"
 	},
 	"engines": {
 		"node": ">=20"

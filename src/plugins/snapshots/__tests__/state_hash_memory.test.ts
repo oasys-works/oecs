@@ -105,6 +105,7 @@ describe("stateHash of sparse and relation data", () => {
 		expect(build(true)).toBe(build(false));
 	});
 
+	// contract: SPARSE-2
 	it("does not depend on the order in which members joined", () => {
 		const build = (order: number[]) => {
 			const world = make();

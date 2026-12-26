@@ -13,6 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
+import type { Query } from "../../query";
 import { snapshots } from "../../../../plugins/snapshots";
 import { SCHEDULE } from "../../phase";
 import { ECS_ERROR, ECSError } from "../../utils/error";
@@ -39,6 +40,7 @@ describe("id-indexed sparse store", () => {
 		expect(ecs.getField(f, S, "d")).toBe(0);
 	});
 
+	// contract: REF-2
 	it("grows past the initial capacity, and a cursor made before the grow reads the live columns", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
 		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
@@ -173,6 +175,7 @@ describe("id-indexed sparse store", () => {
 });
 
 describe("reserved accessor field names", () => {
+	// contract: REF-5
 	it("registration refuses `__cols` and `__row` on dense and sparse components", () => {
 		const ecs = ECS.create({ plugins: [snapshots()] });
 		for (const name of ["__cols", "__row"]) {
@@ -186,5 +189,55 @@ describe("reserved accessor field names", () => {
 		const e = ecs.spawn(ecs.template(A({ _cols: 2, row: 3 })));
 		expect(ecs.refRead(A, e)._cols).toBe(2);
 		expect(ecs.cursorRead(A).at(e).row).toBe(3);
+	});
+});
+
+describe("the member list of a sparse component", () => {
+	const build = () => {
+		const ecs = ECS.create({ deterministic: true, plugins: [snapshots()] });
+		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
+		const order = () => {
+			const seen: number[] = [];
+			ecs.query(S).forEachEntity((e) => void seen.push(ecs.getField(e, S, "v")));
+			return seen;
+		};
+		return { ecs, S, order };
+	};
+
+	// contract: SPARSE-5
+	it("a walk after the member list grew sees every member", () => {
+		const { ecs, S } = build();
+		const Second = ecs.registerComponent({ w: "i32" }, { storage: "sparse" });
+		const runs = (query: Pick<Query<never>, "forEachIds">) => {
+			const seen: number[] = [];
+			query.forEachIds((ids, count) => {
+				for (let i = 0; i < count; i++) seen.push(ids[i]);
+			});
+			return seen;
+		};
+		const want: number[] = [];
+		for (let i = 0; i < 500; i++) {
+			const e = ecs.spawn();
+			ecs.addComponent(e, S, { v: i });
+			ecs.addComponent(e, Second, { w: i });
+			want.push(e);
+			if (i % 50 === 0) {
+				expect(runs(ecs.query(S))).toEqual(want);
+				expect(runs(ecs.query(S).and(Second))).toEqual(want);
+			}
+		}
+	});
+
+	// contract: SPARSE-3
+	it("a restore puts the members back in the order in which they joined", () => {
+		const { ecs, S, order } = build();
+		const ids = [0, 1, 2, 3].map(() => ecs.spawn());
+		for (const i of [2, 0, 3, 1]) ecs.addComponent(ids[i], S, { v: i });
+		ecs.removeComponent(ids[2], S);
+		expect(order()).toEqual([1, 0, 3]);
+		const bytes = ecs.snapshots.capture();
+		const loaded = build();
+		loaded.ecs.snapshots.restore(bytes);
+		expect(loaded.order()).toEqual([1, 0, 3]);
 	});
 });

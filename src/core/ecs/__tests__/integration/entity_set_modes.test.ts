@@ -141,6 +141,7 @@ for (const mode of MODES) {
 			return { ...w, frame: w.frame, e, other, w };
 		}
 
+		// contract: CHANGE-8
 		it("hears a write before a remove and an add, one time", () => {
 			const { ecs, w, P, e, frame } = pair();
 			ecs.setField(e, P, "x", 5);
@@ -167,6 +168,7 @@ for (const mode of MODES) {
 			expect(frame()).toEqual([]);
 		});
 
+		// contract: CHANGE-5
 		it("gives a write back when its frame is undone", () => {
 			const { ecs, w, P, e, other, frame } = pair();
 			ecs.setField(e, P, "x", 5);
@@ -182,6 +184,7 @@ for (const mode of MODES) {
 			expect(frame()).toEqual([]);
 		});
 
+		// contract: CHANGE-8
 		it("hears a write to a sparse component before a remove and an add, one time", () => {
 			const { ecs, w, S, e, other, frame } = pair();
 			ecs.setField(e, S, "x", 5);
@@ -236,6 +239,7 @@ for (const mode of MODES) {
 				expect(frame()).toEqual([]);
 			});
 
+			// contract: CHANGE-4
 			it(`forgets a write to ${name} before a restore`, () => {
 				const { ecs, w, e, frame } = pair();
 				const def = w[name] as typeof w.Q;
@@ -246,6 +250,7 @@ for (const mode of MODES) {
 				expect(frame()).toEqual([]);
 			});
 
+			// contract: CHANGE-9
 			it(`skips an entity that an earlier callback took ${name} from, disabled or despawned`, () => {
 				for (const how of ["remove", "disable", "despawn"] as const) {
 					const { ecs, w, e, other, frame } = pair();
@@ -262,6 +267,7 @@ for (const mode of MODES) {
 				}
 			});
 
+			// contract: CHANGE-9
 			it(`leaves an entity that a callback on ${name} enables for the next frame`, () => {
 				const { ecs, w, e, other, frame } = pair();
 				const def = w[name] as typeof w.Q;
@@ -295,6 +301,7 @@ for (const mode of MODES) {
 }
 
 describe("a sparse component that kept row ticks before it had an observer", () => {
+	// contract: CHANGE-13
 	it("gives the first observer no write from before it", () => {
 		for (const storage of ["dense", "sparse"] as const) {
 			const ecs = ECS.create({ plugins: [observers()] });
@@ -415,6 +422,7 @@ describe("a random history", () => {
 		}
 	}
 
+	// contract: OBSERVER-2
 	it("gives every mode the same reports in the same order", () => {
 		for (let seed = 1; seed <= 60; seed++) compare(seed, false);
 	});

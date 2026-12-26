@@ -1,13 +1,12 @@
 /***
- * Value read, the DEV guard for the time that a getter of the caller runs.
+ * Value read. Marks the time in which a getter of the caller gives values.
  *
- * The buffers and rows that take the values are shared, and they are half
- * written while the getter runs. So a getter may read a world and not change
- * one.
+ * Each call that changes a world asks `assertNoValueRead` first.
  ***/
 
 import { ECS_ERROR, ECSError } from "./utils/error";
 
+// contract: COMP-3
 let valueReadDepth = 0;
 
 export function enterValues(): void {

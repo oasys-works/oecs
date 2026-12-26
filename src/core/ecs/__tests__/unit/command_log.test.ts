@@ -171,6 +171,7 @@ describe("command log, recorder buckets startup vs ticks", () => {
 		expect(log.ticks[0].tick).not.toBe(log.ticks[1].tick);
 	});
 
+	// contract: COMMAND-30
 	it("strips the non-serializable onSpawned callback at record time", () => {
 		const recorder = new HostCommandRecorder();
 		const { world, Cell, commands } = buildWorld(recorder);
@@ -192,6 +193,7 @@ describe("command log, recorder buckets startup vs ticks", () => {
 });
 
 describe("command log, serialize ↔ deserialize round-trips", () => {
+	// contract: COMMAND-27
 	it("a recorded log survives JSON serialize → deserialize unchanged", () => {
 		const { recorder } = recordSession();
 		const log = recorder.log();
@@ -229,6 +231,7 @@ describe("command log, serialize ↔ deserialize round-trips", () => {
 	// values map into a `ComponentDef`, dropping the data. Field names are arbitrary
 	// strings, so this is reachable, the serializer must refuse the collision
 	// rather than emit a log that corrupts on parse.
+	// contract: COMMAND-27
 	it("refuses to serialize a log whose values field name collides with the def tag", () => {
 		const DEF_TAG = "__component_def";
 		const Weird = createComponentDef<{ [DEF_TAG]: "f64"; ok: "f64" }>(asComponentId(3));
@@ -413,5 +416,46 @@ describe("command log, replay without determinism", () => {
 		const cell = firstEntity(fresh, FreshCell);
 		expect(fresh.getField(cell!, FreshCell, "x")).toBe(3);
 		expect(fresh.getField(cell!, FreshCell, "heat")).toBe(4);
+	});
+});
+
+describe("the recorder behind a sink that opens no update", () => {
+	// contract: COMMAND-29
+	it("openTick with the tick of the last entry goes on in that entry", () => {
+		const recorder = new HostCommandRecorder();
+		for (const tick of [1, 1, 2]) {
+			recorder.openTick(tick, 0.1);
+			recorder.record({ kind: "despawn", eid: tick as EntityID });
+		}
+		expect(recorder.log().ticks.map((t) => [t.tick, t.commands.length])).toEqual([
+			[1, 2],
+			[2, 1]
+		]);
+	});
+
+	// contract: COMMAND-29
+	it("openTick opens no entry in an update that openUpdate opened", () => {
+		const recorder = new HostCommandRecorder();
+		recorder.openUpdate(1, 0.1, undefined);
+		recorder.openTick(2, 0.1);
+		recorder.record({ kind: "despawn", eid: 1 as EntityID });
+		recorder.closeUpdate(false, undefined);
+		expect(recorder.log().ticks.map((t) => [t.tick, t.commands.length])).toEqual([[1, 1]]);
+	});
+
+	// contract: COMMAND-12
+	it("save() takes back the commands and the entries that came after it", () => {
+		const recorder = new HostCommandRecorder();
+		const despawn = (id: number) => recorder.record({ kind: "despawn", eid: id as EntityID });
+		recorder.openTick(1, 0.1);
+		despawn(1);
+		const back = recorder.save();
+		despawn(2);
+		recorder.openTick(2, 0.2);
+		despawn(3);
+		back();
+		despawn(4);
+		const ids = recorder.log().ticks.map((t) => t.commands.map((c) => "eid" in c && c.eid));
+		expect(ids).toEqual([[1, 4]]);
 	});
 });

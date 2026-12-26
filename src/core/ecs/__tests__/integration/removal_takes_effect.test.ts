@@ -77,6 +77,7 @@ function remover(w: World, target: () => SystemDescriptor, extra?: () => void): 
 }
 
 describe("TIME-7 a system that an earlier one removes", () => {
+	// contract: SYSTEM-4
 	it.each([UPDATE, FIXED_UPDATE])("does not run again in %s", (phase) => {
 		const w = build();
 		const gone = w.system("gone");
@@ -196,6 +197,7 @@ describe("TIME-7 a system that an earlier one removes", () => {
 		expect(w.frame()).toEqual(["spawn", "later removed"]);
 	});
 
+	// contract: SYSTEM-4
 	it.each(["its own condition", "the condition of its set", "the condition of another system"])(
 		"does not run when %s removes it",
 		(where) => {
@@ -244,6 +246,7 @@ describe("TIME-7 a system that an earlier one removes", () => {
 		expect(asked).toBe(0);
 	});
 
+	// contract: SYSTEM-4
 	it("does not run after ecs.dispose() in the same phase", () => {
 		const w = build();
 		const end = w.system("end", { fn: () => w.ecs.dispose(), onRemoved: undefined });
@@ -267,6 +270,7 @@ describe("TIME-7 controls", () => {
 		expect(w.frame(2)).toEqual(["once removed", "rest of once", "last", "last"]);
 	});
 
+	// contract: SYSTEM-4
 	it("a system that is added in the phase waits for the next one", () => {
 		const w = build();
 		let added = false;
@@ -333,6 +337,7 @@ describe("SAFE-140 a hook that removes a system", () => {
 		expect(w.log).toEqual(["a removed"]);
 	});
 
+	// contract: WORLD-5
 	it("onRemoved that removes its own system runs once, and dev names the mistake", () => {
 		const w = build();
 		const seen: unknown[] = [];
@@ -351,6 +356,7 @@ describe("SAFE-140 a hook that removes a system", () => {
 		expect(w.ecs.systemCount).toBe(0);
 	});
 
+	// contract: WORLD-5
 	it("two systems that remove each other run each hook once", () => {
 		const w = build();
 		const pair: SystemDescriptor[] = [0, 1].map((i) =>
@@ -367,6 +373,7 @@ describe("SAFE-140 a hook that removes a system", () => {
 		expect(w.ecs.systemCount).toBe(0);
 	});
 
+	// contract: WORLD-5
 	it("the hook sees a world without its system", () => {
 		const w = build();
 		const other = w.system("other");
@@ -387,6 +394,7 @@ describe("SAFE-140 a hook that removes a system", () => {
 		expect(w.frame()).toEqual(["other"]);
 	});
 
+	// contract: WORLD-5
 	it("a hook that throws reports it, and the system is gone all the same", () => {
 		const w = build();
 		const fault = new Error("socket");
@@ -432,6 +440,7 @@ describe("SAFE-140 ecs.dispose()", () => {
 	});
 
 	for (const hook of ["dispose", "onRemoved"] as const) {
+		// contract: WORLD-6
 		it.each([0, 1, 2])(`runs each hook at most once when ${hook} of b removes system %s`, (at) => {
 			const w = build();
 			const all: SystemDescriptor[] = [];
@@ -482,6 +491,7 @@ describe("SAFE-143 a hook that throws in ecs.dispose()", () => {
 		return { ...w, all };
 	};
 
+	// contract: WORLD-6
 	it.each(ALL)("%s takes no other hook away, and the caller gets the error", (entry) => {
 		const fault = new Error(entry);
 		const w = world({ [entry]: fault });
@@ -492,6 +502,7 @@ describe("SAFE-143 a hook that throws in ecs.dispose()", () => {
 		expect(w.log).toEqual(ALL);
 	});
 
+	// contract: WORLD-6
 	it("gives the first error when several throw", () => {
 		const first = new Error("first");
 		const w = world({
@@ -503,6 +514,7 @@ describe("SAFE-143 a hook that throws in ecs.dispose()", () => {
 		expect(w.log).toEqual(ALL);
 	});
 
+	// contract: WORLD-6
 	it("of a plugin takes nothing from the other plugins and the systems", () => {
 		const log: string[] = [];
 		const fault = new Error("plugin");
@@ -523,6 +535,35 @@ describe("SAFE-143 a hook that throws in ecs.dispose()", () => {
 		ecs.registerSystem({ reads: [], writes: [], fn() {}, dispose: () => void log.push("system") });
 		expect(thrown(() => ecs.dispose())).toBe(fault);
 		expect(log).toEqual(["p", "q", "system"]);
+	});
+
+	// contract: WORLD-6
+	it("runs the hook of a plugin once, also when a hook disposes the world again", () => {
+		const log: string[] = [];
+		const ecs = ECS.create({
+			memory: { maxBytes: 4 << 20 },
+			plugins: [
+				{
+					name: "p",
+					install(host: PluginHost) {
+						host.onDispose(() => void log.push("p"));
+						return {};
+					}
+				}
+			]
+		});
+		ecs.registerSystem({
+			reads: [],
+			writes: [],
+			fn() {},
+			onRemoved() {
+				log.push("removed");
+				ecs.dispose();
+			}
+		});
+		ecs.dispose();
+		ecs.dispose();
+		expect(log).toEqual(["p", "removed"]);
 	});
 
 	it("inside a phase still ends the phase", () => {

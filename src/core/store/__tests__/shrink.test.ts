@@ -15,8 +15,10 @@ import {
 	wasmMemoryAllocator,
 	type InPlaceBufferAllocator
 } from "../allocator";
+import { createEntityIndexViews } from "../entity_index";
 import { extendColumnStore } from "../extend";
 import { growColumnStore } from "../grow";
+import { growEntityIndex } from "../grow_index";
 import { shrinkColumnStore } from "../shrink";
 import { restoreColumnStore, columnStoreBytesView } from "../snapshot";
 
@@ -63,6 +65,7 @@ for (const [name, make] of Object.entries(allocators)) {
 			return { allocator, before, store };
 		}
 
+		// contract: STORE-4, STORE-22
 		it("gives the bytes back, and the columns stay inside the span, apart and zeroed", () => {
 			const { before, store } = grown();
 			const stamp = readStoreHeader(store.view).viewStamp;
@@ -83,6 +86,7 @@ for (const [name, make] of Object.entries(allocators)) {
 			});
 		});
 
+		// contract: STORE-6
 		it("a later grow and a later archetype take the freed bytes, and find them zeroed", () => {
 			const { allocator, store } = grown();
 			const peak = capacityOf(store);
@@ -114,6 +118,38 @@ for (const [name, make] of Object.entries(allocators)) {
 			expect(capacityOf(next)).toBeLessThan(peak);
 			next = grow(next, 1, 64, allocator);
 			expect(capacityOf(next)).toBeLessThan(peak);
+		});
+
+		// contract: STORE-22
+		it("an entity index behind the columns comes back in front of them with its contents", () => {
+			const allocator = make();
+			const start = createColumnStore([spec(0, 16)], allocator, { entityIndexCapacity: 4 });
+			const store = growEntityIndex(grow(start, 0, 4096, allocator), 8);
+			const at = (s: ColumnStore) => readStoreHeader(s.view).entityIndexOff;
+			const rows = (s: ColumnStore) =>
+				createEntityIndexViews(s.buffer, s.storeBase + at(s), 8).rows;
+			const length = (s: ColumnStore) => s.view.getUint32(at(s), true);
+			rows(store).set([5, 6, 7, 8, 9, 10, 11, 12]);
+			store.view.setUint32(at(store), 8, true);
+
+			const before = at(store);
+			const small = shrinkColumnStore(store, () => 16)!;
+			const columns = small.archetypes.get(0)!.columnsInOrder;
+			expect(at(small)).toBeLessThan(before);
+			expect(at(small)).toBeLessThan(Math.min(...columns.map((c) => c.byteOff)));
+			expect(length(small)).toBe(8);
+			expect([...rows(small)]).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+		});
+
+		// contract: STORE-1, STORE-6
+		it("clears every byte that it frees, up to the old end of the store", () => {
+			const { store } = grown();
+			const end = capacityOf(store);
+			expect(new Uint8Array(store.buffer, store.storeBase)[end - 1]).toBe(64);
+			const small = shrinkColumnStore(store, () => 16)!;
+			const from = capacityOf(small);
+			const freed = new Uint8Array(small.buffer, small.storeBase + from, end - from);
+			expect(freed.every((v) => v === 0)).toBe(true);
 		});
 
 		it("returns null when no capacity goes down", () => {

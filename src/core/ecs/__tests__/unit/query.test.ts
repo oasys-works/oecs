@@ -326,4 +326,23 @@ describe("ECS query", () => {
 		expect(new Set(ids).size).toBe(4);
 		for (const e of [e1, e2, e3, e4]) expect(ids).toContain(e);
 	});
+
+	// contract: QUERY-12
+	it("two or() calls ask for one of both sets together", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const Vel = world.registerComponent(Velocity);
+		const Hp = world.registerComponent(Health);
+		world.spawnBundle(Pos({ x: 0, y: 0 }));
+		const vel = world.spawnBundle(Pos({ x: 0, y: 0 }), Vel({ vx: 0, vy: 0 }));
+		const hp = world.spawnBundle(Pos({ x: 0, y: 0 }), Hp({ hp: 1 }));
+
+		const seen: number[] = [];
+		world
+			.query(Pos)
+			.or(Vel)
+			.or(Hp)
+			.forEachEntity((e) => void seen.push(e));
+		expect(seen.sort((a, b) => a - b)).toEqual([vel, hp]);
+	});
 });

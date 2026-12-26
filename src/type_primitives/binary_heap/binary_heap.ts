@@ -1,15 +1,8 @@
 /***
- * BinaryHeap, generic array-backed binary heap with configurable ordering.
+ * BinaryHeap. A priority queue over one array. `topological_sort.ts` keeps its
+ * ready nodes in one.
  *
- * Array layout uses implicit indexing: root at index 0, children of node `i`
- * at `2i + 1` and `2i + 2`, parent of node `i` at `(i - 1) >> 1`.
- *
- * The comparator determines ordering: when `compare(a, b) < 0`, `a` has
- * higher priority and floats toward the root. A standard `(a, b) => a - b`
- * comparator yields a min-heap. `(a, b) => b - a` yields a max-heap.
- *
- * push and pop are O(log n). peek and clear are O(1).
- *
+ *   root: 0 | children of i: 2i + 1 and 2i + 2 | parent of i: (i - 1) >> 1
  ***/
 
 export type CompareFn<T> = (a: T, b: T) => number;
@@ -57,7 +50,6 @@ export class BinaryHeap<T> {
 		this._data.length = 0;
 	}
 
-	/** Moves a node up toward the root until heap order is restored. */
 	private _siftUp(index: number): void {
 		const data = this._data;
 		const compare = this._compare;
@@ -72,19 +64,17 @@ export class BinaryHeap<T> {
 		data[index] = value;
 	}
 
-	/** Moves a node down away from the root until heap order is restored. */
 	private _siftDown(index: number): void {
 		const data = this._data;
 		const compare = this._compare;
 		const len = data.length;
-		const half = len >> 1; // nodes at index >= half are leaves
+		const half = len >> 1;
 		const value = data[index];
 
 		while (index < half) {
-			let best = (index << 1) + 1; // left child
+			let best = (index << 1) + 1;
 			const right = best + 1;
 
-			// Pick the child with higher priority (smaller compare value)
 			if (right < len && compare(data[right], data[best]) < 0) {
 				best = right;
 			}

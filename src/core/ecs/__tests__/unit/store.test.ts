@@ -134,6 +134,7 @@ describe("Store", () => {
 		expect(getEntityIndex(next)).toBe(1);
 	});
 
+	// contract: ENTITY-2
 	it("no stale handle to a retired slot ever reads as alive (aba closed)", () => {
 		const store = new Store();
 		const { lastLive, gen0Handle } = churnSlotToExhaustion(store, (s, id) => s.destroyEntity(id));
@@ -569,6 +570,7 @@ describe("Store", () => {
 	// back NaN. The expected value below is derived from the contract (omitted ⇒
 	// 0), not loosened to match output.
 
+	// contract: COMP-1
 	it("addComponent with a partial values object zero-fills the omitted float field (writeFields)", () => {
 		const store = new Store();
 		const Float = store.registerComponent(Float2);
@@ -598,6 +600,7 @@ describe("Store", () => {
 		expect(arch.readField(row, Float.id, "fy")).toBe(0);
 	});
 
+	// contract: COMP-1
 	it("batchAddComponent with a partial values object zero-fills the omitted float field (bulkWriteFields)", () => {
 		const store = new Store();
 		const Pos = store.registerComponent(Position);
@@ -745,5 +748,63 @@ describe("Store", () => {
 		expect(reader.length).toBe(1);
 		expect(reader.a[0]).toBe(4);
 		expect(reader.b[0]).toBe(5);
+	});
+});
+
+describe("a queued command whose id names no living entity", () => {
+	const setup = () => {
+		const store = new Store();
+		const Pos = store.registerComponent(Position);
+		const Mark = store.registerComponent(Tag);
+		return { store, Pos, Mark };
+	};
+
+	// contract: ENTITY-12
+	it.each(["add", "remove", "despawn"] as const)(
+		"a queued %s does not reach the entity that has the slot now",
+		(command) => {
+			const { store, Pos, Mark } = setup();
+			const gone = store.createEntity();
+			store.addComponent(gone, Mark);
+			if (command === "add") store.addComponentDeferred(gone, Pos, { x: 9, y: 9, z: 9 });
+			if (command === "remove") store.removeComponentDeferred(gone, Mark);
+			if (command === "despawn") store.destroyEntityDeferred(gone);
+			store.destroyEntity(gone);
+			const heir = store.createEntity();
+			store.addComponent(heir, Mark);
+			expect(getEntityIndex(heir)).toBe(getEntityIndex(gone));
+			store.flushStructural();
+			store.flushDestroys();
+			expect([
+				store.isAlive(heir),
+				store.hasComponent(heir, Pos),
+				store.hasComponent(heir, Mark)
+			]).toEqual([true, false, true]);
+		}
+	);
+});
+
+describe("a removal that names a component of another world", () => {
+	// contract: COMP-9
+	it("leaves the entity as it was", () => {
+		const store = new Store();
+		const Pos = store.registerComponent(Position);
+		const e = store.createEntity();
+		store.addComponent(e, Pos, { x: 1, y: 2, z: 3 });
+		const Foreign = new Store().registerSparseComponent({ v: "f64" });
+		expect(() => store.removeComponents(e, [Pos, Foreign])).toThrow(ECSError);
+		expect(store.hasComponent(e, Pos)).toBe(true);
+	});
+});
+
+describe("omitted fields of queued values", () => {
+	// contract: COMP-1
+	it("a queued add fills them with 0", () => {
+		const store = new Store();
+		const Two = store.registerComponent(Float2);
+		const e = store.createEntity();
+		store.addComponentDeferred(e, Two, { fx: 1 } as never);
+		store.flushStructural();
+		expect(store.componentValues(e, Two)).toEqual({ fx: 1, fy: 0 });
 	});
 });

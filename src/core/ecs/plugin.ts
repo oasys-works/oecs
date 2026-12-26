@@ -1,60 +1,14 @@
 /***
- * Plugin. An optional subsystem a world installs at construction.
+ * The plugin seam. The shape of a plugin, and the host that it gets when it
+ * installs.
  *
- * Relations, events, snapshots, observers, workers and solid are not part of
- * every world. Each one is a plugin: a module that builds its own service,
- * wires it into the store through a narrow seam, and hands back the facade it
- * adds to the world.
- *
- * The world core never imports a plugin module. That is the whole point. A
- * class method cannot be removed by a bundler, so while `ECS` declared
- * `relations` and `snapshots` as members, every program shipped the relation
- * and snapshot code whether or not it named them. A plugin that the
- * construction site imports is a reference the bundler can follow, and one it
- * can drop.
- *
- * The type side follows the same rule. `ECS.create` returns the world
- * intersected with the facades its plugins contribute, so a world that
- * installed no relation plugin has no `relations` member to reach for, and
- * the mistake is a compile error rather than a fault at run time.
- *
- * The change feed is the one seam several plugins share. `change_feed.ts`
- * names it. `Store` implements it, so the host hands the store itself,
- * typed narrowly, and the narrowing costs nothing at run time.
- *
- * `src/plugins` holds every first-party plugin, and the core imports none of
- * them. `src/core/ecs/relation.ts`, `event.ts`, `observer.ts` and
- * `snapshot.ts` hold the seam each one implements: the handle types the core
- * spells, and the interface the plugin's service satisfies.
- *
- * **What a plugin outside this package gets.** Every member of `PluginHost` is
- * open to anyone: `store`, `world`, `changes`, `context`, `memory`,
- * `onSettle`, `onPrewarm`, `onDispose`, `installRoute` and `registerStorage`.
- * A plugin registers its own components, systems and phases through `world`,
- * drains the change feed through `changes`, and publishes at the tail of
- * `update()` through `onSettle`. A plugin hands a store it keeps per entity to
- * `registerStorage`. `third_party_plugin.test.ts` and
- * `third_party_storage.test.ts` prove the seams from outside the package.
- *
- * Every hook point below is named for what it hooks, never for the plugin
- * that ships it. `onSettle` takes the tail of a frame, `onPrewarm` contributes
- * the access shapes the archetype closure reads, `onDispose` runs with the
- * world, and `installRoute` replaces the body of a system the route claims.
- * Anyone may implement any of them.
- *
- * One thing stays a single typed slot rather than a keyed registry: the system
- * dispatch route. The schedule hoists it per phase and reads one opaque plan
- * per dispatch, and a keyed read on that path is far slower on a schedule of
- * short bodies. The registration is keyed and cold, and the world caches what
- * it resolved into the field the dispatch already read, so the hot path is
- * unchanged by construction.
- *
- * Cold path throughout. A plugin is installed once, at construction.
+ * `ECS.create` in `ecs.ts` makes the host. The plugins of this package are in
+ * `src/plugins`, and the core imports none of them. `relation.ts`, `event.ts`,
+ * `observer.ts` and `snapshot.ts` hold the parts of the seam that one plugin
+ * implements, and `change_feed.ts` the part that several share.
  ***/
 
 import type { Store } from "./store";
-// The feed itself is a leaf, so a plugin and the store can name it without
-// naming this file.
 import type { ChangeFeed } from "./change_feed";
 export type { ChangeFeed } from "./change_feed";
 import type { SystemContext } from "./system_context";
@@ -78,9 +32,7 @@ export interface SystemRoutePlanner {
 	 * plugin. The plugin validates its own config here, which is why a world
 	 * without the plugin validates none. */
 	plan(config: SystemConfig): object | undefined;
-	/** @internal The system of this plan was removed, so the route lets go of
-	 * what it holds for it. Not called on dispose, because `onDispose` ends
-	 * every plan at once. */
+	/** @internal */
 	release?(plan: object): void;
 }
 
@@ -174,13 +126,8 @@ export interface Plugin<out X extends object> {
 	install(host: PluginHost): X;
 }
 
-/** The facade surface of one plugin, or `never` for a non-plugin. */
 type SurfaceOf<E> = E extends Plugin<infer X> ? X : never;
 
-/** Turn a union into an intersection. A plugin list is a tuple, so its element
- * type is the union of the plugins in it, and a world carries all of them
- * at once. The inference site is contravariant, which is what performs the
- * conversion. */
 type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) extends (
 	k: infer I
 ) => void
@@ -190,14 +137,10 @@ type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) exten
 /** The combined facade surface of a plugin list. `ECS.create` intersects this
  * with the world, so `ecs.relations` exists exactly when `relations()` is in
  * the list. */
-// `& object` clamps the empty case: `UnionToIntersection<never>` is `unknown`,
-// which does not satisfy the `Plugins` bound on `ECS`. An empty plugin list must
-// mean "no extra surface", not "unknown surface".
+// contract: PLUGIN-9
 export type PluginsOf<P extends readonly unknown[]> = UnionToIntersection<SurfaceOf<P[number]>> &
 	object;
 
-/** The one refusal every world-level hook point shares. Names what the caller
- * reached for, and the call that gives it a world. */
 function worldOnly(what: string): ECSError {
 	return new ECSError(
 		ECS_ERROR.PLUGIN_NOT_INSTALLED,
@@ -206,14 +149,7 @@ function worldOnly(what: string): ECSError {
 	);
 }
 
-/** A host for a bare `Store`, with no world around it.
- *
- * Every plugin that only needs store seams installs through this, which is
- * what a test driving a raw store uses. `store` and `changes` are both the
- * store, so the change feed works here. Every world-level member throws: a
- * bare store has no world, no system context, no schedule tail and nowhere to
- * keep an observer registry, so reaching for one is a mistake worth naming
- * rather than a case to silently support. */
+// contract: PLUGIN-8
 export function storeOnlyHost(store: Store): PluginHost {
 	return {
 		store,

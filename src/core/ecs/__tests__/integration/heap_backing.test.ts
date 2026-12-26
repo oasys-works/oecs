@@ -156,6 +156,7 @@ describe("fixed SAB backing: a shared buffer reserved at the cap", () => {
 		memory: { maxBytes: cap, backing: { allocator: fixedSabAllocator(cap) } }
 	});
 
+	// contract: MEMORY-3
 	it("is a SharedArrayBuffer, and it is not growable", () => {
 		const { world } = worldWithMovers(fixedSabWorld(), 10, 1);
 		expect(isSab(world.columnStore.buffer)).toBe(true);
@@ -179,6 +180,7 @@ describe("fixed SAB backing: a shared buffer reserved at the cap", () => {
 		expect(isSab(world.columnStore.buffer)).toBe(true);
 	});
 
+	// contract: STORE-11
 	it("extends for new archetypes without running past the cap", () => {
 		// The regression this guards: the tail cursor for a new column region
 		// used to come from `buffer.byteLength` for every SharedArrayBuffer. A
@@ -266,6 +268,7 @@ describe("heap backing: no SharedArrayBuffer in the runtime", () => {
 	// reports "undefined", the condition the SAB allocators guard on.
 	afterEach(() => vi.unstubAllGlobals());
 
+	// contract: MEMORY-7
 	it("a heap world constructs + ticks with no SharedArrayBuffer global", () => {
 		vi.stubGlobal("SharedArrayBuffer", undefined);
 		expect(typeof SharedArrayBuffer).toBe("undefined");
@@ -278,6 +281,7 @@ describe("heap backing: no SharedArrayBuffer in the runtime", () => {
 		expect(world.getField(ids[1999], Pos, "x")).toBeCloseTo(1999 + dt * 5, 9);
 	});
 
+	// contract: MEMORY-7
 	it("opting into the SAB allocator throws SabUnavailableError when SAB is missing", () => {
 		vi.stubGlobal("SharedArrayBuffer", undefined);
 		// oecs's default profile is heap (proven above), so `new ECS()` does not
@@ -286,5 +290,24 @@ describe("heap backing: no SharedArrayBuffer in the runtime", () => {
 		expect(() => new ECS({ memory: { backing: { allocator: growableSabAllocator() } } })).toThrow(
 			SabUnavailableError
 		);
+	});
+
+	// contract: MEMORY-7
+	it("a plugin that asks for the bytes to share gets null", () => {
+		vi.stubGlobal("SharedArrayBuffer", undefined);
+		let shared: () => unknown = () => undefined;
+		ECS.create({
+			memory: { backing: "heap" },
+			plugins: [
+				{
+					name: "reader",
+					install(host) {
+						shared = () => host.memory.backing;
+						return {};
+					}
+				}
+			]
+		});
+		expect(shared()).toBeNull();
 	});
 });

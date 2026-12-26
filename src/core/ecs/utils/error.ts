@@ -40,6 +40,7 @@ export enum ECS_ERROR {
 	OBSERVER_NON_CONVERGENT = "OBSERVER_NON_CONVERGENT",
 	OBSERVER_INVALID_CONFIG = "OBSERVER_INVALID_CONFIG",
 	/** Not thrown any more: an onSet observer can emit. */
+	// contract: ERROR-4
 	OBSERVER_ONSET_EMIT = "OBSERVER_ONSET_EMIT",
 	ROW_TICKS_NOT_TRACKED = "ROW_TICKS_NOT_TRACKED",
 	INVALID_FIXED_TIMESTEP = "INVALID_FIXED_TIMESTEP",
@@ -155,6 +156,7 @@ export enum ECS_ERROR {
 	PARALLEL_KERNEL_FAILED = "PARALLEL_KERNEL_FAILED"
 }
 
+// contract: PACKAGE-2
 export class ECSError extends AppError {
 	constructor(
 		public readonly category: ECS_ERROR,
@@ -162,6 +164,7 @@ export class ECSError extends AppError {
 		context?: Record<string, unknown>
 	) {
 		super(message ?? category, true, context);
+		// contract: ERROR-1
 		this.name = "ECSError";
 	}
 }
@@ -176,9 +179,11 @@ export function isEcsError(error: unknown): error is ECSError {
  * `ECSError` with category `SNAPSHOT_RESTORE_FAILED`, so `isEcsError` answers
  * true, and its own class beside `StoreRestoreError` and `SparseRestoreError`
  * so a caller catches one class per restore layer. */
+// contract: PACKAGE-2
 export class ECSRestoreError extends ECSError {
 	constructor(message: string) {
 		super(ECS_ERROR.SNAPSHOT_RESTORE_FAILED, message);
+		// contract: ERROR-1
 		this.name = "ECSRestoreError";
 	}
 }

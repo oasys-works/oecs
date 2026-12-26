@@ -76,6 +76,7 @@ describe("SAFE-47 a command that fails in the flush", () => {
 		}
 	);
 
+	// contract: DEFER-9, DEFER-16
 	it.each([
 		["with no observer", false],
 		["with an observer", true]
@@ -114,6 +115,7 @@ describe("SAFE-47 a command that fails in the flush", () => {
 		}
 	});
 
+	// contract: DEFER-9
 	it("ecs.flush() drops the queue of a flush that threw", () => {
 		const { ecs, P, on } = build();
 		const other = build();
@@ -139,6 +141,7 @@ describe("SAFE-47 a command that fails in the flush", () => {
 });
 
 describe("SAFE-48 an error in the host queue", () => {
+	// contract: COMMAND-7, DEFER-9
 	it("a throw in onSpawned spawns nothing twice, and the commands behind it still run", () => {
 		const { ecs, P, all } = build();
 		const q = installHostCommands(ecs);
@@ -154,6 +157,7 @@ describe("SAFE-48 an error in the host queue", () => {
 		expect(ecs.entityCount).toBe(3);
 	});
 
+	// contract: COMMAND-7
 	it("a despawn queued before a spawn that finds the world full still happens", () => {
 		const { ecs, P } = build({ entities: 64 });
 		const q = installHostCommands(ecs);
@@ -171,6 +175,7 @@ describe("SAFE-48 an error in the host queue", () => {
 		expect([ecs.isAlive(es[1]), ecs.entityCount]).toEqual([false, es.length - 2]);
 	});
 
+	// contract: COMMAND-7
 	it("a despawn before a ring handler that throws still applies", () => {
 		const { ecs, P } = build();
 		const e = ecs.spawn(ecs.template(P({ x: 1 })));
@@ -187,6 +192,24 @@ describe("SAFE-48 an error in the host queue", () => {
 		expect(ecs.isAlive(e)).toBe(false);
 		ecs.update(STEP);
 		expect(hits).toBe(2);
+	});
+
+	// contract: COMMAND-7
+	it("gives the error of the command when the flush after it throws too", () => {
+		const { ecs, P, Q } = build();
+		let flushed = 0;
+		ecs.observe(Q, {
+			onAdd: () => {
+				flushed++;
+				throw new Error("in the flush");
+			}
+		});
+		const q = installHostCommands(ecs);
+		ecs.startup();
+		q.spawn([spawnEntry(Q, { y: 1 })]);
+		q.spawn([spawnEntry(P, { x: 1 })], boom);
+		expect(() => ecs.update(STEP)).toThrow("boom");
+		expect(flushed).toBe(1);
 	});
 
 	it("control: transact puts the whole queue back", () => {
@@ -207,6 +230,7 @@ describe("SAFE-48 an error in the host queue", () => {
 });
 
 describe("SAFE-49 the frame after an error", () => {
+	// contract: DEFER-10
 	it("applies no command of the failed frame, and keeps none of its entities", () => {
 		const { ecs, P, Q, S, on } = build();
 		const e = ecs.spawn(ecs.template(P({ x: 1 })));
@@ -247,6 +271,7 @@ describe("SAFE-49 the frame after an error", () => {
 		expect(all().length).toBe(1);
 	});
 
+	// contract: DEFER-10
 	it("keeps a command that an onSet observer queued in the frame before", () => {
 		const { ecs, P, Q, on } = build();
 		const e = ecs.spawn(ecs.template(P({ x: 1 })));
@@ -272,6 +297,7 @@ describe("SAFE-49 the frame after an error", () => {
 		expect([ecs.getField(e, Q, "y"), ecs.entityCount]).toEqual([5, 1]);
 	});
 
+	// contract: PHASE-17
 	it("runs a failed fixed step once, and leaves fixedAlpha below 1", () => {
 		const { ecs, on } = build();
 		let runs = 0;
@@ -311,6 +337,7 @@ describe("SAFE-49 the frame after an error", () => {
 		expect(hits).toBe(0);
 	});
 
+	// contract: PHASE-6, DEFER-10
 	it("a retried startup() repeats no onAdded and no phase that ended", () => {
 		const { ecs, P, on, all } = build();
 		let added = 0;
@@ -338,6 +365,7 @@ describe("SAFE-49 the frame after an error", () => {
 		expect(ecs.entityCount).toBe(3);
 	});
 
+	// contract: PHASE-15, DEFER-10
 	it("a retried startup() keeps what onAdded queued, when the first phase threw", () => {
 		const { ecs, P, on, all } = build();
 		let bad = true;
@@ -366,6 +394,7 @@ describe("SAFE-49 the frame after an error", () => {
 		expect(ecs.entityCount).toBe(2);
 	});
 
+	// contract: DEFER-9, DEFER-16
 	it("each observer gets each entity once, when one callback throws", () => {
 		const { ecs, P, on } = build();
 		const calls: [string, EntityID][] = [];
@@ -394,6 +423,25 @@ describe("SAFE-49 the frame after an error", () => {
 			expect(calls.filter((c) => c[0] === name).map((c) => c[1])).toEqual(ids);
 	});
 
+	// contract: OBSERVER-5
+	it.each(["entity", "archetype"] as const)(
+		"the first error comes out when two onSet callbacks throw, at the %s grain",
+		(granularity) => {
+			const { ecs, P } = build();
+			const e = ecs.spawn(ecs.template(P({ x: 1 })));
+			for (const name of ["first", "second"]) {
+				const onSet = () => {
+					throw new Error(name);
+				};
+				ecs.observe(P, { onSet, granularity, access: { reads: [P] } } as never);
+			}
+			ecs.startup();
+			ecs.setField(e, P, "x", 2);
+			expect(() => ecs.update(STEP)).toThrow("first");
+		}
+	);
+
+	// contract: OBSERVER-5
 	it.each(["entity", "archetype"] as const)(
 		"onSet at the %s grain reports a write once, when one callback throws",
 		(grain) => {
@@ -437,6 +485,7 @@ describe("SAFE-49 the frame after an error", () => {
 		}
 	);
 
+	// contract: ACCESS-4
 	it("a system with no reads list stops only its own world", () => {
 		const bad = build();
 		const healthy = build();
@@ -478,6 +527,7 @@ describe("SAFE-50 the queue changes inside onSpawned", () => {
 		return { ...w, q, e };
 	}
 
+	// contract: COMMAND-8
 	it("clear() drops the commands behind it, and says how many", () => {
 		const { ecs, P, q, e } = scene();
 		let dropped = -1;
@@ -520,6 +570,7 @@ describe("SAFE-50 the queue changes inside onSpawned", () => {
 		expect(counts).toEqual([1, 0]);
 	});
 
+	// contract: COMMAND-6
 	it("control: a command added in the callback runs in the next frame", () => {
 		const { ecs, P, q, e } = scene();
 		q.spawn([], () => void q.setField(e, P, "x", 7));
@@ -541,6 +592,7 @@ describe("SAFE-57 a FrameStepper after an error", () => {
 		return { ...w, stepper, frame: (ms: number) => frames.shift()!(ms), frames };
 	}
 
+	// contract: PHASE-12
 	it("stops, says so, and play() starts it again", () => {
 		const { ecs, on, stepper, frame, frames } = scene();
 		let bad = true;
@@ -575,5 +627,129 @@ describe("SAFE-57 a FrameStepper after an error", () => {
 		stepper.play();
 		frame(0);
 		expect([stepper.isRunning, frames.length]).toEqual([false, 0]);
+	});
+});
+
+describe("the frame tick after an update that threw", () => {
+	// contract: PHASE-17
+	it("gives the next update the tick that the failed one had", () => {
+		const { ecs, on } = build();
+		const ticks: number[] = [];
+		on(SCHEDULE.UPDATE, (ctx) => {
+			ticks.push(ctx.ecsTick);
+			if (ticks.length === 2) boom();
+		});
+		ecs.startup();
+		ecs.update(0);
+		expect(() => ecs.update(0)).toThrow("boom");
+		ecs.update(0);
+		ecs.update(0);
+		expect(ticks).toEqual([0, 1, 1, 2]);
+	});
+});
+
+describe("a startup that throws", () => {
+	// contract: DEFER-10
+	it("keeps the commands from before it", () => {
+		let ctx: SystemContext | undefined;
+		const ecs = ECS.create({
+			plugins: [
+				{
+					name: "early",
+					install(host) {
+						ctx = host.context;
+						return {};
+					}
+				}
+			]
+		});
+		const P = ecs.registerComponent({ x: "i32" }, { name: "P" });
+		const body = { exclusive: true, reads: [], writes: [] } as const;
+		let bad = true;
+		ecs.registerSystem({
+			...body,
+			fn() {},
+			onAdded(own) {
+				own.commands.spawn(P({ x: 2 }));
+				if (bad) boom();
+			}
+		});
+		ctx!.commands.spawn(P({ x: 1 }));
+		expect(() => ecs.startup()).toThrow("boom");
+		bad = false;
+		ecs.startup();
+		ecs.flush();
+		const xs: number[] = [];
+		ecs.query(P).forEachEntity((e) => void xs.push(ecs.getField(e, P, "x")));
+		expect(xs).toEqual([1, 2]);
+	});
+});
+
+describe("a rolled back frame with an update inside it", () => {
+	// contract: CHANGE-5
+	it("leaves a host write for the next update to report", () => {
+		const { ecs, P, on } = build();
+		const e = ecs.spawn(ecs.template(P({ x: 1 })));
+		const q = ecs.query(P);
+		const changed = () => {
+			let n = 0;
+			q.changed(P).forEachArchetype(() => void n++);
+			return n;
+		};
+		let depth = 0;
+		on(SCHEDULE.UPDATE, () => {
+			if (depth !== 1) return;
+			depth = 2;
+			ecs.update(0);
+			boom();
+		});
+		ecs.startup();
+		ecs.update(0);
+		ecs.update(0);
+		expect(changed()).toBe(0);
+		ecs.setField(e, P, "x", 2);
+		depth = 1;
+		expect(() => ecs.transact(0)).toThrow("boom");
+		depth = 0;
+		expect(changed()).toBe(1);
+		ecs.update(0);
+		expect(changed()).toBe(1);
+		ecs.update(0);
+		expect(changed()).toBe(0);
+	});
+});
+
+describe("SAFE-49 the commands of an observer and a frame that throws in its first phase", () => {
+	// contract: DEFER-10
+	it("applies only the commands from before the frame, one time", () => {
+		const { ecs, P, Q, on } = build();
+		const e = ecs.spawn(ecs.template(P({ x: 1 })));
+		const other = ecs.spawn(ecs.template(P({ x: 1 })));
+		let heard = 0;
+		ecs.observe(P, {
+			onSet: (id, ctx) => {
+				if (heard++ === 0) ctx.commands.add(id, Q, { y: 5 });
+			},
+			granularity: "entity",
+			access: { reads: [P], writes: [Q] }
+		});
+		let bad = false;
+		on(SCHEDULE.PRE_UPDATE, (ctx) => {
+			if (!bad) return;
+			bad = false;
+			ctx.commands.add(other, Q, { y: 7 }).despawn(other);
+			boom();
+		});
+		ecs.startup();
+		ecs.setField(e, P, "x", 2);
+		ecs.update(STEP);
+		bad = true;
+		expect(() => ecs.update(STEP)).toThrow("boom");
+		ecs.update(STEP);
+		expect([ecs.isAlive(other), ecs.hasComponent(other, Q), ecs.getField(e, Q, "y")]).toEqual([
+			true,
+			false,
+			5
+		]);
 	});
 });

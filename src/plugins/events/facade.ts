@@ -1,10 +1,8 @@
 /***
- * `ecs.events`, the world surface the events plugin adds.
+ * `ecs.events`, the surface that the events plugin adds to the world.
  *
- * The host-side half of the channel API. A system body emits and reads through
- * `ctx`, which reaches the same registry.
- *
- * Constructed once per world. Holds no state of its own.
+ * It is the host's half of the events. A system emits and reads through `ctx`,
+ * which reaches the same `EventRegistry`.
  ***/
 
 import type {
@@ -25,7 +23,7 @@ import type { EventRegistry } from "./event_registry";
  * This facade is the host-side surface, and all its callers are one reader. */
 export class ECSEvents {
 	private readonly _registry: EventRegistry;
-	/** @internal constructed by the events plugin. */
+	/** @internal */
 	constructor(registry: EventRegistry) {
 		this._registry = registry;
 	}
@@ -56,9 +54,6 @@ export class ECSEvents {
 	 * next step. */
 	public emit(key: SignalKey): void;
 	public emit<S extends EventShape<S>>(key: EventKey<S>, values: NoInfer<S>): void;
-	// Erased implementation position spells `<any>`, not the bare/`unknown`
-	// form, `EventKey` is invariant under the typestate seams (function-typed
-	// phantom), so only `<any>` erases (see project typestate constraints).
 	public emit(key: EventKey<any>, values?: Record<string, number>): void {
 		if (DEV && dispatchTrace.isActive()) {
 			dispatchTrace.recordEventEmit(key.description ?? "");

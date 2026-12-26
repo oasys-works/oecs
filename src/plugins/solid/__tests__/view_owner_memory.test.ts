@@ -17,6 +17,7 @@ function worldWithView(within: (make: () => void) => void): WeakRef<object> {
 }
 
 describe("SAFE-107 the owner of a view", () => {
+	// contract: SOLID-6
 	it("doesn't keep the world, also in a root that nobody can end", async () => {
 		const world = worldWithView((make) => createRoot(() => make()));
 		await heapAfterGc();

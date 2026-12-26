@@ -69,6 +69,7 @@ describe("ChangedQuery composition", () => {
 		expect(filtered).toBe(1); // .not(Dead) drops the {Pos,Vel,Dead} archetype
 	});
 
+	// contract: QUERY-5
 	it("composing after changed() equals refining before it (order-independent)", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x"] as const);
@@ -105,6 +106,42 @@ describe("ChangedQuery composition", () => {
 
 		expect(after).toBe(before);
 		expect(after).toBe(1);
+	});
+
+	// contract: QUERY-5
+	it("a verb after changed() does not change which components are watched", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x"] as const);
+		const Vel = world.registerComponent(["vx"] as const);
+		const Dead = world.registerTag();
+		world.spawnBundle(Pos({ x: 0 }), Vel({ vx: 0 }));
+		const q = world.query(Pos);
+		const all = world.query(Vel);
+		const writer = world.registerSystem({
+			...openAccess([Vel]),
+			fn() {
+				for (const arch of all.nonEmptyArchs()) arch.getColumnMut(Vel, "vx", world.getChangeTick());
+			}
+		});
+		let hits: string[] = [];
+		const detector = world.registerSystem({
+			...openAccess([Pos, Vel, Dead]),
+			fn() {
+				hits = [];
+				const changed = q.changed(Pos);
+				changed.and(Vel).forEachArchetype(() => void hits.push("and"));
+				changed.not(Dead).forEachArchetype(() => void hits.push("not"));
+				changed.or(Vel).forEachArchetype(() => void hits.push("or"));
+				changed.optional(Vel).forEachArchetype(() => void hits.push("optional"));
+				all.changed(Vel).forEachArchetype(() => void hits.push("control"));
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, writer, { system: detector, ordering: { after: [writer] } });
+		world.startup();
+		world.update(1 / 60);
+		expect(hits.length).toBe(5);
+		world.update(1 / 60);
+		expect(hits).toEqual(["control"]);
 	});
 
 	it(".and() after .changed() narrows the matched set", () => {

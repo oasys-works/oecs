@@ -94,6 +94,7 @@ describe("SAFE-25 a retired slot does not count against memory.entities", () => 
 		expect(ecs.entityCount).toBe(0);
 	}, 60_000);
 
+	// contract: ENTITY-4
 	it("holds the full limit alive, and refuses one more, after every slot retired", () => {
 		const { ecs, P } = build();
 		const old = retire(ecs, LIMIT);
@@ -107,6 +108,7 @@ describe("SAFE-25 a retired slot does not count against memory.entities", () => 
 		expect(ecs.entityCount).toBe(LIMIT);
 	});
 
+	// contract: ENTITY-5, ENTITY-14
 	it("spawnMany crosses the end of the slots, and leaves nothing when it does not fit", () => {
 		const { ecs, P } = build();
 		retire(ecs, LIMIT - 10);
@@ -115,6 +117,18 @@ describe("SAFE-25 a retired slot does not count against memory.entities", () => 
 		expect(ids.every((e) => ecs.isAlive(e) && ecs.getField(e, P, "x") === 3)).toBe(true);
 		const before = ecs.snapshots.stateHash();
 		expect(errorOf(() => ecs.spawnMany(one, LIMIT)).category).toBe(
+			ECS_ERROR.EID_MAX_INDEX_OVERFLOW
+		);
+		expect([ecs.entityCount, ecs.snapshots.stateHash()]).toEqual([100, before]);
+	});
+
+	// contract: ENTITY-5
+	it("spawnMany of a template with no components leaves nothing when it does not fit", () => {
+		const { ecs } = build();
+		const empty = ecs.template();
+		ecs.spawnMany(empty, 100);
+		const before = ecs.snapshots.stateHash();
+		expect(errorOf(() => ecs.spawnMany(empty, LIMIT)).category).toBe(
 			ECS_ERROR.EID_MAX_INDEX_OVERFLOW
 		);
 		expect([ecs.entityCount, ecs.snapshots.stateHash()]).toEqual([100, before]);
@@ -205,6 +219,7 @@ describe("SAFE-25 the world stays whole when the slots grow", () => {
 		check(w, keep);
 	});
 
+	// contract: ENTITY-14
 	it("while a walk is open, for each walk that reads the slots", () => {
 		const walks: Record<string, (w: World, cb: (e: EntityID) => void, root: EntityID) => void> = {
 			sparse: ({ ecs, S }, cb) => ecs.query().and(S).forEachEntity(cb),
@@ -300,6 +315,7 @@ describe("SAFE-25 the world stays whole when the slots grow", () => {
 		expect(indexOf(ecs).capacity).toBe(2 * LIMIT);
 	});
 
+	// contract: ENTITY-14
 	it.each([
 		["in the frame", [LIMIT - 60]],
 		["before the frame", [LIMIT - 60, 200]]
@@ -395,6 +411,7 @@ describe("SAFE-25 the errors say what happened and what helps", () => {
 		expect(message).not.toMatch(/retired|entityIndexCapacity/);
 	});
 
+	// contract: ENTITY-15
 	it("a memory limit that stops the growth names the retired slots and maxBytes", () => {
 		const { ecs, P } = build({ memory: { entities: 1, columnCapacity: 4, maxBytes: 200_000 } });
 		const keep = ecs.spawnBundle(P({ x: 1 }));
@@ -421,6 +438,7 @@ describe("SAFE-25 the errors say what happened and what helps", () => {
 		expect(ecs.entityCount).toBe(0);
 	});
 
+	// contract: ENTITY-16
 	it("development warns once, well before a memory limit ends the world", () => {
 		const onWarn = vi.fn();
 		const { ecs } = build({
@@ -435,10 +453,82 @@ describe("SAFE-25 the errors say what happened and what helps", () => {
 		expect(ecs.isAlive(ecs.spawn())).toBe(true);
 	});
 
+	// contract: ENTITY-16
 	it("a world whose slots can grow does not warn", () => {
 		const onWarn = vi.fn();
 		const { ecs } = build({ onWarn });
 		for (let i = 0; i < 4; i++) retire(ecs, LIMIT);
 		expect(onWarn).not.toHaveBeenCalled();
+	});
+});
+
+describe("SAFE-25 the readers that hold on to the slots", () => {
+	// contract: ROW-7
+	it("an archetype without columns keeps its capacity in the store when the slots grow for it", () => {
+		const { ecs } = build({ memory: { entities: 1, columnCapacity: 4 } });
+		const template = ecs.template(ecs.registerTag());
+		retire(ecs, LIMIT - 10);
+		const slots = indexOf(ecs).capacity;
+		const rooms = () => [...ecs.columnStore.archetypes.values()].map((a) => a.rowCapacity);
+		const before = rooms();
+		expect(ecs.spawnMany(template, 100)).toHaveLength(100);
+		expect(indexOf(ecs).capacity).toBeGreaterThan(slots);
+		expect(rooms()).toEqual(before);
+	});
+
+	// contract: ENTITY-14
+	it("a walk over three sparse components, when the slots grow inside it", () => {
+		const { ecs, P, Q, S } = build();
+		const T = ecs.registerComponent({ t: "i32" }, { storage: "sparse" });
+		const U = ecs.registerComponent({ u: "i32" }, { storage: "sparse" });
+		const ids = Array.from({ length: 10 }, (_, i) =>
+			ecs.spawnBundle(P({ x: i }), S({ s: i }), T({ t: i }), U({ u: i }))
+		);
+		retire(ecs, LIMIT - 10);
+		const { capacity } = indexOf(ecs);
+		const seen: EntityID[] = [];
+		ecs
+			.query()
+			.and(S, T, U)
+			.not(Q)
+			.forEachEntity((e) => {
+				seen.push(e);
+				if (seen.length > 1) return;
+				ecs.spawn();
+				ecs.addComponent(ids[5], Q, { y: 1 });
+			});
+		expect(indexOf(ecs).capacity).toBeGreaterThan(capacity);
+		expect(seen).toEqual(ids.filter((e) => e !== ids[5]));
+	});
+
+	// contract: ENTITY-14
+	it("a walk over the sources of an entity, after the slots grew", () => {
+		const { ecs, P, Q, One } = build();
+		const root = ecs.spawn();
+		const ids = [1, 2, 3].map((x) => ecs.spawnBundle(P({ x })));
+		for (const e of ids) ecs.relations.add(e, One, root);
+		retire(ecs, LIMIT - 4);
+		ecs.spawn();
+		ecs.addComponent(ids[1], Q, { y: 1 });
+		const seen: EntityID[] = [];
+		ecs.query(P, Q).forEachRelatedTo(root, (e) => seen.push(e));
+		expect(seen).toEqual([ids[1]]);
+	});
+
+	// contract: MEMORY-6, ENTITY-15
+	it("a memory limit names the slots only when the slots alone do not fit", () => {
+		const spawnPast = (maxBytes: number, storeBase = 0) => {
+			const { ecs, P } = build({
+				memory: { entities: 1, columnCapacity: 4, maxBytes, storeBase }
+			});
+			ecs.spawnBundle(P({ x: 1 }));
+			retire(ecs, LIMIT - 1);
+			return errorOf(() => ecs.spawnMany(ecs.template(P({ x: 1 })), LIMIT - 1)).category;
+		};
+		expect(spawnPast(200_000)).toBe(ECS_ERROR.EID_MAX_INDEX_OVERFLOW);
+		const used = 230_000;
+		expect(spawnPast(used)).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
+		expect(spawnPast(used + 65536, 65536)).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
+		expect(spawnPast(used, 65536)).toBe(ECS_ERROR.EID_MAX_INDEX_OVERFLOW);
 	});
 });

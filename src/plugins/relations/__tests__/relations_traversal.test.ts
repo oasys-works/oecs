@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import type { RelationDef } from "../../../core/ecs/relation";
 import { getEntityIndex, type EntityID, type StoredEntity } from "../../../core/ecs/entity";
+import { DEV } from "../../../dev_flag";
 import { relations } from "../../relations";
 
 const ids = (es: StoredEntity[]): number[] => es.map((e) => e as number);
@@ -63,6 +64,7 @@ describe("ECS relation traversal, up chain", () => {
 		expect(world.relations.rootOf(a, ChildOf)).toBe(c);
 	});
 
+	// contract: RELATION-14
 	it("up-walk stops at a dangling dead handle, not the recycled slot's occupant", () => {
 		// Regression: the up-walk advanced by entity index
 		// via the index-keyed sparse store, so a dangling target handle (keep
@@ -145,7 +147,8 @@ describe("ECS relation traversal, cascade", () => {
 });
 
 describe("ECS relation traversal, cycle guard", () => {
-	it("throws RELATION_CYCLE on an up-walk through a cycle (no hang)", () => {
+	// contract: RELATION-15
+	it.runIf(DEV)("throws RELATION_CYCLE on an up-walk through a cycle (no hang)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const ChildOf = world.relations.register();
 		const a = world.spawn();
@@ -161,7 +164,8 @@ describe("ECS relation traversal, cycle guard", () => {
 		expect(() => world.relations.rootOf(b, ChildOf)).toThrow(/cycle/i);
 	});
 
-	it("throws RELATION_CYCLE on a cascade through a cycle (no hang)", () => {
+	// contract: RELATION-15
+	it.runIf(DEV)("throws RELATION_CYCLE on a cascade through a cycle (no hang)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const ChildOf = world.relations.register();
 		const a = world.spawn();
@@ -175,8 +179,31 @@ describe("ECS relation traversal, cycle guard", () => {
 	});
 });
 
+describe("ECS relation traversal, a ring in production", () => {
+	// contract: RELATION-15
+	it.runIf(!DEV)("ends, and gives each entity of the ring once", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = world.relations.register();
+		const [a, b, c, outside] = [world.spawn(), world.spawn(), world.spawn(), world.spawn()];
+		for (const e of [a, b, c, outside]) world.addComponent(e, Node);
+		world.relations.add(a, ChildOf, b).add(b, ChildOf, c).add(c, ChildOf, a);
+		world.relations.add(outside, ChildOf, c);
+
+		expect(ids(world.relations.ancestorsOf(outside, ChildOf))).toEqual(ids([outside, c, a, b]));
+		expect(world.relations.rootOf(outside, ChildOf)).toBe(b);
+		expect(ids(world.relations.cascadeOf(a, ChildOf))).toEqual(ids([a, c, b, outside]));
+		const walked: EntityID[] = [];
+		world
+			.query(Node)
+			.hierarchy(ChildOf)
+			.forEachEntity((e) => walked.push(e));
+		expect(ids(walked)).toEqual(ids([c, b, outside, a]));
+	});
+});
+
 describe("ECS relation traversal, exclusive only", () => {
-	it("throws on a multi relation", () => {
+	it.runIf(DEV)("throws on a multi relation", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Likes = world.relations.register({ multi: true });
 		const src = world.spawn();

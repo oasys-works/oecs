@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SCHEDULE } from "../../../core/ecs/phase";
 import { ECS_ERROR, ECSError } from "../../../core/ecs/utils/error";
 import type { WorkerPool } from "../../workers/pool";
+import { CTL_DONE } from "../../workers/protocol";
 import { KERNELS_URL, WORKER_URL, buildWorld } from "./parallel_fixture";
 
 const JOIN_MS = 60;
@@ -55,6 +56,7 @@ function spinningWorld() {
 }
 
 describe("a worker that never reaches the join", () => {
+	// contract: WORKER-26
 	it("fails the frame, names the export and the budget, and leaves the world on fn", async () => {
 		const world = spinningWorld();
 		const pool = await world.ecs.workers.attach({
@@ -84,6 +86,28 @@ describe("a worker that never reaches the join", () => {
 
 		// `terminate` ends a spinning thread, which is the only way out.
 		await expect(pool.detach()).resolves.toBeUndefined();
+	});
+
+	// contract: WORKER-26
+	it("fails the frame in time when something wakes the host again and again", async () => {
+		const world = spinningWorld();
+		pools.push(
+			await world.ecs.workers.attach({ count: 1, workerUrl: WORKER_URL, joinTimeoutMs: JOIN_MS })
+		);
+		const real = Atomics.wait as unknown as (...args: unknown[]) => string;
+		let wakes = 0;
+		Atomics.wait = ((array: Int32Array, index: number, value: number, ms: number) => {
+			if (index !== CTL_DONE) return real(array, index, value, ms);
+			if (++wakes > 500) throw new Error("the time limit moved");
+			real(array, index, value, Math.min(ms, 2));
+			return "ok";
+		}) as unknown as typeof Atomics.wait;
+		try {
+			expect(() => world.ecs.update(1)).toThrow(/within joinTimeoutMs of 60/);
+		} finally {
+			Atomics.wait = real as unknown as typeof Atomics.wait;
+		}
+		expect(wakes).toBeGreaterThan(1);
 	});
 });
 

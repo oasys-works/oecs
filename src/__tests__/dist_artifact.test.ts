@@ -328,6 +328,25 @@ try {
 console.log(JSON.stringify({ name: named.name, bare }));
 `;
 
+const EVERY_ERROR = `
+const root = await import(${JSON.stringify(PROD)});
+const names = {};
+for (const [name, value] of Object.entries(root)) {
+	if (typeof value === "function" && value.prototype instanceof Error) names[name] = new value("x").name;
+}
+const world = root.ECS.create();
+const queue = root.installHostCommands(world);
+world.startup();
+queue.push({ kind: "no such kind", eid: world.spawn() });
+let unknown = null;
+try {
+	world.update(1 / 60);
+} catch (err) {
+	unknown = { name: err.name, category: err.category, isEcsError: root.isEcsError(err) };
+}
+console.log(JSON.stringify({ names, unknown }));
+`;
+
 const REFUSED_ATTACH = `
 const { readFileSync } = await import("node:fs");
 const { ECS, SCHEDULE } = await import(${JSON.stringify(PROD)});
@@ -380,6 +399,7 @@ describe("the shipped bundle", () => {
 		}
 	});
 
+	// contract: DEV-1
 	it("keeps the dev guards in the development variant", () => {
 		const out = probe(guards(DEV_BUILD));
 		expect(out.readOwnField).toBe("7");
@@ -390,6 +410,7 @@ describe("the shipped bundle", () => {
 		expect(out.singleOfTwo).toBe("threw:QUERY_NOT_SINGLETON");
 	});
 
+	// contract: DEV-1
 	it("drops the dev guards in the production variant, and degrades as documented", () => {
 		const out = probe(guards(PROD));
 		// The one case both builds share. A guard that changed a correct read
@@ -405,6 +426,7 @@ describe("the shipped bundle", () => {
 		expect(out.singleOfTwo).toBe("threw:QUERY_NOT_SINGLETON");
 	});
 
+	// contract: PACKAGE-2
 	it("throws the root's error classes out of a plugin, as ESM", () => {
 		const out = probe(
 			pluginFaults(PROD, join(PLUGINS, "events.js"), join(PLUGINS, "snapshots.js"), "await import")
@@ -416,6 +438,7 @@ describe("the shipped bundle", () => {
 		expect(out.sparseIsSparseRestoreError).toBe(true);
 	});
 
+	// contract: PACKAGE-2
 	it("throws the root's error classes out of a plugin, as CJS", () => {
 		const prelude = `
 const { createRequire } = await import("node:module");
@@ -443,6 +466,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		expect(out.undeclaredAdd).toBe("ACCESS_UNDECLARED");
 	});
 
+	// contract: PACKAGE-10
 	it("binds every plugin bundle to the core artifact, not to a copy", () => {
 		const files = readdirSync(PLUGINS)
 			.filter((name) => name.endsWith(".js") || name.endsWith(".cjs"))
@@ -460,6 +484,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		expect(outside).toEqual([]);
 	});
 
+	// contract: ERROR-3
 	it("carries no second error base in any plugin bundle", () => {
 		// A plugin bundle that compiled its own `AppError` would give the program
 		// two prototype chains under one error name. Every fault a plugin throws
@@ -499,6 +524,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		}
 	});
 
+	// contract: PACKAGE-8
 	it("names no node builtin in a specifier a bundler resolves", () => {
 		// The pool and the worker entry both reach `node:worker_threads`, and both
 		// ship in a bundle an app may compile for the browser. A specifier a
@@ -533,6 +559,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		expect(reachable).toEqual([]);
 	});
 
+	// contract: WORKER-32
 	it("starts a pool of workers out of the shipped artifact", () => {
 		// The bundles reach the node threads module through a call, not through a
 		// specifier, and rollup rewrites a dynamic import in both output formats.
@@ -543,6 +570,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		expect(out.parallelHash).toBe(out.sequentialHash);
 	});
 
+	// contract: WORKER-32
 	it("sends the development plugin at the development worker", () => {
 		// `defaultWorkerUrl` carries this module's own suffix chain onto the
 		// worker beside the package entry, so `plugins/workers.development.js`
@@ -566,6 +594,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		}
 	});
 
+	// contract: PACKAGE-10
 	it("leaves the core chunk graph at the three chunks it ships", () => {
 		// The count is the contract. Each name is rollup's own, taken from one
 		// module the chunk holds, so a source move that changes which module
@@ -581,6 +610,7 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 			]);
 		}
 	});
+	// contract: ERROR-1
 	it("names its errors with a literal, and delivers a fault without captureStackTrace", () => {
 		// A production build renames the class, so a name read off the constructor
 		// is one minified letter. captureStackTrace is a V8 extension, and a browser
@@ -589,6 +619,54 @@ const req = createRequire(${JSON.stringify(join(ROOT, "package.json"))});
 		expect(out.name).toBe("ECSError");
 		expect(out.bare.category).toBe("ENTITY_NOT_ALIVE");
 		expect(out.bare.name).toBe("ECSError");
+	});
+	// contract: ERROR-1
+	it("gives each error class its own name in the production variant", () => {
+		const out = probe(EVERY_ERROR) as {
+			names: Record<string, string>;
+			unknown: { name: string } | null;
+		};
+		const exported = [
+			"ECSError",
+			"ECSRestoreError",
+			"SabUnavailableError",
+			"SparseRestoreError",
+			"StoreRestoreError"
+		];
+		expect(out.names).toEqual(Object.fromEntries(exported.map((name) => [name, name])));
+		expect(out.unknown?.name).toBe("AssertionError");
+	});
+	// contract: ERROR-5
+	it("throws for a host command of an unknown kind in the production variant", () => {
+		const out = probe(EVERY_ERROR) as { unknown: unknown };
+		expect(out.unknown).toEqual({
+			name: "AssertionError",
+			category: "ASSERTION_FAIL_UNREACHABLE",
+			isEcsError: false
+		});
+	});
+	// contract: DEV-2
+	it("ships the text of an argument check only in the development variant", () => {
+		const texts = ["must be a whole number", "build a template first with"];
+		const holders = (variant: string, text: string): string[] => {
+			const seen = new Set<string>();
+			const visit = (file: string): void => {
+				if (seen.has(file)) return;
+				seen.add(file);
+				for (const spec of staticImports(file)) {
+					if (spec.startsWith(".")) visit(resolve(dirname(file), spec));
+				}
+			};
+			visit(join(DIST, `index${variant}`));
+			visit(join(DIST, `primitives${variant}`));
+			return [...seen].filter((file) => readFileSync(file, "utf8").includes(text));
+		};
+		for (const format of [".js", ".cjs"]) {
+			for (const text of texts) {
+				expect(holders(`.development${format}`, text)).not.toEqual([]);
+				expect(holders(format, text)).toEqual([]);
+			}
+		}
 	});
 	it("ends its workers when the attach is refused, so the process can exit", () => {
 		// A wasm kernel cannot load on the shared backing, so the attach rejects.

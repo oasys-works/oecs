@@ -1,46 +1,11 @@
 /***
- * System. Function-based system types.
+ * System. What a system is: the config that a caller writes, the descriptor that
+ * the engine makes of it, and the types that hold a context to the declared
+ * access.
  *
- * A system is a function, or a SystemConfig. A SystemConfig is any object, a
- * class instance too. It defines the system's update function, optional
- * lifecycle hooks, and its access-surface declarations, and its functions
- * run with it as `this`.
- *
- * ECS.registerSystem() assigns a unique SystemID and returns a frozen
- * SystemDescriptor, the identity handle used for scheduling and ordering.
- *
- * Lifecycle:
- *   onAdded(ctx)     called once during ecs.startup()
- *   fn(ctx, dt)       called every frame by the schedule
- *   onRemoved()      called when the system is unregistered
- *   dispose()         called during ecs.dispose()
- *
- * Access declarations: every SystemConfig declares
- * `reads` and `writes` (mandatory, empty arrays are explicit "this system
- * touches nothing", the deliberate thinking prompt) plus the optional
- * `spawns`, `removes`, `despawns`, `transitions`, `resourceReads` and
- * `resourceWrites`, and the relation terms (a separate
- * id space from the dense archetype mask). An absent optional field reads
- * as empty, the same precedent as the relation terms, so the
- * majority of systems needn't spell out five empty arrays. Safety is
- * unchanged. The schedule wraps each `fn` call, and `ecs.startup()` wraps each
- * `onAdded` call, in `accessCheck.enter` and `accessCheck.leave`. SystemContext
- * and Archetype consult `accessCheck` on every read and write, structural
- * change, sparse and relation mutation, and resource access. Undeclared access
- * throws an `ECSError` in `DEV`. The same declarations pre-warm the
- * archetype graph (sparse and relations cause no archetype transition, so
- * they do not feed prewarm).
- *
- * `spawns` and `removes` entries may reference a `Template`, registration
- * expands it to its component list, so an archetype declared once (template
- * + spawner + destroyer) stays declared once.
- *
- * Bare-fn (`registerSystem(fn)`) and 2-arg (`registerSystem(fn, qb)`)
- * overloads internally fill empty declarations. Such systems are subject
- * to the same runtime checks, and any read, write or structural change they
- * perform throws, so they remain useful only for trivial no-access systems
- * (e.g. "only bump a counter"). Production work uses the config form.
- *
+ * `ECS.registerSystem` builds descriptors here. `schedule.ts` orders and runs
+ * them, `access_check.ts` reads their declared access, and `system_context.ts`
+ * narrows its methods with the types.
  ***/
 
 import { Brand, unsafeCast } from "../../type_primitives";
@@ -58,11 +23,9 @@ import type { Query } from "./query";
 
 export type SystemID = Brand<number, "system_id">;
 
-// The fault is an `ECSError` for the same reason `asEventId` throws one. The
-// observers plugin mints observer ids here, and an assertion class would put a
-// second error base into the observers bundle.
 export const asSystemId = (value: number): SystemID => {
 	if (DEV && !(Number.isInteger(value) && value >= 0)) {
+		// contract: ERROR-3
 		throw new ECSError(
 			ECS_ERROR.INVALID_SYSTEM_ID,
 			`system id must be an integer >= 0, got ${value}`
@@ -110,22 +73,12 @@ export interface SystemAccessConfig {
 	/** Resources the system writes. */
 	readonly resourceWrites?: readonly ResourceKey<any>[];
 
-	// --- Relation access ---
-	// The fields above key the component id space, dense and sparse. Relations
-	// (`RelationID`) are a separate id space, so they get their own terms. Safety
-	// for every optional term is unchanged, a system that does mutate or read
-	// undeclared state still throws in `DEV` (the accessCheck set is empty, so the
-	// check fails). A write implies a read (mirroring the component rule), so a
-	// `*Writes` term also authorises reads of that handle.
-
 	/** Relations the system reads with `targetOf`, `targetsOf` or `sourcesOf`
 	 * (`hasRelation` is unchecked, mirroring `hasComponent`). */
 	readonly relationReads?: readonly RelationDef[];
 	/** Relations the system mutates with `addRelation` or `removeRelation`.
 	 * A write implies a read. */
 	readonly relationWrites?: readonly RelationDef[];
-
-	// --- Plugin access domains ---
 
 	/** Plugin access domains the system reads. */
 	readonly domainReads?: readonly AccessDomain[];
@@ -205,13 +158,6 @@ export interface ParallelConfig<D extends ComponentDef<any> = ComponentDef<any>>
 }
 
 export interface SystemConfig extends SystemAccessConfig {
-	// Method syntax (not `fn: SystemFn`), deliberately: methods relate
-	// bivariantly under strictFunctionTypes, which is what lets a config whose
-	// `fn` was typed against a narrowed `SystemContext<A>`, or a
-	// dynamically-built config typed against the permissive default, flow
-	// through every `SystemConfig`-shaped seam without casts.
-	// Optional when `backendHandle` is set (a backend-executed system needs no
-	// TS body, registerSystem validates one of the two is present in DEV).
 	fn?(ctx: SystemContext, deltaTime: number): void;
 	name?: string;
 	onAdded?(ctx: SystemContext): void;
@@ -255,44 +201,6 @@ export interface SystemConfig extends SystemAccessConfig {
 	parallel?: ParallelConfig;
 }
 
-// ═══ Compile-time access typing ═══════════════════════════════
-//
-// The runtime access check (access_check.ts) mirrored at the type layer. The
-// config-form `registerSystem` infers the declared access lists as literal
-// tuples. It computes a `DeclaredAccess` record from them with exactly the
-// runtime rules: write ⊆ read, add = writes ∪ spawns ∪ transitions.add,
-// remove = removes ∪ transitions.remove, destroy ⇔ despawns, and
-// write-implies-read for relation and resource. It then types the
-// system's `ctx` as `SystemContext<DeclaredAccess<…>>`. Undeclared access fails at compile
-// time with the same taxonomy the runtime check throws with in `DEV`.
-//
-// Encoding notes (each choice is load-bearing, validated empirically):
-//   - The guarded `SystemContext` methods keep a stable type-param constraint
-//     (`D extends ComponentDef<any>`) across all `A` instantiations and express
-//     the access check as `def: D & DeclaredRead<A, D>`, a resolvable
-//     conditional intersected into the parameter. Constraints that mention `A`
-//     directly break assignability between instantiations (a typed ctx would no
-//     longer flow into a helper taking a bare `SystemContext`).
-//   - The asserts resolve to `unknown` (intersection no-op) when declared, and
-//     to a tuple carrying a human-readable message when not, the tuple shows
-//     up verbatim in the compiler error.
-//   - An intersection of two `ComponentDef` instantiations is not used
-//     anywhere: TS relates multi-call-signature intersections leniently, which
-//     silently disables the check.
-//   - `SystemAccess` (all-`any`, `destroy: boolean`) doubles as the constraint
-//     and the permissive default, so a bare `SystemContext` stays what it was
-//     before, fully permissive, and `SystemContext<Narrow>` is assignable to
-//     it (measured covariance, `destroy` must be `boolean`, not `true`, for
-//     that direction to hold).
-//
-// Known compile-time-only gaps (the runtime check still catches all of these):
-// two components with identical schemas are interchangeable (structural
-// typing). Two resource keys with the same `T` are interchangeable. Relations
-// are a single nominal type, so declaring one relation admits every one.
-// Escape hatch: annotate the config's `fn(ctx: SystemContext, dt)` explicitly
-// to opt a system back into permissive typing (e.g. tests that deliberately
-// violate access to assert the runtime throw).
-
 /**
  * The type-level access record a `SystemContext` is parameterized by. Each
  * field is the union of handle types the system declared for that operation
@@ -304,6 +212,7 @@ export interface SystemAccess {
 	write: ComponentDef<any>;
 	add: ComponentDef<any>;
 	remove: ComponentDef<any>;
+	// contract: ACCESS-12
 	destroy: boolean;
 	relationRead: RelationDef;
 	relationWrite: RelationDef;
@@ -359,9 +268,6 @@ export type DespawnArg<A extends SystemAccess> = [A["destroy"]] extends [false]
 	? { "this system does not declare despawns: true, so despawn is not permitted": never }
 	: EntityID;
 
-// Declaration-list shapes the typed config infers against. `any`-parameterized
-// so literal def types survive inference (a bare `ComponentDef` constraint
-// would still admit them, but these keep intent explicit).
 export type DenseAccessDecl = readonly ComponentDef<any>[];
 export type SpawnsAccessDecl = readonly (readonly ComponentDef<any>[] | Template<any>)[];
 export type RemovesAccessDecl = readonly (ComponentDef<any> | Template<any>)[];
@@ -369,10 +275,6 @@ export type TransitionsAccessDecl = readonly SystemTransition[];
 export type RelationsAccessDecl = readonly RelationDef[];
 export type ResourcesAccessDecl = readonly ResourceKey<any>[];
 
-// Element-type extractors, written as conditionals (not indexed accesses) so
-// literal entries that omit an optional field resolve to `never` instead of
-// erroring. A `Template` entry contributes its def-list union, mirroring
-// `_normalizeAccess`'s runtime expansion.
 type SpawnEntryDefs<E> =
 	E extends Template<infer TDefs> ? TDefs[number] : E extends readonly (infer D)[] ? D : never;
 type RemoveEntryDefs<E> = E extends Template<infer TDefs> ? TDefs[number] : E;
@@ -391,6 +293,7 @@ type TransitionRemoveDefs<T> = T extends {
  * Compute the `SystemAccess` record for a set of declared access lists,
  * the type-level `computeSets` (access_check.ts).
  */
+// contract: ACCESS-1
 export type DeclaredAccess<
 	R extends DenseAccessDecl,
 	W extends DenseAccessDecl,
@@ -471,18 +374,10 @@ export interface TypedSystemConfig<
 
 export interface SystemDescriptor extends Readonly<SystemConfig> {
 	readonly id: SystemID;
-	/** @internal What one routed dispatch reads, resolved at registration.
-	 * It hangs off the descriptor so the dispatch site resolves it with one
-	 * property load instead of a keyed lookup. Absent on every system no route
-	 * claims, and on every world that installed no route.
-	 *
-	 * Opaque. The plugin that built it is the only reader, so the core carries
-	 * neither the plan's type nor the module that shapes it. */
+	/** @internal */
 	readonly routePlan?: object;
-	/** @internal The config object that the hooks and `fn` get as `this`. */
+	/** @internal */
 	readonly self?: object;
-	// Normalized by `_normalizeAccess` at registration: required (never
-	// undefined) and Template-free, so internals consume plain def lists.
 	readonly spawns: readonly (readonly ComponentDef[])[];
 	readonly removes: readonly ComponentDef[];
 	readonly despawns: boolean;
@@ -493,20 +388,17 @@ export interface SystemDescriptor extends Readonly<SystemConfig> {
 
 const FROZEN_EMPTY: readonly never[] = Object.freeze([]);
 
-/** A `spawns` entry or a `removes` element is a `Template` iff it is an object
- * (a `ComponentDef` is a branded number, a def list is an array). */
 function isTemplate(v: readonly ComponentDef[] | ComponentDef | Template): v is Template {
 	return typeof v === "object" && !Array.isArray(v);
 }
 
-/** @internal The caller can change its list later. */
+/** @internal */
+// contract: SYSTEM-11
 export const copyList = <L extends readonly unknown[] | undefined>(list: L): L =>
 	(list === undefined ? list : [...list]) as L;
 
-/** @internal Normalize an authored access config into the declaration shape
- * a `SystemDescriptor` carries: absent optional fields become shared frozen
- * empties. A `Template` reference in `spawns` or in `removes` expands to its
- * component list. Pure, does not mutate `config`. */
+/** @internal */
+// contract: SYSTEM-11
 export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclaration {
 	let spawns: readonly (readonly ComponentDef[])[] = FROZEN_EMPTY;
 	if (config.spawns !== undefined && config.spawns.length > 0) {
@@ -539,15 +431,7 @@ export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclar
 	};
 }
 
-/** @internal Declared-access lint: in `DEV`, validate that every
- * component a system lists in `queries` is covered by `reads ∪ writes`. A query
- * term reads each listed component's presence and columns, so querying one the
- * system never declared read access to would throw at the first iteration
- * (`accessCheck`). This surfaces the drift between the two declarations at
- * registration instead. An `exclusive` system (full access, empty reads and
- * writes) is skipped, and so is a bare-function or two-argument overload,
- * which carries no `queries`. Pure,
- * throws `QUERY_ACCESS_UNDECLARED` on a violation, naming the offending ids. */
+/** @internal */
 export function _assertQueriesDeclared(config: SystemConfig): void {
 	const groups = config.queries;
 	if (groups === undefined || config.exclusive === true) return;
@@ -573,11 +457,7 @@ export function _assertQueriesDeclared(config: SystemConfig): void {
 	);
 }
 
-/** @internal, empty access declaration shared by the bare-fn and 2-arg
- * `registerSystem` overloads. Systems registered via those overloads
- * have no declared access and therefore fail any runtime check. Use the
- * config form when the system performs any ECS access. Not exported from
- * the package barrel, call sites should never spread this directly. */
+/** @internal */
 export const _INTERNAL_EMPTY_ACCESS: SystemAccessDeclaration = Object.freeze({
 	reads: Object.freeze<ComponentDef[]>([]),
 	writes: Object.freeze<ComponentDef[]>([]),
@@ -593,16 +473,7 @@ export const _INTERNAL_EMPTY_ACCESS: SystemAccessDeclaration = Object.freeze({
 	domainWrites: Object.freeze<AccessDomain[]>([])
 });
 
-/** @internal The config a bare-function registration produces. The access
- * surface is unannotated, so a component touch fails the runtime check. The
- * config form is how a system declares its per-system access.
- *
- * Footgun guard: a bare `SystemFn` is `(ctx, dt)`, arity
- * ≤ 2. A 3-param function here is almost certainly the `(q, ctx, dt)`
- * query form with its `queryFn` second arg forgotten, which would
- * otherwise silently bind `q := SystemContext`, `ctx := dt`, and
- * `dt := undefined` (a NaN trap on the first arithmetic). Fail fast
- * in `DEV` instead. Compiled out of production builds. */
+/** @internal */
 export function _createBareSystemConfig(fn: SystemFn): SystemConfig {
 	if (DEV && fn.length >= 3) {
 		throw new ECSError(
@@ -617,9 +488,7 @@ export function _createBareSystemConfig(fn: SystemFn): SystemConfig {
 	return { ..._INTERNAL_EMPTY_ACCESS, fn };
 }
 
-/** @internal DEV-only: refuse a config that can never run anything. `fn` is
- * optional only for a backend-executed system, so a config with neither `fn`
- * nor `backendHandle` is a registration the schedule can do nothing with. */
+/** @internal */
 export function _assertSystemRunnable(config: SystemConfig): void {
 	if (config.fn === undefined && config.backendHandle === undefined) {
 		throw new ECSError(
@@ -629,7 +498,8 @@ export function _assertSystemRunnable(config: SystemConfig): void {
 	}
 }
 
-/** @internal The members of a config, each one read a single time. */
+/** @internal */
+// contract: SYSTEM-11
 export function _readSystemConfig(
 	config: SystemConfig
 ): SystemConfig & Record<keyof SystemConfig, unknown> {
@@ -658,11 +528,7 @@ export function _readSystemConfig(
 	};
 }
 
-/** @internal Freeze one registration into the handle the schedule orders by.
- * The world owns the id counter and hands the next value in, so the descriptor
- * carries the same brand every other system id does. `self` is the caller's
- * config object, or `undefined` for a function alone. Cold path, one call per
- * registration. */
+/** @internal */
 export function _createSystemDescriptor(
 	config: SystemConfig,
 	self: object | undefined,

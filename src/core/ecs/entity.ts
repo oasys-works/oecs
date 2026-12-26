@@ -1,33 +1,8 @@
 /***
- * Entity. Packed generational ID (20-bit index | 11-bit generation).
+ * Entity ids. Packs a slot and its generation into one number, and holds the
+ * errors for an id that is not usable.
  *
- * Each entity ID encodes a slot index (low 20 bits, max ~1M entities)
- * and a generation counter (high 11 bits, max 2047). When an entity is
- * destroyed, its slot's generation increments. Subsequent lookups with
- * the old ID detect the stale generation and treat the entity as dead.
- *
- * Generations start at 1, so 0 and every other bare slot index name no
- * entity. A save from an older version can still hold generation 0.
- *
- * A slot supports 2046 destroy and recreate cycles (generations 1..2046)
- * before its counter is exhausted. On the final cycle the allocator
- * retires the slot (see `Store.destroyEntity`) instead of recycling
- * it, stamping the reserved RETIRED_GENERATION tombstone. Because that
- * value is never issued to a live handle, every stale handle to the
- * retired slot reads as dead, closing the ABA window where a wrapped
- * counter would otherwise let an old first-generation handle alias a new
- * occupant.
- *
- * The packed layout fits in 31 bits, so the sign bit is never set.
- * This means all bitwise results are positive, no unsigned coercion
- * needed, and signed right-shift extracts generation cleanly.
- *
- * Layout: [generation:11][index:20]
- *
- *   createEntityId(index, gen) → (gen << 20) | index
- *   getEntityIndex(id)         → id & 0xFFFFF
- *   getEntityGeneration(id)    → id >> 20
- *
+ * `entity_allocator.ts` issues the ids.
  ***/
 
 import { Brand, unsafeCast } from "../../type_primitives";
@@ -59,28 +34,18 @@ export interface ReadonlyEntityIDArray {
 	readonly length: number;
 }
 
+// contract: ENTITY-1
 export const INDEX_BITS = 20;
-export const INDEX_MASK = (1 << INDEX_BITS) - 1; // 0xFFFFF, 20-bit mask
-export const MAX_INDEX = INDEX_MASK; // 1,048,575
-export const GENERATION_BITS = TOTAL_PACKED_BITS - INDEX_BITS; // 11
-export const MAX_GENERATION = (1 << GENERATION_BITS) - 1; // 0x7FF (2047)
+export const INDEX_MASK = (1 << INDEX_BITS) - 1;
+export const MAX_INDEX = INDEX_MASK;
+export const GENERATION_BITS = TOTAL_PACKED_BITS - INDEX_BITS;
+export const MAX_GENERATION = (1 << GENERATION_BITS) - 1;
 
-// Top generation value is reserved as a tombstone, never issued to a live
-// handle. The slot allocator stamps it into a retired slot so that every
-// stale handle (which can only carry generations 0..MAX_GENERATION-1) fails
-// the `isAlive` generation check. Reserving it, rather than wrapping the
-// counter back to 0, is what closes the ABA stale-handle window,
-// and it stays in-range so SAB readers never see an out-of-range generation.
-export const RETIRED_GENERATION = MAX_GENERATION; // 0x7FF, tombstone, not issued
-// Highest generation actually handed out to a live entity (2046). A slot is
-// retired once its next generation would reach RETIRED_GENERATION.
-export const MAX_LIVE_GENERATION = MAX_GENERATION - 1; // 0x7FE (2046)
+// contract: ENTITY-2
+export const RETIRED_GENERATION = MAX_GENERATION;
+export const MAX_LIVE_GENERATION = MAX_GENERATION - 1;
 
-// Largest well-formed packed EntityID, every index and generation bit set
-// (generation MAX_GENERATION, index MAX_INDEX). The 31-bit layout's ceiling, so
-// the sign bit is never set. Bounds-check a decoded handle from semi-trusted bytes
-// (snapshot and postMessage) against this before it masks onto a slot index.
-export const MAX_ENTITY_ID = (MAX_GENERATION << INDEX_BITS) | MAX_INDEX; // 0x7FFFFFFF
+export const MAX_ENTITY_ID = (MAX_GENERATION << INDEX_BITS) | MAX_INDEX;
 
 export const createEntityId = (index: number, generation: number): EntityID => {
 	if (DEV) {
@@ -97,15 +62,13 @@ export const createEntityId = (index: number, generation: number): EntityID => {
 
 export const getEntityIndex = (id: StoredEntity): number => id & INDEX_MASK;
 
+// contract: ENTITY-1
 export const getEntityGeneration = (id: StoredEntity): number => (id as number) >> INDEX_BITS;
 
+// contract: ENTITY-1
 const isEntityIdShape = (id: unknown): boolean =>
 	((id as number) | 0) === id && (id as number) >= 0;
 
-/** Build the `ENTITY_NOT_ALIVE` error every dev-mode liveness guard throws:
- * names the failing operation, the packed id, and its decoded index and generation
- * so the user can see which handle went stale without decoding by hand.
- * `detail` appends op-specific context (e.g. the component being read). */
 export const entityNotAliveError = (op: string, id: EntityID, detail?: string): ECSError => {
 	if (!isEntityIdShape(id))
 		return new ECSError(
@@ -122,7 +85,6 @@ export const entityNotAliveError = (op: string, id: EntityID, detail?: string): 
 	);
 };
 
-/** For a dev-mode call that answers quietly for a dead entity. */
 export const assertEntityId = (op: string, id: StoredEntity): void => {
 	if (!isEntityIdShape(id)) throw entityNotAliveError(op, id as EntityID);
 };

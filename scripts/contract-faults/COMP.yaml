@@ -1,0 +1,280 @@
+COMP-1:
+  - file: src/core/ecs/archetype.ts
+    from: for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]] ?? 0;
+    to: for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]];
+  - file: src/core/ecs/archetype.ts
+    from: (bufs[offset + i] as Float64Array)[row] = values[names[i]] ?? 0;
+    to: (bufs[offset + i] as Float64Array)[row] = values[names[i]];
+  - file: src/core/ecs/archetype.ts
+    from: const v = values[names[i]] ?? 0;
+    to: const v = values[names[i]];
+  - file: src/core/ecs/sparse_store.ts
+    from: (cols[f] as Float64Array)[index] = values[names[f]] ?? 0;
+    to: (cols[f] as Float64Array)[index] = values[names[f]] as number;
+  - file: src/core/ecs/sparse_store.ts
+    from: this._staged[f] = values[names[f]] ?? 0;
+    to: this._staged[f] = values[names[f]] as number;
+  - file: src/core/ecs/ref.ts
+    from: if (cols === undefined || cols === EMPTY_COLS) throw error;
+    to: throw error;
+  - file: src/core/ecs/ref.ts
+    from: if (cols === undefined || cols === EMPTY_COLS) throw error;
+    to: |-
+      if (cols === undefined) throw error;
+      	if (cols === EMPTY_COLS) return {};
+  - file: src/core/ecs/ref.ts
+    from: if (cols[gid] === NO_COLUMN) continue;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: given[name] ?? 0
+    to: given[name]!
+  - file: src/core/ecs/store.ts
+    from: vals[name] ?? 0
+    to: vals[name]!
+  - file: src/core/ecs/store.ts
+    from: return this.readValues(def, valuesAfterThrow(values, error));
+    to: throw error;
+  - file: src/core/ecs/deferred_commands.ts
+    from: values[fields[f]] ?? 0
+    to: values[fields[f]]
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+      			return;
+    to: throw error;
+COMP-2:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this.readFields(componentId, values, 0);
+      		this.writeStaged(row, componentId, 0, tick);
+    to: |-
+      this.stageFields(row, componentId, values);
+      		this.changedTick[componentId] = tick;
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this._pos[index] >= 0 && this.fieldNames.length > 1) {
+    to: if (false) {
+  - file: src/core/ecs/archetype.ts
+    from: if (values !== undefined) this.stageFields(tail, added!, values);
+    to: |-
+      if (values !== undefined) queueMicrotask(() => {});
+      		if (values !== undefined) src.removeRow(srcRow, entityRows);
+      		if (values !== undefined) this.stageFields(tail, added!, values);
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		const staged = store.stageBundle(arch);
+      		for (let i = 0; i < items.length; i++) {
+      			const item = items[i] as BundleOrDef;
+      			store.stageBundleValues(arch, staged, bundleDef(item), bundleValues(item));
+      		}
+      		const e = store.commitBundle(arch, staged);
+    to: |
+      		const staged = store.stageBundle(arch);
+      		const e = store.commitBundle(arch, staged);
+      		for (let i = 0; i < items.length; i++) {
+      			const item = items[i] as BundleOrDef;
+      			store.stageBundleValues(arch, staged, bundleDef(item), bundleValues(item));
+      		}
+  - file: src/core/ecs/ecs.ts
+    from: "plain.push({ def, values: store.readValues(def, bundleValues(item)) });"
+    to: "plain.push({ def, values: bundleValues(item) });"
+  - file: src/core/ecs/store.ts
+    from: const entries = this._readEntries(items);
+    to: const entries = items;
+  - file: src/core/ecs/store.ts
+    from: |-
+      this._stageSparseRows(p, overrides);
+      		const id = this.spawn(p, overrides);
+    to: |-
+      const id = this.spawn(p, overrides);
+      		this._stageSparseRows(p, overrides);
+  - file: src/core/ecs/store.ts
+    from: |-
+      this._applyOverrides(arch, staged, 1, p, overrides);
+      		const id = this._allocEntity();
+    to: |-
+      const id = this._allocEntity();
+      		this._applyOverrides(arch, staged, 1, p, overrides);
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (placed && overrides !== undefined) this._applyOverrides(arch, start, count, p, overrides);
+      		if (p.sparse !== null) this._stageSparseRows(p, overrides);
+      		const out: EntityID[] = new Array(count);
+      		for (let i = 0; i < count; i++) {
+      			out[i] = this._allocEntity();
+      		}
+    to: |-
+      const out: EntityID[] = new Array(count);
+      		for (let i = 0; i < count; i++) {
+      			out[i] = this._allocEntity();
+      		}
+      		if (placed && overrides !== undefined) this._applyOverrides(arch, start, count, p, overrides);
+      		if (p.sparse !== null) this._stageSparseRows(p, overrides);
+  - file: src/core/ecs/store.ts
+    from: |-
+      const plain = this.readValues(def, values);
+      		this._archResolveAdd(currentArchetypeId, def.id);
+    to: |-
+      this._archResolveAdd(currentArchetypeId, def.id);
+      		const plain = this.readValues(def, values);
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (isSparseDef(def)) this._sparseStoreOf(def).stageValues(values ?? EMPTY_VALUES);
+      			if (dense.length > 0) this.addComponents(entityId, dense);
+    to: |-
+      void def, values;
+      			if (dense.length > 0) this.addComponents(entityId, dense);
+      			for (const { def, values } of entries)
+      				if (isSparseDef(def)) this._sparseStoreOf(def).stageValues(values ?? EMPTY_VALUES);
+  - file: src/core/ecs/store.ts
+    from: "this._archGraph.has(targetMask) ? entries : this._readEntries(entries)"
+    to: entries
+  - file: src/core/ecs/store.ts
+    from: |-
+      const plain = this.readValues(def, values);
+      		const tgt = this._batchTarget(srcArch, compId, true);
+    to: |-
+      const tgt = this._batchTarget(srcArch, compId, true);
+      		const plain = this.readValues(def, values);
+COMP-3:
+  - file: src/core/ecs/value_read.ts
+    from: if (valueReadDepth > 0) throw changedByGetterError(op);
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: if (!Object.is(now, copied)) throw changedByGetterError(op);
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      if (DEV) enterValues();
+      			for (let i = 0; i < names.length; i++) staged
+    to: for (let i = 0; i < names.length; i++) staged
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      if (DEV) enterValues();
+      			this._stageFields(row, componentId, values);
+    to: this._stageFields(row, componentId, values);
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      if (DEV) enterValues();
+      			this._writeValues(index, values);
+    to: this._writeValues(index, values);
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      if (DEV) enterValues();
+      			for (let f = 0; f < names.length; f++) this._staged
+    to: for (let f = 0; f < names.length; f++) this._staged
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this._stageFields(row, componentId, values);
+      			if (DEV) leaveValues();
+      		} catch (error) {
+      			if (DEV) leaveValues();
+    to: |-
+      this._stageFields(row, componentId, values);
+      			if (DEV) leaveValues();
+      		} catch (error) {
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (DEV) duringValues(() => this._writeOverrides(arch, start, count, p, overrides));
+      		else 
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (DEV) duringValues(() => this._readSparseRows(p, overrides));
+      		else 
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV) enterValues();
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV && placed) {
+    to: if (false) {
+  - file: src/core/ecs/deferred_commands.ts
+    from: if (DEV) enterValues();
+    to: ""
+COMP-4:
+  - file: src/core/store/descriptor.ts
+    from: COMPONENT_MASK_WORDS * 32;
+    to: COMPONENT_MASK_WORDS * 64;
+  - file: src/core/ecs/component_registry.ts
+    from: if (metas.length >= STORE_DESCRIPTOR_COMPONENT_LIMIT) {
+    to: if (metas.length > STORE_DESCRIPTOR_COMPONENT_LIMIT) {
+  - file: src/core/ecs/component_registry.ts
+    from: if (metas.length >= STORE_DESCRIPTOR_COMPONENT_LIMIT) {
+    to: if (metas.length >= STORE_DESCRIPTOR_COMPONENT_LIMIT - 1) {
+COMP-5:
+  - file: src/core/ecs/component_registry.ts
+    from: if (t === "f32" || t === "f64") {
+    to: if (t === "f64") {
+  - file: src/core/ecs/component_registry.ts
+    from: if (!deterministic) return;
+    to: return;
+  - file: src/core/ecs/store.ts
+    from: assertDeterministicFieldTypes(this._deterministic, fieldNames, fieldTypes, "sparse component");
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._sparseStores.push(
+    to: |-
+      assertDeterministicFieldTypes(this._deterministic, fieldNames, fieldTypes, "sparse component");
+      		this._sparseStores.push(
+  - file: src/plugins/relations/relation_service.ts
+    from: '[RELATION_TARGET_FIELD], ["f64"]'
+    to: '[RELATION_TARGET_FIELD], ["f32"]'
+COMP-6:
+  - file: src/core/ecs/component_registry.ts
+    from: |-
+      assertDeterministicFieldTypes(deterministic, fieldNames, fieldTypes, "component");
+      	const id = asComponentId(metas.length);
+    to: |-
+      const id = asComponentId(metas.length);
+      	if (deterministic) metas.push({} as ComponentMeta);
+      	assertDeterministicFieldTypes(deterministic, fieldNames, fieldTypes, "component");
+      	if (deterministic) metas.pop();
+  - file: src/core/ecs/store.ts
+    from: |-
+      assertDeterministicFieldTypes(this._deterministic, fieldNames, fieldTypes, "sparse component");
+      		return this._pushSparseStore<S>(fieldNames, fieldTypes, name);
+    to: |-
+      const def = this._pushSparseStore<S>(fieldNames, fieldTypes, name);
+      		assertDeterministicFieldTypes(this._deterministic, fieldNames, fieldTypes, "sparse component");
+      		return def;
+COMP-7:
+  - file: src/core/ecs/row_kinds.ts
+    from: |
+      		case Float32Array:
+      			(buf as Float32Array)[row] = v;
+      			return;
+    to: ""
+  - file: src/core/ecs/row_kinds.ts
+    from: |-
+      		case I16:
+      			(buf as Int16Array)[row] = v;
+      			return;
+      		case U16:
+    to: |-
+      		case I16:
+      		case U16:
+  - file: src/core/ecs/ref.ts
+    from: "((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int32Array)[this.__row] = v;"
+    to: "writeElemOf(DEV ? checkedCol(this, gid, name) : cols[gid], this.__row, v);"
+  - file: src/core/ecs/ref.ts
+    from: "return ((DEV ? checkedCol(this, gid, name) : cols[gid]) as Int8Array)[this.__row];"
+    to: "return readElemOf(DEV ? checkedCol(this, gid, name) : cols[gid], this.__row);"
+COMP-8:
+  - file: src/core/ecs/component_registry.ts
+    from: "const fieldIndex: Record<string, number> = Object.create(null);"
+    to: "const fieldIndex: Record<string, number> = {};"
+  - file: src/core/ecs/sparse_store.ts
+    from: "const fieldIndex: Record<string, number> = Object.create(null);"
+    to: "const fieldIndex: Record<string, number> = {};"
+  - file: src/core/ecs/ref.ts
+    from: "const ACCESSOR_PROTO: object = Object.create(null);"
+    to: "const ACCESSOR_PROTO: object = {};"
+  - file: src/core/ecs/ecs.ts
+    from: schema = Object.create(null) as Record<string, TypedArrayTag>;
+    to: schema = {};
+COMP-9:
+  - file: src/core/ecs/store.ts
+    from: |
+      				this._sparseStoreOf(def);
+    to: |+
+      				

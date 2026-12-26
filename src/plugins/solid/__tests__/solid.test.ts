@@ -129,6 +129,7 @@ describe("the set half", () => {
 });
 
 describe("a cell", () => {
+	// contract: SOLID-2
 	it("is one signal per row, made once and kept across a delete", () => {
 		const { world, Pos, run } = makeWorld();
 		world.startup();
@@ -155,6 +156,7 @@ describe("a cell", () => {
 		expect(view.cell(born)).toBe(held);
 	});
 
+	// contract: SOLID-12
 	it("refuses a value that is no id", () => {
 		const { world, Pos } = makeWorld();
 		const view = world.solid.component(Pos, (row) => row.field("x"));
@@ -163,6 +165,7 @@ describe("a cell", () => {
 		);
 	});
 
+	// contract: SOLID-3
 	it("hands its eq to the signal, and keeps an absent row away from it", () => {
 		const { world, Pos } = makeWorld();
 		const a = world.spawn();
@@ -213,6 +216,7 @@ describe("a cell", () => {
 });
 
 describe("the structural half", () => {
+	// contract: SOLID-1
 	it("adds a deferred spawn, drops a despawn, and skips an entity that did both", () => {
 		const { world, Pos, run } = makeWorld();
 		world.startup();
@@ -300,6 +304,7 @@ describe("archetype granularity", () => {
 		expect(project).toHaveBeenCalledTimes(3);
 	});
 
+	// contract: SOLID-4
 	it("projects nobody on the first quiet tick, whatever the plane already holds", () => {
 		// The seed publishes every member, so the baseline of a new view sits
 		// above every stamp the plane carries. A baseline of zero would project
@@ -323,6 +328,7 @@ describe("archetype granularity", () => {
 });
 
 describe("the Solid flush", () => {
+	// contract: SOLID-1
 	it("batches once per update whatever the number of views, and never without one", () => {
 		const { world, Pos, run } = makeWorld();
 		const Vel = world.registerComponent({ v: "f64" }, { name: "Vel" });
@@ -346,6 +352,7 @@ describe("the Solid flush", () => {
 });
 
 describe("two views on one component", () => {
+	// contract: SOLID-11
 	it("keeps the survivor publishing, and leaves no record behind once both are gone", () => {
 		const { world, Pos, query, run, tick } = makeWorld();
 		const a = world.spawn();
@@ -435,6 +442,7 @@ describe("coexistence with observers", () => {
 });
 
 describe("the singleton view", () => {
+	// contract: SOLID-9
 	it("follows its target, ignores another member, and resets when the target dies", () => {
 		const { world, Pos, run } = makeWorld();
 		const target = world.spawn();
@@ -463,6 +471,7 @@ describe("the singleton view", () => {
 });
 
 describe("a sparse definition", () => {
+	// contract: SOLID-10
 	it("is refused by name, because a cursor and the dense feed need a dense shape", () => {
 		const { world } = makeWorld();
 		const Cool = world.registerComponent({ v: "f64" }, { storage: "sparse" });

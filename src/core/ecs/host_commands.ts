@@ -1,32 +1,10 @@
 /**
- * Host → ECS write seam. The write-symmetric counterpart to the Solid
- * plugin's read side (`@oasys/oecs/solid`): a sanctioned path for
- * host and UI code, a level editor, a local sim's controls, dev tools, an
- * inspector, or (as one consumer among others) a server applying validated
- * commands, to mutate the world from outside the system schedule.
+ * Host commands. The way in which code outside the schedule changes a world.
  *
- * The shape, de-risked by a prototype (since removed, superseded by the shipped
- * seam + editor layer):
- *   - A host enqueues typed `HostCommand`s off-schedule. `enqueue` is pure. It
- *     only buffers. It can never touch the world from an arbitrary callback.
- *   - A blessed, `exclusive` command-apply system drains the queue at the
- *     schedule head (PRE_STARTUP for seed-time, PRE_UPDATE every frame) through
- *     one dispatch (`applyHostCommand`), issuing `SystemContext` deferred ops
- *     so every change lands at the existing phase-tail flush.
- *   - Observers then fire and the Solid plugin publishes at the settle point,
- *     and one commit per tick closes the loop.
- *
- * Why a queue and not direct mutation: structural safety (the deferred-flush
- * apply point is the same one systems use), and a reified command stream that a
- * tools layer can stack for undo and redo or log for record and replay, all of which
- * hold with or without a server. See `docs/api/host-write-seam.md`.
- *
- * `HostCommand` is plain data on purpose: it is the shared contract the SAB
- * `command_ring` codec (the second transport, `HostCommandDispatcher` +
- * `ring_*_codec`) decodes into and an editor or undo layer reifies, one
- * vocabulary, one `applyHostCommand` dispatch, regardless of transport. The
- * typed queue is the default for in-process hosts. The ring is the cross-thread
- * and wire path (the sim worker, later the server).
+ * `HostCommandQueue` holds the commands, and `HostCommandDispatcher` reads them from
+ * the command ring of the shared store. `installHostCommands` adds the systems that
+ * apply both through `applyHostCommand`. The editor plugin queues `HostEdit`s here,
+ * and `HostRecording` passes what happens to the recorder of `command_log.ts`.
  */
 import {
 	isSparseDef,
@@ -66,7 +44,6 @@ export interface SpawnEntry {
 	readonly values: FieldValues<ComponentSchema>;
 }
 
-/** Extracts the schema out of a `ComponentDef` handle. */
 type SchemaOf<D extends ComponentDef> = D extends ComponentDef<infer S> ? S : ComponentSchema;
 
 /** One schema-checked spawn entry: `values` is complete for its own def (see
@@ -139,7 +116,6 @@ export type HostCommand =
 			readonly relation: RelationDef;
 			readonly target: StoredEntity;
 	  }
-	/** Apply what is deferred, so the next command sees it. */
 	| { readonly kind: "flush" };
 
 /** The world as a {@link HostEdit} sees it when it applies. */
@@ -155,12 +131,14 @@ export class HostEditWorld {
 	}
 
 	/** Apply one plain command, and record it when the queue has a recorder. */
+	// contract: COMMAND-11
 	apply(cmd: HostCommand): void {
 		this._tap?.(cmd);
 		applyHostCommand(this._ctx, cmd);
 	}
 
 	/** @internal */
+	// contract: COMMAND-10, COMMAND-11
 	settle(): void {
 		if (this._store.hasPendingCommands) this.apply({ kind: "flush" });
 	}
@@ -251,7 +229,7 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 		assertEntityId(`host ${cmd.kind}`, cmd.eid);
 		if ("target" in cmd) assertEntityId(`host ${cmd.kind} target`, cmd.target);
 	}
-	// The sender cannot know what dies before the drain, so this is no mistake.
+	// contract: COMMAND-3
 	if (!ctx.isAlive(cmd.eid)) return undefined;
 	switch (cmd.kind) {
 		case "despawn":
@@ -264,6 +242,7 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 			ctx.commands.remove(cmd.eid, cmd.def);
 			return undefined;
 		case "set_field":
+			// contract: COMMAND-2, COMMAND-3
 			if (
 				!(isSparseDef(cmd.def)
 					? ctx.hasSparse(cmd.eid, cmd.def)
@@ -289,20 +268,18 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 			ctx.commands.enable(cmd.eid);
 			return undefined;
 		case "add_relation":
+			// contract: COMMAND-3
 			if (ctx.isAlive(cmd.target)) ctx.addRelation(cmd.eid, cmd.relation, cmd.target);
 			return undefined;
 		case "remove_relation":
 			ctx.removeRelation(cmd.eid, cmd.relation, cmd.target);
 			return undefined;
 		default:
-			// Exhaustiveness: a new HostCommand kind that misses a case here is a
-			// compile error (and a hard throw for a foreign or deserialized value),
-			// without this, an unhandled kind silently returned `undefined`.
+			// contract: ERROR-5
 			return assertNever(cmd, "HostCommand kind");
 	}
 }
 
-/** An entry of the queue that the simulation made. */
 export class SimulatedEntry implements HostEdit {
 	readonly kind = "edit";
 	readonly settled: boolean;
@@ -318,7 +295,7 @@ export class SimulatedEntry implements HostEdit {
 		const store = this._store;
 		const entry = this._entry;
 		const before = store.simulating;
-		// A callback of the entry queues for the side that queued the entry.
+		// contract: COMMAND-21
 		store.simulating = true;
 		try {
 			if (entry.kind === "edit") entry.run(world);
@@ -333,23 +310,20 @@ export class SimulatedEntry implements HostEdit {
 	}
 
 	drop(): void {
+		// contract: COMMAND-9
 		if (this._entry.kind === "edit") this._entry.drop();
 	}
 }
 
-/** The commands of one replayed update, or of the startup. */
 export interface ReplayFeed {
 	openDrain(): void;
-	/** The next command from outside, or `undefined` when the simulation is next
-	 * or when the drain is over. */
 	nextOutside(): HostCommand | undefined;
-	/** Compare a command of the simulation with the log. */
 	check(cmd: HostCommand): void;
-	/** Throw for a command that the log does not hold. */
 	readonly refuse: (cmd: HostCommand | HostEdit) => never;
 	closeDrain(): void;
 }
 
+// contract: COMMAND-9
 function dropEdits(dropped: readonly (HostCommand | HostEdit)[]): void {
 	for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
 }
@@ -370,14 +344,11 @@ export class HostCommandQueue {
 	private _pending: (HostCommand | HostEdit)[] = [];
 	private _batch: (HostCommand | HostEdit)[] = [];
 	private _next = 0;
-	/** Copies the values that a command carries. A caller's object can be a ref
-	 * into a row that moves before the drain. */
 	private _copyValues: CopyValues = (_def, values) => values;
-	/** The world whose simulation queues here, while a recorder or a replay
-	 * tells its commands from those of the host. */
 	private _tracked: Store | null = null;
 	private _replay: ReplayFeed | null = null;
 
+	// contract: COMMAND-1, COMMAND-21
 	private _put(entry: HostCommand | HostEdit): void {
 		const store = this._tracked;
 		this._pending.push(
@@ -420,6 +391,7 @@ export class HostCommandQueue {
 			kind: "add_component",
 			eid: entityId,
 			def: added,
+			// contract: COMMAND-4
 			values: this._copyValues(added, values)
 		});
 		return this;
@@ -476,21 +448,26 @@ export class HostCommandQueue {
 			this._put({
 				...cmd,
 				kind: "spawn",
+				// contract: COMMAND-4
 				components: this._copyEntries(cmd.components),
+				// contract: COMMAND-5
 				onSpawned: cmd.onSpawned?.bind(cmd)
 			});
 		else if (cmd.kind === "add_component")
 			this._put({
 				...cmd,
 				kind: "add_component",
+				// contract: COMMAND-5
 				eid: cmd.eid,
 				def: cmd.def,
+				// contract: COMMAND-4
 				values: this._copyValues(cmd.def, cmd.values)
 			});
 		else this._put(cmd);
 		return this;
 	}
 
+	// contract: COMMAND-4
 	private _copyEntries(entries: readonly SpawnEntry[]): SpawnEntry[] {
 		const copies: SpawnEntry[] = new Array(entries.length);
 		for (let i = 0; i < entries.length; i++) {
@@ -508,6 +485,7 @@ export class HostCommandQueue {
 	save(): () => void {
 		const saved = this._pending.slice();
 		const edits = saved.flatMap((cmd) => (cmd.kind === "edit" ? cmd.save() : []));
+		// contract: COMMAND-9, COMMAND-12
 		return () => {
 			const kept = new Set(saved);
 			const dropped = this._pending.filter((cmd) => !kept.has(cmd));
@@ -522,6 +500,7 @@ export class HostCommandQueue {
 	 * queued edits on a scene unload. Returns how many were dropped. Does not
 	 * touch commands already drained into the world. */
 	clear(): number {
+		// contract: COMMAND-8, COMMAND-9
 		const dropped = this._batch.slice(this._next).concat(this._pending);
 		this._pending.length = 0;
 		this._batch.length = this._next;
@@ -543,20 +522,20 @@ export class HostCommandQueue {
 	drain(ctx: SystemContext, tap?: (cmd: HostCommand) => void): number {
 		if (this._replay !== null) return this._drainReplay(ctx, this._replay, tap);
 		if (this._pending.length === 0 || this._batch.length > 0) return 0;
-		// Take the batch: a command's `onSpawned` could enqueue more, those run
-		// next drain, not this one (keeps a frame's commands within one tick).
+		// contract: COMMAND-6
 		const batch = this._pending;
 		this._pending = this._batch;
 		this._batch = batch;
 		let world: HostEditWorld | undefined;
 		try {
-			// `clear()` in a callback cuts the batch, so read the length each time.
+			// contract: COMMAND-8
 			while (this._next < batch.length) {
 				const cmd = batch[this._next];
 				if (cmd.kind === "edit") {
 					world ??= new HostEditWorld(ctx, tap);
-					// An observer can throw here, and the edit must still be in the queue.
+					// contract: COMMAND-10
 					if (cmd.settled) world.settle();
+					// contract: COMMAND-8
 					if (this._next >= batch.length) break;
 					this._next++;
 					cmd.run(world);
@@ -568,14 +547,13 @@ export class HostCommandQueue {
 			}
 			return this._next;
 		} finally {
+			// contract: COMMAND-7
 			if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
 			batch.length = 0;
 			this._next = 0;
 		}
 	}
 
-	/** The drain of a replay. The log gives the commands from outside, and the
-	 * simulation has queued its own again. */
 	private _drainReplay(
 		ctx: SystemContext,
 		feed: ReplayFeed,
@@ -584,9 +562,11 @@ export class HostCommandQueue {
 		if (this._batch.length > 0) return 0;
 		const store = ctx["_store"];
 		const { simulating } = store;
+		// contract: COMMAND-6
 		const batch = this._pending;
 		this._pending = this._batch;
 		this._batch = batch;
+		// contract: COMMAND-21
 		const world = new HostEditWorld(ctx, (cmd) => {
 			feed.check(cmd);
 			tap?.(cmd);
@@ -603,6 +583,7 @@ export class HostCommandQueue {
 				}
 				if (this._next >= batch.length) break;
 				const entry = batch[this._next];
+				// contract: COMMAND-22
 				if (!(entry instanceof SimulatedEntry)) throw feed.refuse(entry);
 				if (entry.settled) world.settle();
 				if (this._next >= batch.length) continue;
@@ -613,6 +594,7 @@ export class HostCommandQueue {
 			return outside + this._next;
 		} finally {
 			store.simulating = simulating;
+			// contract: COMMAND-7
 			this._pending = batch.splice(this._next).concat(this._pending);
 			batch.length = 0;
 			this._next = 0;
@@ -620,24 +602,9 @@ export class HostCommandQueue {
 	}
 }
 
-// ===========================================================================
-// SAB command_ring transport, the second transport.
-//
-// The typed `HostCommandQueue` above is the in-process transport. This is its
-// cross-thread and wire counterpart. A producer on another thread (the sim
-// worker, later the server applying validated commands) pushes opaque 15-byte
-// slots into the SAB `command_ring`, and the apply system drains them through
-// the same `applyHostCommand`. One opcode registry, one apply path, two
-// serializations. Do not fork the bus.
-// ===========================================================================
-
-/** Bytes of the payload region inside one `command_ring` slot (15). The slot's
- * leading byte is the opCode. `COMMAND_RING_SLOT_BYTES` (16) is the whole slot. */
 export const HOST_COMMAND_PAYLOAD_BYTES = COMMAND_RING_SLOT_BYTES - 1;
 
-/** Validate a ring opCode the way the SAB layer does everywhere. `0` is the
- * reserved empty-slot marker (`COMMAND_OP_EMPTY`) and can never carry a command,
- * so a code is a `u8` in `[1, 255]`. */
+// contract: RING-1
 function assertRingOpCode(opCode: number): void {
 	if (opCode === COMMAND_OP_EMPTY) {
 		throw new CommandRingError(
@@ -649,36 +616,19 @@ function assertRingOpCode(opCode: number): void {
 	}
 }
 
-/** Write an `EntityID` into the leading `u32` of a fresh 15-byte payload. The id
- * rides as a `u32` because an `EntityID` is a 31-bit packed handle (20-bit index
- * | 11-bit generation). It always fits, and packing it this way is what frees
- * room for an `f64` value within the 15-byte slot (the prototype's finding: a
- * naïve `(eid: f64, value: f64)` is 16 B and would not fit). */
 function encodeEid(eid: StoredEntity): Uint8Array {
 	const out = new Uint8Array(HOST_COMMAND_PAYLOAD_BYTES);
+	// contract: COMMAND-14
 	new DataView(out.buffer).setUint32(0, eid, true);
 	return out;
 }
 
-/** Read the leading `u32` of a payload back as an `EntityID`. */
 function decodeEid(payload: Uint8Array): EntityID {
 	const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-	// boundary: branded-ID bridging, a decoded `u32` is an `EntityID` handle.
+	// contract: COMMAND-14
 	return dv.getUint32(0, true) as EntityID;
 }
 
-/**
- * Ring codec for a `setField` on a fixed `(def, field)`. The component + field
- * are bound into the codec, not carried in the bytes, the consumer-owned-codec
- * rule (mirroring `command_dispatch`): the engine ships the mechanism, a
- * consumer's codec knows which component+field an opcode means.
- *
- *   Payload (15 B): `[ eid: u32 LE @0 ][ value: f64 LE @4 ][ _reserved: 3 B @12 ]`
- *
- * `value` rides as `f64`, which covers every numeric column type losslessly
- * within range. The trailing 3 bytes stay zero. Packing the id as `u32` makes
- * `setField` fit the 15-byte slot.
- */
 export function ringSetFieldCodec<S extends ComponentSchema>(
 	def: ComponentDef<S>,
 	field: string & keyof S
@@ -692,17 +642,17 @@ export function ringSetFieldCodec<S extends ComponentSchema>(
 			}
 			const out = new Uint8Array(HOST_COMMAND_PAYLOAD_BYTES);
 			const dv = new DataView(out.buffer);
+			// contract: COMMAND-14
 			dv.setUint32(0, cmd.eid, true);
 			dv.setFloat64(4, cmd.value, true);
 			return out;
 		},
 		decode(payload) {
+			// contract: COMMAND-14
 			const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
 			return {
 				kind: "set_field",
-				// boundary: branded-ID bridging, a decoded `u32` is an `EntityID` handle.
 				eid: dv.getUint32(0, true) as EntityID,
-				// schema-erased into the flat HostCommand union (the callable def is invariant in S).
 				def: def as ComponentDef,
 				field,
 				value: dv.getFloat64(4, true)
@@ -711,7 +661,6 @@ export function ringSetFieldCodec<S extends ComponentSchema>(
 	};
 }
 
-/** Ring codec for `despawn`, `[ eid: u32 LE @0 ]`, trailing 11 B reserved-zero. */
 export function ringDespawnCodec(): PayloadCodec<HostCommand> {
 	return {
 		encode(cmd) {
@@ -726,7 +675,6 @@ export function ringDespawnCodec(): PayloadCodec<HostCommand> {
 	};
 }
 
-/** Ring codec for `disable`, `[ eid: u32 LE @0 ]`, trailing 11 B reserved-zero. */
 export function ringDisableCodec(): PayloadCodec<HostCommand> {
 	return {
 		encode(cmd) {
@@ -741,7 +689,6 @@ export function ringDisableCodec(): PayloadCodec<HostCommand> {
 	};
 }
 
-/** Ring codec for `enable`, `[ eid: u32 LE @0 ]`, trailing 11 B reserved-zero. */
 export function ringEnableCodec(): PayloadCodec<HostCommand> {
 	return {
 		encode(cmd) {
@@ -756,13 +703,6 @@ export function ringEnableCodec(): PayloadCodec<HostCommand> {
 	};
 }
 
-/**
- * Ring codec for `removeComponent` of a fixed `def`, `[ eid: u32 LE @0 ]`, the
- * component bound into the codec (consumer-owned-codec rule). `spawn` and
- * `addComponent` are deliberately absent: they carry component field values
- * that don't fit the 15-byte slot generically, so they stay typed-transport-only
- * (the prototype's finding, the in-process queue has no width limit).
- */
 export function ringRemoveComponentCodec(def: ComponentDef): PayloadCodec<HostCommand> {
 	return {
 		encode(cmd) {
@@ -777,59 +717,25 @@ export function ringRemoveComponentCodec(def: ComponentDef): PayloadCodec<HostCo
 	};
 }
 
-/** A ctx-aware applier for one ring opcode: runs on the system `ctx` (which the
- * apply system holds) with the raw 15-byte payload. `tap`, when present, is the
- * record and replay hook, a generic, `onCommand`-bound applier decodes the
- * slot to a `HostCommand` and feeds it to `tap` before applying, so ring-sourced
- * commands land in the same log as typed-queue ones. A raw `on` applier (a
- * consumer's own non-`HostCommand` op, e.g. the game's `spawn_unit`) has no
- * `HostCommand` to surface and ignores `tap`. */
 export type RingCommandApplier = (
 	ctx: SystemContext,
 	payload: Uint8Array,
 	tap?: (cmd: HostCommand) => void
 ) => void;
 
-/**
- * Drains the SAB `command_ring` as the second host-command transport, dispatching
- * each opcode to a bound applier. Two binding styles:
- *
- *   - `onCommand(op, codec)`, decode the slot to a `HostCommand` and run it
- *     through the one `applyHostCommand` (the same dispatch the typed queue
- *     uses). This is the generic cross-thread and wire host-write path.
- *   - `on(op, applier)`, a raw ctx-aware handler for a consumer's own ring ops
- *     that aren't generic host commands (e.g. the game's `spawn_unit`, which runs
- *     a BFS placement + game spawn). Same drain, same ring: the "one bus".
- *
- * Opcodes + codecs are consumer-supplied, the engine ships the mechanism and the
- * `ring_*_codec` factories, never the opcode numbers (mirrors `command_dispatch`).
- *
- * Exactly one dispatcher should drain a given ring, a second drain would consume
- * the first's slots. The in-process apply system passes its dispatcher via
- * `installHostCommands({ ring })`. A system that owns a timing-coupled drain
- * point (e.g. `wave_spawn`, which must drain between the spatial-index build and
- * the flow-field rebuild) constructs one and calls `drain` itself.
- */
 export class HostCommandDispatcher {
 	private readonly _appliers = new Map<number, RingCommandApplier>();
 
-	/** Bind a raw ctx-aware applier to `opCode`. Re-binding replaces. */
 	on(opCode: number, applier: RingCommandApplier): this {
 		assertRingOpCode(opCode);
 		this._appliers.set(opCode, applier);
 		return this;
 	}
 
-	/** Unbind `opCode`. Returns whether a binding was removed. Subsequent
-	 * slots carrying it hit the unknown-opcode path. */
 	off(opCode: number): boolean {
 		return this._appliers.delete(opCode);
 	}
 
-	/** Bind a `HostCommand` codec to `opCode`: each matching slot is decoded and
-	 * run through `applyHostCommand`, the same dispatch the typed queue uses.
-	 * A drain-time `tap` (record and replay) sees the decoded command before it
-	 * applies, so ring-sourced commands share one log with the typed transport. */
 	onCommand(opCode: number, codec: PayloadCodec<HostCommand>): this {
 		return this.on(opCode, (ctx, payload, tap) => {
 			const cmd = codec.decode(payload);
@@ -838,11 +744,6 @@ export class HostCommandDispatcher {
 		});
 	}
 
-	/** Drain every pending slot, dispatching each to its bound applier. Unbound
-	 * opcodes are skipped (the read head still advances, matching
-	 * `drainCommandRing` and `CommandDispatcher`). Returns slots drained. `tap`,
-	 * when present, is forwarded to each applier as the record and replay hook.
-	 * Only an `onCommand`-bound (generic `HostCommand`) opcode surfaces to it. */
 	drain(
 		ctx: SystemContext,
 		view: DataView,
@@ -851,6 +752,7 @@ export class HostCommandDispatcher {
 	): number {
 		return drainCommandRing(view, ringOff, (opCode, payload) => {
 			const applier = this._appliers.get(opCode);
+			// contract: STORE-26
 			if (applier === undefined) return;
 			applier(ctx, payload, tap);
 		});
@@ -870,6 +772,7 @@ export class HostCommandDispatcher {
  * (both transports) is handed to `record`. A sink that also has the optional
  * methods hears of each update and each save of the world.
  */
+// contract: COMMAND-29
 export interface HostCommandSink {
 	/** Called at each drain of an update phase, before its commands. Several
 	 * drains in one update give the same `tick` and `dt`. */
@@ -903,7 +806,6 @@ interface LogPoint {
 	readonly loaded: Loaded;
 }
 
-/** Feeds one sink with the updates, the drains and the restores of a world. */
 export class HostRecording implements WorldWatch {
 	private readonly _points = new WeakMap<Uint8Array, LogPoint>();
 	private _loaded: Loaded;
@@ -918,9 +820,11 @@ export class HostRecording implements WorldWatch {
 	) {}
 
 	readonly tap = (cmd: HostCommand): void => {
+		// contract: COMMAND-21
 		this._sink.record(cmd, this._drain, this._store.simulating);
 	};
 
+	// contract: COMMAND-20
 	openDrain(): void {
 		this._drain++;
 	}
@@ -932,37 +836,42 @@ export class HostRecording implements WorldWatch {
 	}
 
 	updateBegan(tick: number, dt: number): void {
+		// contract: COMMAND-19
 		if (this._depth++ > 0) return;
 		this._drain = -1;
 		const loaded = this._loaded;
 		this._loaded = undefined;
+		// contract: COMMAND-18
 		this._sink.openUpdate?.(tick, dt, loaded);
 	}
 
 	updateEnded(ok: boolean): void {
+		// contract: COMMAND-19
 		if (--this._depth > 0) return;
 		this._started = true;
 		const { _sink: sink, _store: store } = this;
 		if (sink.closeUpdate === undefined) return;
 		let hash: number | undefined;
+		// contract: COMMAND-26
 		try {
 			if (store.deterministic) hash = store.stateHash();
 		} catch (error) {
-			// The error of an update that threw is on its way to the caller.
 			if (ok) throw error;
 		}
 		sink.closeUpdate(!ok, hash);
 	}
 
 	captured(save: Uint8Array): void {
+		// contract: COMMAND-25
 		if (this._depth > 0 || !this._started || this._sink.mark === undefined) return;
 		this._points.set(save, { back: this._sink.mark(), loaded: this._loaded });
 	}
 
 	restored(save: Uint8Array): void {
 		this._clearQueue();
-		// A save that is loaded before `startup()` is a part of the world that a replay gets.
+		// contract: COMMAND-25
 		if (!this._started) return;
+		// contract: COMMAND-23, COMMAND-24
 		const point = this._depth > 0 ? undefined : this._points.get(save);
 		this._loaded = point?.back() ? (point.loaded ?? "rewound") : "restored";
 	}
@@ -1001,7 +910,6 @@ export interface HostCommandsOptions {
 	readonly recorder?: HostCommandSink;
 }
 
-// queue → the apply-system descriptors its seam registered, for uninstall.
 const seamSystems = new WeakMap<HostCommandQueue, SystemDescriptor[]>();
 const seamSavers = new WeakMap<HostCommandQueue, () => void>();
 
@@ -1040,7 +948,7 @@ export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolea
 export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostCommandQueue {
 	const queue = new HostCommandQueue();
 	const store = ecs["_store"];
-	// A spread is the fast copy, and it misses what a prototype holds, as in a ref.
+	// contract: COMMAND-4
 	queue["_copyValues"] = (def, values) =>
 		!DEV && Object.getPrototypeOf(values) === Object.prototype
 			? { ...values }
@@ -1052,6 +960,7 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 	const recorder = opts?.recorder;
 	const recording =
 		recorder === undefined ? undefined : new HostRecording(store, recorder, () => queue.clear());
+	// contract: COMMAND-12
 	const offTransact = ecs.onTransact(() => {
 		const pending = queue.save();
 		const loaded = recording?.save();
@@ -1062,29 +971,21 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 			recorded?.();
 		};
 	});
+	// contract: COMMAND-13
 	const offRestore = ecs.onRestore(() => queue.clear());
 	seamSavers.set(queue, () => {
 		offTransact();
 		offRestore();
-		// A new list, so an update in progress still ends for each watch.
+		// contract: COMMAND-16
 		store.watches = store.watches.filter((watch) => watch !== recording);
 		queue["_tracked"] = null;
 	});
-	// The drain tap, or undefined for a tap-free drain. Stable across ticks, no
-	// per-tick allocation.
 	const tap = recording?.tap;
 	const schedules: readonly SchedulePhase[] = opts?.schedules ?? [
 		SCHEDULE.PRE_STARTUP,
 		SCHEDULE.PRE_UPDATE
 	];
-	// A recorder logs each tick's `ecs.update(dt)` so `replayCommandLog` can
-	// re-issue it. A fixed-loop drain receives the fixed timestep and not the
-	// host's variable update dt. Recording there would replay
-	// `update(fixedTimestep)` and diverge, because the fixed sub-step count
-	// changes and any system that integrates dt reads another value. That breaks
-	// the per-tick `stateHash` match which is replay fidelity. The refusal reads
-	// the loop and not the name, because `addPhase` can put a phase of any name
-	// in the fixed loop.
+	// contract: COMMAND-15
 	if (recorder !== undefined) {
 		for (const phase of schedules) {
 			if (phaseLoopOf(phase) !== "fixed") continue;
@@ -1095,56 +996,45 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 		}
 	}
 	if (recording !== undefined) {
+		// contract: COMMAND-16
 		store.watches = [...store.watches, recording];
 		queue["_tracked"] = store;
 	}
 	const drain = (ctx: SystemContext): void => {
-		// Both transports resolve to the same `applyHostCommand`: the typed
-		// in-process queue, then the SAB ring (cross-thread or wire) if bound.
-		// `tap` (the recorder, if any) observes each in apply order.
 		try {
+			// contract: COMMAND-1
 			queue.drain(ctx, tap);
 			if (ring !== undefined) {
 				const buffer = ecs.columnStore;
 				const ringOff = buffer.header.commandRingOff;
+				// contract: RING-2
 				if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, queue["_replay"]?.refuse ?? tap);
 			}
 		} catch (error) {
-			// The commands before the one that threw have left the queue, so
-			// apply them before the frame drops what is pending.
+			// contract: COMMAND-7
 			try {
 				ctx.flush();
-			} catch {
-				// The caller throws the error that came first.
-			}
+			} catch {}
 			throw error;
 		}
 	};
-	// One descriptor per phase: a descriptor can only be scheduled once, and we
-	// want the queue drained at the head of each listed phase. All share the one
-	// queue, so a command enqueued before startup drains at `PRE_STARTUP` and a
-	// command enqueued between ticks drains at the next `PRE_UPDATE`.
 	for (const label of schedules) {
 		const isUpdateDrain = phaseLoopOf(label) !== "startup";
 		const apply = ecs.registerSystem({
 			name: `${name}:${phaseNameOf(label)}`,
-			// `reads` and `writes` are required by `SystemConfig` but empty here: the
-			// apply system declares nothing because it mutates components not known
-			// at registration. Full world access: the host may queue mutations to
-			// anything. The deferred-flush apply point is unchanged, so structural
-			// safety holds. `exclusive` only waives the DEV access check.
 			reads: [],
 			writes: [],
+			// contract: ACCESS-2
 			exclusive: true,
 			fn:
 				recorder === undefined || recording === undefined
 					? drain
 					: (ctx, dt) => {
 							const { simulating } = store;
+							// contract: COMMAND-21
 							store.simulating = false;
 							recording.openDrain();
-							// A `STARTUP`-phase drain skips this, landing seed-time commands in
-							// the recorder's startup bucket.
+							// contract: COMMAND-29
 							if (isUpdateDrain) recorder.openTick(ctx.ecsTick, dt);
 							try {
 								drain(ctx);

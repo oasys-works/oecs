@@ -171,6 +171,7 @@ describe("SAFE-53 an order against a removed system", () => {
 		});
 	});
 
+	// contract: SYSTEM-3
 	it.each(["addSystems", "configureSet"])("from %s: quiet until a system is added", (from) => {
 		const { ecs, system, frame, warnings } = build();
 		const [old, render] = [system("move"), system("render")];

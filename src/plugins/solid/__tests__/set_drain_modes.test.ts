@@ -62,6 +62,7 @@ for (const scan of [false, true]) {
 		}
 
 		for (const take of ["despawn", "disable", "remove"] as const) {
+			// contract: CHANGE-9, SOLID-9
 			it(`drops an entity that the observer took away with ${take}`, () => {
 				const { world, P, first, other, cell, target, projected, set } = setup();
 				expect([cell(), target.value.x]).toEqual([1, 1]);

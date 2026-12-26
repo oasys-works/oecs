@@ -141,6 +141,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
 			expect([round(1), round(2)]).toEqual([ALL, ALL]);
 		});
 
+		// contract: OBSERVER-4
 		it.each([
 			["b0", "a0 a1 a2 b0 c0 c1 c2"],
 			["b1", "a0 a1 a2 b0 b1 c0 c1 c2"],
@@ -155,6 +156,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
 			expect([round(1), round(2)]).toEqual([first, second.join(" ")]);
 		});
 
+		// contract: OBSERVER-4
 		it("an observer that an earlier one disposes hears nothing in this round", () => {
 			const { round } = three(kind, (call, handles) => {
 				if (call === "a1") handles.b.dispose();
@@ -176,6 +178,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
 			expect([round(1), round(2)]).toEqual(["a0 a1 a2 b0", ""]);
 		});
 
+		// contract: OBSERVER-4, OBSERVER-5
 		it("an observer that disposes itself and throws takes nothing from the others", () => {
 			const { round, heard } = three(kind, (call, handles) => {
 				if (call !== "b0") return;
@@ -211,6 +214,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
 			});
 		};
 
+		// contract: OBSERVER-4
 		it("a new observer hears the next round first", () => {
 			expect(join({}, false)).toEqual(["a0 a1 a2", "a0 a1 a2 n0 n1 n2"]);
 		});
@@ -232,6 +236,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
 describe("dispose() during a round, across components and callbacks", () => {
 	const SETS = ["onSet by archetype", "onSet by entity", "onSet of a sparse component"];
 
+	// contract: OBSERVER-4
 	it.each(SETS.flatMap((from) => SETS.map((to) => [from, to])))(
 		"%s adds an observer of %s, which waits for the next round",
 		(from, to) => {
@@ -288,6 +293,7 @@ describe("dispose() during a round, across components and callbacks", () => {
 		}
 	);
 
+	// contract: OBSERVER-3
 	it.each([
 		["remove", true],
 		["remove", false],

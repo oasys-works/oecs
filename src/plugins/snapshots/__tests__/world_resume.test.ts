@@ -130,6 +130,7 @@ function step(w: World, i: number): void {
 }
 
 describe("resume framing + host-state serialization", () => {
+	// contract: RESTORE-2
 	it("round-trips host-state (free-list order preserved)", () => {
 		const hs: HostState = {
 			tick: 42,
@@ -151,6 +152,7 @@ describe("resume framing + host-state serialization", () => {
 		expect(() => parseHostState(bytes.slice(0, bytes.length - 12))).toThrow(ECSRestoreError);
 	});
 
+	// contract: RESTORE-2
 	it("refuses an accumulator that is not a time", () => {
 		for (const accumulator of [NaN, -1, Infinity]) {
 			const bytes = serializeHostState({
@@ -165,6 +167,7 @@ describe("resume framing + host-state serialization", () => {
 		}
 	});
 
+	// contract: SAVE-5
 	it("round-trips the combined frame", () => {
 		const dense = new Uint8Array([1, 2, 3]);
 		const sparse = new Uint8Array([4, 5]);
@@ -178,6 +181,7 @@ describe("resume framing + host-state serialization", () => {
 		expect([...s.storage!]).toEqual([10, 11]);
 	});
 
+	// contract: SAVE-5
 	it("reads a legacy version 1 frame, whose five-word header has no storage section", () => {
 		const header = 20;
 		const v1 = new Uint8Array(header + 3 + 2 + 1);
@@ -207,6 +211,7 @@ describe("resume framing + host-state serialization", () => {
 		expect(parseStorageSections(serializeStorageSections([]))).toEqual([]);
 	});
 
+	// contract: RESTORE-2
 	it("refuses a storage section that is truncated, padded or holds a damaged name", () => {
 		const good = serializeStorageSections([{ name: "aos", bytes: new Uint8Array([1, 2]) }]);
 		// One byte short of the data the entry declares.
@@ -232,6 +237,7 @@ describe("resume framing + host-state serialization", () => {
 		expect(() => unframeWorldSnapshot(bogus)).toThrow(ECSRestoreError);
 	});
 
+	// contract: RESTORE-2
 	it("rejects a frame with trailing bytes", () => {
 		const framed = frameWorldSnapshot(
 			new Uint8Array([1]),
@@ -281,6 +287,7 @@ describe("restore, mount + reconstruction", () => {
 		}
 	});
 
+	// contract: SAVE-2
 	it("restores a frame whose dense section carries the version the 0.5 line wrote", () => {
 		// Every version 0 store sat at byte 0, so its offsets are offsets from the
 		// header, which is what the current version reads. Its archetype descriptor
@@ -387,6 +394,7 @@ describe("restore, fails closed", () => {
 		expectRejectedLeavesIntact(other, snap, ECSRestoreError);
 	});
 
+	// contract: RESTORE-4
 	it("rejects a snapshot whose entity-index capacity differs, target intact", () => {
 		// Identical registration + dense layout, but a larger entity budget → a
 		// larger entity-index capacity. The capacity guard reads it from the

@@ -1,37 +1,11 @@
 /***
- * The worker pool: one persistent set of workers, one `Atomics` barrier, and
- * the join that stamps what the kernels wrote.
+ * The worker pool. It starts the threads, sends them kernels and runs one pass at
+ * a time.
  *
- * The workers start once. A frame writes the job into the control buffer, bumps
- * the epoch, wakes every worker and parks on the done word. `postMessage` is
- * far slower than that, and a parked worker never runs a message callback
- * anyway, so nothing but the job crosses during a frame.
- *
- * The host wakes once for each pass. The worker that carries the done count to
- * the worker count is the only one that notifies. The release side still wakes
- * every worker, and that side grows with the worker count.
- *
- * The host parks, and that is the structural guarantee. Nothing else runs on
- * the main thread while `Atomics.wait` blocks it, so no spawn, no despawn and
- * no grow can overlap a pass. A grow relocates columns with no change to the
- * buffer reference and a swap-remove moves rows with no signal at all, so a
- * worker that ran beside either would write into abandoned bytes or visit a row
- * twice. The engine gives the guarantee by construction and not by a lock.
- *
- * The park has one hole and `joinTimeoutMs` closes it. A kernel that throws is
- * caught in the worker and reported through the failed word. A worker that dies
- * outright, or spins, reports nothing and never adds to the done word. So the
- * host waits with a deadline, fails the pass, and answers every later dispatch
- * with false until `detach`.
- *
- * A worker that missed the join can still write. So the failed pass ends every
- * thread, and waits until each one is gone. A thread that doesn't go, or that
- * the runtime can't report on, keeps the bytes it knows, and the world moves
- * its columns to new ones.
- *
- * The main thread computes no plan. Each worker derives its own row range from
- * the published row counts, its index and the worker count, with the same
- * integer arithmetic. There is one source of truth and it is deterministic.
+ * `index.ts` makes one for a world and gives it to the schedule as its route.
+ * `plan.ts` builds the plan that a pass runs, `protocol.ts` holds the words and the
+ * messages that the pool shares with a worker, and `worker_loop.ts` is the other
+ * side.
  ***/
 
 import { COMPONENT_MASK_WORDS } from "../../core/store/vendored_abi/abi";
@@ -62,25 +36,13 @@ import {
 	type WorkerStart
 } from "./protocol";
 
-/** What the pool needs from the world, and nothing more. */
 export interface PoolWorld {
-	/** The `WebAssembly.Memory` on the wasm backing, the `SharedArrayBuffer` on
-	 * the shared backing. The two grow differently and the worker survives both,
-	 * which is why the memory itself travels and not its current buffer. */
 	readonly store: SharedArrayBuffer | WebAssembly.Memory;
 	readonly storeBase: number;
-	/** Tell the store that a component's row ticks changed outside the dirty
-	 * list, so the next entity-level drain scans the plane. */
 	noteScan(componentId: number): void;
-	/** Move the columns of these archetypes, and never use their old bytes again.
-	 * Throws when the backing has no room. */
 	leaveColumns(archetypes: readonly Archetype[]): void;
-	/** The plan of every parallel system that the world holds now. */
 	plans(): ReadonlySet<ParallelPlan>;
-	/** Every worker holds its kernels, so the schedule may run on the pool. */
 	started(pool: WorkerPool): void;
-	/** The pool has stopped, so the world drops it and the schedule goes back to
-	 * the sequential path. */
 	released(): void;
 }
 
@@ -96,8 +58,6 @@ export interface PoolWorld {
  */
 export const DEFAULT_JOIN_TIMEOUT_MS = 30_000;
 
-/** How long a failed pass waits for its threads to end before it moves the
- * columns. Node ends a thread within this, unless one built-in call runs longer. */
 const THREAD_END_MS = 100;
 
 export interface AttachWorkersOptions {
@@ -136,17 +96,6 @@ export interface AttachWorkersOptions {
 	readonly stackBytes?: number;
 }
 
-/**
- * Check `stackBytes` and hand the worker the value, or 0 when the caller named
- * none.
- *
- * The worker cannot report a named fault, because it cannot import the error
- * codes, so a value the caller controls is checked here where the message can
- * carry one. A span too small for the value it names is a fact of the module,
- * and only the worker knows it, so that one still fails at kernel load.
- *
- * Cold path.
- */
 function resolveStackBytes(given: number | undefined): number {
 	if (given === undefined) return 0;
 	if (!Number.isInteger(given) || given < 1) {
@@ -170,28 +119,15 @@ function resolveStackBytes(given: number | undefined): number {
 	return given;
 }
 
-/** One runtime's worker, behind the two calls the pool makes. */
 interface PoolWorker {
 	post(message: HostMessage): void;
-	/** Resolve on the next reply of `type`, and on the matching `slot` when one
-	 * is given. */
 	expect(type: WorkerReply["type"], slot?: number): Promise<WorkerReply>;
-	/** End the thread, and answer every reply that is still expected with an
-	 * error. */
 	terminate(): Promise<unknown>;
-	/** Whether the thread has ended, as far as a blocked host can see.
-	 * `undefined` when this runtime can't tell. */
 	ended(): boolean | undefined;
 }
 
-/** `starting` lasts until every worker is ready. `failed` is the state a join
- * timeout leaves. A worker that missed its join may still be running somewhere,
- * so nothing may release it again. The pool answers every later dispatch with
- * false, the schedule runs the sequential body, and `detach` is the only way
- * out. */
 type PoolState = "starting" | "idle" | "running" | "failed" | "detached";
 
-/** Every `attach` that a `detach` stopped rejects with this. */
 function attachStopped(): ECSError {
 	return new ECSError(
 		ECS_ERROR.WORKERS_DETACHED,
@@ -199,9 +135,7 @@ function attachStopped(): ECSError {
 	);
 }
 
-/** Whether this host can block on `Atomics.wait`. A browser main thread refuses
- * it, every other supported host allows it. The probe compares against a value
- * the word does not hold, so it returns at once when it is allowed at all. */
+// contract: WORKER-3
 function hostCanPark(): boolean {
 	try {
 		const probe = new Int32Array(new SharedArrayBuffer(4));
@@ -224,20 +158,7 @@ function defaultWorkerCount(): number {
 	return Math.max(1, Math.floor(reported) - 1);
 }
 
-/**
- * Where the worker entry lives, given where this module landed.
- *
- * The build emits this plugin one directory below the package entry, and the
- * worker beside that entry, with the same variant and format suffixes:
- * `plugins/workers.js` and `worker.js`, `plugins/workers.development.cjs` and
- * `worker.development.cjs`. So the entry is the parent directory's `worker`
- * file, carrying this module's own suffixes.
- *
- * This holds for the package as it ships, and it does not survive a bundler. A
- * bundler renames the chunk this module lands in and drops the worker entry,
- * because nothing static names it. An app that bundles the package passes
- * `workerUrl`.
- */
+// contract: WORKER-32
 function defaultWorkerUrl(): URL {
 	const self = new URL(import.meta.url);
 	const path = self.pathname;
@@ -250,8 +171,6 @@ function defaultWorkerUrl(): URL {
 	return self;
 }
 
-/** Route replies to whoever is waiting for them. One queue per reply kind keeps
- * a kernel ack from resolving a yield wait. */
 class ReplyRouter {
 	private readonly _waiting: Map<string, ((reply: WorkerReply) => void)[]> = new Map();
 	private readonly _arrived: Map<string, WorkerReply[]> = new Map();
@@ -264,14 +183,12 @@ class ReplyRouter {
 			waiters.shift()!(reply);
 			return;
 		}
-		// A reply can beat its wait, because the host posts and then awaits.
 		const queue = this._arrived.get(key);
 		if (queue === undefined) this._arrived.set(key, [reply]);
 		else queue.push(reply);
 	}
 
-	/** A worker that died answers nothing. Without this every wait outstanding
-	 * on it would sit there for the life of the process. */
+	// contract: WORKER-33
 	public fail(error: string): void {
 		this._failure = error;
 		for (const waiters of this._waiting.values()) {
@@ -296,21 +213,20 @@ class ReplyRouter {
 type NodeThreads = Awaited<ReturnType<typeof loadNodeThreads>>;
 type NodeWorker = InstanceType<NodeThreads["Worker"]>;
 
-/** Node reports an idle time of -1 once a thread has left its last script, and
- * it does so while the host is blocked. Deno has no such call, and Bun prints a
- * warning for it. */
+// contract: WORKER-28
 function loopTime(worker: NodeWorker): { idle: number; active: number } | undefined {
 	if (typeof process.versions.bun === "string") return undefined;
 	return worker.performance?.eventLoopUtilization?.();
 }
 
 function startNodeWorker(threads: NodeThreads, url: URL | string, start: WorkerStart): PoolWorker {
+	// contract: WORKER-7
 	const worker = new threads.Worker(url as URL, { workerData: start });
 	const router = new ReplyRouter();
 	let exited = false;
 	let reports = false;
 	worker.on("message", (reply: WorkerReply) => {
-		// Node gives the time only if it was read once while the thread ran.
+		// contract: WORKER-28
 		if (reply.type === "ready") reports = (loopTime(worker)?.active ?? 0) > 0;
 		router.deliver(reply);
 	});
@@ -325,7 +241,7 @@ function startNodeWorker(threads: NodeThreads, url: URL | string, start: WorkerS
 			router.fail("the pool ended it");
 			return worker.terminate();
 		},
-		// Deno emits `exit` for a thread that runs on, so the event alone proves nothing.
+		// contract: WORKER-28
 		ended: () => (reports ? exited || loopTime(worker)?.idle === -1 : undefined)
 	};
 }
@@ -336,13 +252,7 @@ function startBrowserWorker(url: URL | string, start: WorkerStart): PoolWorker {
 	worker.addEventListener("message", (event: MessageEvent) =>
 		router.deliver(event.data as WorkerReply)
 	);
-	// A worker whose script does not load answers nothing at all, and the
-	// browser reports it here. Without this the attach waits for a `ready`
-	// that never comes, which is a hang and not a fault.
-	//
-	// A script that fails to fetch raises a plain `Event`, not an
-	// `ErrorEvent`, so there is no message to read. Only a script that threw
-	// while it ran carries one. The URL is the fact worth reporting either way.
+	// contract: WORKER-33
 	worker.addEventListener("error", (event: Event) => {
 		const thrown = (event as ErrorEvent).message;
 		router.fail(
@@ -351,6 +261,7 @@ function startBrowserWorker(url: URL | string, start: WorkerStart): PoolWorker {
 				: `the script at '${String(url)}' did not load`
 		);
 	});
+	// contract: WORKER-7
 	worker.postMessage(start);
 	return {
 		post: (message) => worker.postMessage(message),
@@ -379,9 +290,7 @@ export class WorkerPool {
 	private _state: PoolState = "starting";
 	private _epoch = 0;
 	private _nextSlot = 0;
-	/** Slots of kernels whose systems are gone. */
 	private readonly _freeSlots: number[] = [];
-	/** The plan whose kernel the workers were asked for last, until it is ready. */
 	private _loading: ParallelPlan | null = null;
 	private _skipLoad: () => void = () => {};
 	private _pending: ParallelPlan[] = [];
@@ -426,8 +335,7 @@ export class WorkerPool {
 		return pool;
 	}
 
-	/** @internal Check the options and make a pool with no threads yet, so that
-	 * the world holds it before the first await. */
+	/** @internal */
 	public static prepare(world: PoolWorld, options?: AttachWorkersOptions): WorkerPool {
 		if (!hostCanPark()) {
 			throw new ECSError(
@@ -466,8 +374,7 @@ export class WorkerPool {
 		return new WorkerPool(world, url, starts, control, joinTimeoutMs);
 	}
 
-	/** @internal A start that fails, or that a `detach` stops, rejects after its
-	 * last thread has ended. A live worker thread keeps a process alive. */
+	/** @internal */
 	public async start(): Promise<void> {
 		try {
 			await this._start();
@@ -481,6 +388,7 @@ export class WorkerPool {
 	private async _start(): Promise<void> {
 		const url = this._url;
 		const threads = usesNodeWorkers() ? await loadNodeThreads() : null;
+		// contract: WORKER-18
 		if (this._stopped()) throw attachStopped();
 		for (const start of this._starts) {
 			this._workers.push(
@@ -488,6 +396,7 @@ export class WorkerPool {
 			);
 		}
 		const ready = await Promise.all(this._workers.map((worker) => worker.expect("ready")));
+		// contract: WORKER-18
 		if (this._stopped()) throw attachStopped();
 		for (let i = 0; i < ready.length; i++) {
 			const error = ready[i].error;
@@ -500,16 +409,14 @@ export class WorkerPool {
 
 		this._state = "idle";
 		for (const plan of this._world.plans()) this._pending.push(plan);
-		// Kicked even with nothing pending, so the pool always ends up parked on
-		// the barrier. A pool left in the message loop would take a later kernel
-		// without a yield, and the yield path would then never run in a world that
-		// declared no parallel system before the attach.
 		this._kick();
+		// contract: WORKER-20
 		let settled;
 		do {
 			settled = this._syncing;
 			await settled;
 		} while (settled !== this._syncing);
+		// contract: WORKER-18
 		if (this._stopped()) throw attachStopped();
 		this._world.started(this);
 	}
@@ -520,7 +427,7 @@ export class WorkerPool {
 
 	/** Take one kernel. The system runs `fn` until every worker holds it. */
 	public register(plan: ParallelPlan): void {
-		// A pool that is starting reads every plan of the world when its workers are ready.
+		// contract: WORKER-20
 		if (this._state !== "idle" && this._state !== "running") return;
 		this._pending.push(plan);
 		this._kick();
@@ -529,9 +436,12 @@ export class WorkerPool {
 	/** Let go of one kernel, because its system is gone. The workers keep it
 	 * until another one takes its slot. */
 	public release(plan: ParallelPlan): void {
+		// contract: WORKER-22
 		if (plan.ready) this._freeSlots.push(plan.slot);
+		// contract: WORKER-23
 		plan.ready = false;
 		plan.slot = -1;
+		// contract: WORKER-21
 		if (this._loading === plan) this._skipLoad();
 	}
 
@@ -546,17 +456,18 @@ export class WorkerPool {
 	}
 
 	private async _sync(): Promise<void> {
-		// A failed pool holds a worker that never answered its join. A yield
-		// would wait on that same worker, so nothing releases it again.
 		if (this._state !== "idle" && this._state !== "running") return;
 		const pending = this._pending;
 		this._pending = [];
+		// contract: WORKER-6
 		if (pending.length > 0 && this._state === "running") await this._park();
 		for (const plan of pending) {
 			if (this._stopped()) return;
+			// contract: WORKER-21
 			if (!this._world.plans().has(plan)) continue;
 			const replies = await this._load(plan);
 			if (this._stopped()) return;
+			// contract: WORKER-21
 			if (!this._world.plans().has(plan)) continue;
 			for (let i = 0; i < replies.length; i++) {
 				const error = replies[i].error;
@@ -573,8 +484,6 @@ export class WorkerPool {
 		this._resume();
 	}
 
-	/** The answer of every worker. A module can load for ever, so this ends early,
-	 * with no answers, when the system goes. */
 	private _load(plan: ParallelPlan): Promise<readonly WorkerReply[]> {
 		const slot = this._freeSlots.pop() ?? this._nextSlot++;
 		plan.slot = slot;
@@ -595,16 +504,15 @@ export class WorkerPool {
 		const skipped = new Promise<readonly WorkerReply[]>((resolve) => {
 			this._skipLoad = () => {
 				resolve([]);
-				// A late answer names this slot, so no other kernel gets it before.
+				// contract: WORKER-22
 				void answered.then(() => this._freeSlots.push(slot));
 			};
 		});
 		this._loading = plan;
+		// contract: WORKER-21
 		return Promise.race([answered, skipped]);
 	}
 
-	/** Release every worker out of the barrier loop, so each can take a message
-	 * again. A parked worker runs no message callback. */
 	private async _park(): Promise<void> {
 		this._state = "idle";
 		const ctl = this._ctl;
@@ -638,9 +546,7 @@ export class WorkerPool {
 	 */
 	public run(plan: ParallelPlan, ctx: SystemContext, deltaTime: number, runTick: number): boolean {
 		if (!plan.ready || this._state !== "running") return false;
-		// A backend and a worker both read `row_count` and `enabled_count` out of
-		// the descriptors, and those are copies. The store gates the walk on a
-		// dirty flag, so a clean world pays one flag read for each dispatch.
+		// contract: BACKEND-2
 		ctx.publishRowCounts();
 		if (plan.query.entityCount < plan.minRows) return false;
 
@@ -658,28 +564,20 @@ export class WorkerPool {
 		ctl[CTL_HAS_ANY_OF] = anyOf === null ? 0 : 1;
 		this._ctlF64[CTL_DT] = deltaTime;
 		Atomics.store(ctl, CTL_KERNEL, plan.slot);
+		// contract: WORKER-4
 		Atomics.store(ctl, CTL_EPOCH, ++this._epoch);
 		Atomics.notify(ctl, CTL_EPOCH);
 
 		const expected = this._workers.length;
-		// The deadline spans the whole pass, not one wait, because a spurious
-		// wake would otherwise restart the budget on every loop.
-		//
-		// One worker notifies the done word. It is the one whose add carried the
-		// count to `expected`. So this loop parks once for a pass that every
-		// worker finishes.
-		//
-		// The re-read above the park still earns its place. An early worker can
-		// finish before the host reaches the wait. The compare inside
-		// `Atomics.wait` is what keeps the host off a stale value.
+		// contract: WORKER-26
 		const deadline = performance.now() + this._joinTimeoutMs;
 		for (;;) {
+			// contract: WORKER-1
 			const done = Atomics.load(ctl, CTL_DONE);
 			if (done === expected) break;
 			const left = deadline - performance.now();
 			if (left <= 0) {
-				// The pass wrote rows before it stalled, and the join is the only
-				// place that reports them. Stamping too much is the safe direction.
+				// contract: WORKER-24
 				this._stamp(plan, runTick);
 				const danger = this._cutOff(plan);
 				throw new ECSError(
@@ -690,6 +588,7 @@ export class WorkerPool {
 			Atomics.wait(ctl, CTL_DONE, done, left);
 		}
 
+		// contract: WORKER-24
 		this._stamp(plan, runTick);
 
 		const failed = Atomics.load(ctl, CTL_FAILED);
@@ -702,21 +601,7 @@ export class WorkerPool {
 		return true;
 	}
 
-	/**
-	 * Stamp what the pass changed.
-	 *
-	 * The row tick plane and the dirty lists are main-thread JS, so the join does
-	 * this and not the workers. `columnGroupMut` makes the same archetype stamp a
-	 * system body makes, which is why that logic is not written twice here.
-	 *
-	 * The row ticks follow the same shape a chunk loop takes when it reads
-	 * `cols.ticksMut`: fill the plane, then tell the store to scan it. Without the
-	 * fill an entity-level `onSet` observer would see nothing, because the
-	 * archetype stamp alone carries no row.
-	 *
-	 * Coarse on purpose: a parallel system reports every row of every matched
-	 * archetype as changed. A finer stamp is open.
-	 */
+	// contract: WORKER-24
 	private _stamp(plan: ParallelPlan, runTick: number): void {
 		const archetypes = plan.query.archetypes as unknown as readonly Archetype[];
 		const writes = plan.writes;
@@ -730,29 +615,28 @@ export class WorkerPool {
 				if (ticks !== undefined) ticks.fill(runTick, 0, archetype.enabledCount);
 			}
 		}
+		// contract: CHANGE-10
 		for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id as number);
 	}
 
-	/** Make sure that no worker of a failed pass changes the world any more.
-	 * Returns what the caller has to know when that isn't possible. */
+	// contract: WORKER-27
 	private _cutOff(plan: ParallelPlan): string {
+		// contract: WORKER-26
 		this._state = "failed";
 		void this._endThreads();
 		if (this._waitForThreads(THREAD_END_MS)) return "";
-		// A write, and not a store: with the worker's own write after its bind, it
-		// puts every bind that a kernel uses before the move.
+		// contract: WORKER-29
 		Atomics.or(this._ctl, CTL_MOVED, 1);
 		try {
 			this._world.leaveColumns(plan.query.archetypes as unknown as readonly Archetype[]);
 			return "";
 		} catch (error) {
+			// contract: WORKER-31
 			if (this._waitForThreads(this._joinTimeoutMs)) return "";
 			return ` That worker may still write to the world, because its columns could not move: ${String(error).replace(/\.$/, "")}. Don't use this world until that thread has ended. In Node, workers.detach() waits for it.`;
 		}
 	}
 
-	/** Block until every thread has ended. False when one runs on, or when the
-	 * runtime can't tell. */
 	private _waitForThreads(ms: number): boolean {
 		const sleep = new Int32Array(new SharedArrayBuffer(4));
 		const deadline = performance.now() + ms;
@@ -778,6 +662,7 @@ export class WorkerPool {
 	 * so no stop job is written for it.
 	 */
 	public detach(): Promise<void> {
+		// contract: WORKER-17
 		this._detaching ??= this._detach();
 		return this._detaching;
 	}
@@ -786,7 +671,7 @@ export class WorkerPool {
 		const running = this._state === "running";
 		this._state = "detached";
 		this._pending.length = 0;
-		// A kernel that would not load already surfaced through `settled`.
+		// contract: WORKER-19
 		this._syncing.catch(() => {});
 		if (running) {
 			const ctl = this._ctl;
@@ -794,7 +679,9 @@ export class WorkerPool {
 			Atomics.store(ctl, CTL_EPOCH, ++this._epoch);
 			Atomics.notify(ctl, CTL_EPOCH);
 		}
+		// contract: WORKER-17
 		await this._endThreads();
+		// contract: WORKER-23
 		for (const plan of this._world.plans()) {
 			plan.ready = false;
 			plan.slot = -1;

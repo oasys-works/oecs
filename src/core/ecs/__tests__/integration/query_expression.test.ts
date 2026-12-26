@@ -61,6 +61,7 @@ describe("archetype expression combinators", () => {
 		expect(collect(w.query(Tag).where(or(A, B)))).toEqual([ab, justA, justB].sort((x, y) => x - y));
 	});
 
+	// contract: QUERY-13
 	it("not drops an archetype that holds any operand", () => {
 		const { w, A, B, Tag } = fixture();
 		w.spawnBundle(Tag, A, B);
@@ -122,6 +123,7 @@ describe("archetype expression combinators", () => {
 		expect(collect(w.query(Tag).where(not(Hidden))).length).toBe(1);
 	});
 
+	// contract: QUERY-5
 	it("composes with and, not, or and optional, in either order", () => {
 		const { w, A, B, C, Tag } = fixture();
 		const Dead = w.registerComponent({ v: "i32" }, { name: "Dead" });
@@ -162,6 +164,7 @@ describe("archetype expression combinators", () => {
 		expect(not(A).name).toBe("not(A)");
 	});
 
+	// contract: QUERY-14
 	it("takes the identity of its algebra on an empty operand list", () => {
 		const { w, A, Tag } = fixture();
 		const a = w.spawnBundle(Tag, A);

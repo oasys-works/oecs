@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
+import { Store } from "../../store";
 import { SCHEDULE } from "../../phase";
 import { openAccess } from "../test_helpers";
 
@@ -8,6 +9,7 @@ describe("Change Detection", () => {
 	// Tick basics
 	//=========================================================
 
+	// contract: CHANGE-1
 	it("getColumnMut (mutable) sets _changedTick on archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -167,6 +169,7 @@ describe("Change Detection", () => {
 		expect(oneWriteOnce(true)).toEqual([0, 1]);
 	});
 
+	// contract: PHASE-7
 	it("changed() reports a write once when the writer runs after the reader", () => {
 		// The write on frame 1 lands after the reader ran, so the reader sees it
 		// on frame 2, and never again.
@@ -229,6 +232,7 @@ describe("Change Detection", () => {
 	// Structural transitions tick destination
 	//=========================================================
 
+	// contract: CHANGE-2
 	it("structural transition ticks all components on destination archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -283,5 +287,58 @@ describe("Change Detection", () => {
 			checked = true;
 		}
 		expect(checked).toBe(true);
+	});
+});
+
+describe("the lists of archetypes behind change detection", () => {
+	// contract: CHANGE-2
+	it("a spawn from a template and a batch add mark every component of the archetype", () => {
+		const s = new Store();
+		const Pos = s.registerComponent({ x: "f64" });
+		const Vel = s.registerComponent({ v: "f64" });
+		const Tag = s.registerComponent({});
+		s.changeTick = 5;
+		const ecs = new ECS();
+		const P = ecs.registerComponent({ x: "f64" });
+		const Q = ecs.registerComponent({ y: "f64" });
+		ecs["_store"].changeTick = 5;
+		const [a] = ecs.spawnMany(ecs.template(P({ x: 1 }), Q({ y: 1 })), 3);
+		const spawned = ecs["_store"].getEntityArchetype(a);
+		expect([spawned.changedTick[P.id], spawned.changedTick[Q.id]]).toEqual([5, 5]);
+		ecs["_store"].changeTick = 6;
+		ecs.spawn(ecs.template(P({ x: 1 }), Q({ y: 1 })));
+		expect([spawned.changedTick[P.id], spawned.changedTick[Q.id]]).toEqual([6, 6]);
+
+		const e = s.createEntity();
+		s.addComponents(e, [
+			{ def: Pos, values: { x: 1 } },
+			{ def: Vel, values: { v: 1 } }
+		]);
+		s.changeTick = 9;
+		s.batchAddComponent(s.getEntityArchetype(e).id, Tag);
+		const moved = s.getEntityArchetype(e);
+		expect([moved.changedTick[Pos.id], moved.changedTick[Vel.id]]).toEqual([9, 9]);
+	});
+
+	// contract: ARCH-3
+	it("a callback that makes an archetype does not make the walk repeat one", () => {
+		const s = new Store();
+		const Pos = s.registerComponent({ x: "f64" });
+		const tags = [s.registerComponent({}), s.registerComponent({}), s.registerComponent({})];
+		const make = (...own: typeof tags) => {
+			const e = s.createEntity();
+			s.addComponent(e, Pos, { x: 1 });
+			for (const tag of own) s.addComponent(e, tag);
+		};
+		make(tags[1]);
+		const seen: number[] = [];
+		s.forEachChangedArchetype(Pos.id, -1, (arch) => {
+			seen.push(arch.id);
+			if (seen.length > 1) return;
+			make(tags[0]);
+			make(tags[2]);
+			make(...tags);
+		});
+		expect(seen).toEqual([...new Set(seen)]);
 	});
 });

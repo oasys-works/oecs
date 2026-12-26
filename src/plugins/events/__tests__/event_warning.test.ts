@@ -12,6 +12,7 @@ const emitting = (from = 0) => {
 };
 
 describe.skipIf(!DEV)("the warning about events that are gone", () => {
+	// contract: EVENT-20
 	it("names the system and the event, and says what to do, once", () => {
 		const w = emitting();
 		const { runs } = w.reader(PHASE.UPDATE, (now) => now % 4 === 1, "damage");
@@ -25,6 +26,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		]);
 	});
 
+	// contract: EVENT-20
 	it("comes for each system, and for each event", () => {
 		const w = emitting();
 		w.system(PHASE.PRE_UPDATE, (ctx) => ctx.emit(w.L, { n: 1 }));
@@ -43,6 +45,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		]);
 	});
 
+	// contract: EVENT-20
 	it("names the host", () => {
 		const w = emitting();
 		w.ecs.startup();
@@ -61,6 +64,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		]);
 	});
 
+	// contract: EVENT-20
 	it("counts steps for a system in the fixed loop", () => {
 		const w = ruleWorld();
 		let step = 0;
@@ -88,6 +92,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		expect(w.warnings.length).toBe(1);
 	});
 
+	// contract: EVENT-20
 	it.each([
 		["the step before the save", 2, 0],
 		["the step after the restore", 1, 1]
@@ -146,6 +151,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		};
 	};
 
+	// contract: EVENT-19
 	it.each([
 		["with no transact", () => {}],
 		["with a transact that throws and skips them", (w: ReturnType<typeof readers>) => w.undone()],
@@ -182,6 +188,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 		}
 	});
 
+	// contract: EVENT-20
 	it("doesn't come for what went away before a load of a save that doesn't fit", () => {
 		const save = ruleWorld().ecs.snapshots.capture();
 		const w = readers();
@@ -212,6 +219,7 @@ describe.skipIf(!DEV)("the warning about events that are gone", () => {
 
 	/** The world emits in each update after update `from`. */
 	const silent = (name: string, run: (w: RuleWorld) => void, from = 0) =>
+		// contract: EVENT-20
 		it(`doesn't come for ${name}`, () => {
 			const w = emitting(from);
 			run(w);

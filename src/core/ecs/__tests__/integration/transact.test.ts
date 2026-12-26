@@ -212,6 +212,7 @@ function lockstepWorld(seed: number, float: boolean) {
 
 describe("transact: a world that fails and retries equals a world that never failed", () => {
 	for (const float of [false, true]) {
+		// contract: RELATION-12, RESTORE-13, ROW-6, QUERY-10, DEFER-15
 		it(`random faults in every frame, ${float ? "float" : "integer"} columns`, () => {
 			let failures = 0;
 			for (let seed = 1; seed <= 25; seed++) {
@@ -267,6 +268,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(got).toBe(boom);
 	});
 
+	// contract: RESTORE-13, RESTORE-16
 	it("a fixed step that throws and is retried counts once", () => {
 		const world = base();
 		const P = world.registerComponent({ x: "i32" });
@@ -286,6 +288,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(world.fixedAlpha).toBe(0.5);
 	});
 
+	// contract: STORE-22
 	it("a memory cap hit inside a flush leaves no partial batch", () => {
 		const world = ECS.create({
 			memory: { columnCapacity: 64, maxBytes: 4 << 20 },
@@ -363,6 +366,7 @@ describe("transact: what a failed frame gives back", () => {
 		}
 
 		for (const name of Object.keys(backings) as (keyof typeof backings)[]) {
+			// contract: RESTORE-14
 			it(`is free for the next frame, ${name}`, () => {
 				const clean = cappedWorld(backings[name]());
 				expect(clean.frame("normal")).toBe("no throw");
@@ -397,6 +401,7 @@ describe("transact: what a failed frame gives back", () => {
 			expect(frame("normal")).toBe("no throw");
 		});
 
+		// contract: RESTORE-15
 		it("a listener of the layout hears that the columns moved", () => {
 			const { world, frame } = cappedWorld("heap");
 			let calls = 0;
@@ -419,6 +424,7 @@ describe("transact: what a failed frame gives back", () => {
 		});
 	});
 
+	// contract: COMMAND-12
 	it("host commands stay queued, and the recorder logs the frame once", () => {
 		const build = (recorder?: HostCommandRecorder) => {
 			const world = base({ deterministic: true });
@@ -472,6 +478,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(world.resources.get(Bag).items).toEqual([1, 2]);
 	});
 
+	// contract: RESOURCE-2
 	it("a resource that the frame removed or registered goes back", () => {
 		const world = base();
 		const Old = resourceKey<number>("old");
@@ -488,6 +495,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(world.resources.has(Fresh)).toBe(false);
 	});
 
+	// contract: RESTORE-13
 	it("the bytes of a consumer region go back, across a grow", () => {
 		const world = base({
 			memory: { columnCapacity: 4 },
@@ -512,6 +520,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(world.entityCount).toBe(0);
 	});
 
+	// contract: RESTORE-13
 	it("a plugin store with capture goes back", () => {
 		let held = [1];
 		const world = ECS.create({
@@ -539,6 +548,7 @@ describe("transact: what a failed frame gives back", () => {
 		expect(held).toEqual([1]);
 	});
 
+	// contract: RESTORE-15
 	it("a restore hook that throws reports both errors, and the world is back", () => {
 		const world = base();
 		const P = world.registerComponent({ x: "i32" });
@@ -589,6 +599,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		return { world, late };
 	}
 
+	// contract: CHANGE-5
 	it("onSet on an entity, past the length where the list becomes a scan", () => {
 		const { world, late } = lateWorld();
 		const P = world.registerComponent({ x: "i32" });
@@ -616,6 +627,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		expect(seen).toEqual(ids);
 	});
 
+	// contract: CHANGE-5
 	it("onSet on an archetype", () => {
 		const { world, late } = lateWorld();
 		const P = world.registerComponent({ x: "i32" });
@@ -636,6 +648,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		expect(fired).toBe(2);
 	});
 
+	// contract: CHANGE-5
 	it("onSet on a sparse component, and only for the write that stayed", () => {
 		const { world, late } = lateWorld();
 		const S = world.registerComponent({ s: "i32" }, { storage: "sparse" });
@@ -679,6 +692,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		expect(after.findIndex((byte, i) => byte !== before[i])).toBe(-1);
 	});
 
+	// contract: COMMAND-12
 	it("the recorder keeps what a plain update of the same tick logged", () => {
 		const world = base({ deterministic: true });
 		const P = world.registerComponent({ x: "i32" });
@@ -700,11 +714,13 @@ describe("transact: a change that a failed frame already reported is reported ag
 });
 
 describe("transact: what it refuses", () => {
+	// contract: PLUGIN-4
 	it("a world without the snapshots plugin names the plugin", () => {
 		const world = new ECS() as unknown as { transact(dt: number): void };
 		expect(code(() => world.transact(0))).toBe(ECS_ERROR.PLUGIN_NOT_INSTALLED);
 	});
 
+	// contract: RESTORE-6
 	it("a plugin store with no capture, before the frame runs", () => {
 		let ran = false;
 		const world = ECS.create({
@@ -725,6 +741,7 @@ describe("transact: what it refuses", () => {
 		expect(ran).toBe(false);
 	});
 
+	// contract: RESTORE-16
 	it("a transaction inside a transaction of the same world", () => {
 		const world = base();
 		let inner: unknown;

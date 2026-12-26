@@ -1,43 +1,20 @@
 /**
- * World snapshot and resume framing, and host-state serialization.
+ * The frame of a world save, its host state and its storage section. Everything is
+ * little-endian.
  *
- * `Store.snapshot()` and `Store.restore()` mount a captured world back onto a
- * live, ticking `Store` ("rewind a running world and keep ticking"). A full
- * snapshot is six sections:
+ * Frame, with the lengths in the order of the sections:
+ *   [u32 magic][u32 version][u32 length x 6]
+ *   [dense][sparse][host][storage][order][events]
+ * Host state:
+ *   [u32 tick][u32 highWater][u32 aliveCount]
+ *   [u32 freeCount][u32 slot x freeCount]
+ *   [u32 archCount][(u32 id, u32 length, u32 enabledCount) x archCount]
+ *   [u32 nextTick][f64 accumulator]
+ * Storage section:
+ *   [u32 count] then, per store, [u32 nameLen][name utf-8][u32 dataLen][data]
  *
- *   1. **dense**, the store column bytes (`columnStoreBytesView`): every
- *      component column, the entity-index region (generations, archetype and row
- *      per slot, plus the high-water `length` header), and the layout
- *      descriptors. The section starts at the store's header and every offset
- *      inside it is relative, so it carries no store base. A world at one base
- *      therefore mounts a world captured at another.
- *   2. **sparse**, out-of-identity components + relations (`snapshotSparse`).
- *   3. **host-state**, the host-side bookkeeping the SAB does not carry: the
- *      world tick, the entity recycle free-list (in live LIFO order. There is no
- *      byte source for it, and its order is load-bearing for byte-identical
- *      resume, see below), the alive count, and per-archetype `length` and
- *      `enabledCount` (the SAB descriptor omits these for tag-only archetypes,
- *      so the capture takes them for every archetype uniformly).
- *   4. **storage**, one named entry for each plugin store. A version 1
- *      frame has no such section.
- *   5. **order**, the visit order that `visit_order.ts` writes. Frames before
- *      version 4 have no such section.
- *   6. **events**, the waiting events and the position of each reader, which
- *      `saved_events.ts` writes. Frames before version 5 have no such section.
- *
- * **Why serialize the free-list rather than rescan it.** A scan of the restored
- * entity-index region recovers the *set* of recycled slots but not the *order*
- * they sit on the recycle stack, that order is pure destroy history with no byte
- * source. The order is load-bearing: a post-resume `spawn` reuses the stack top,
- * and the index it draws feeds the canonical-ordered sparse `stateHash` fold (and
- * the whole-SAB `columnStoreStateHash` via the entity-index region). A different
- * reuse order means a diverged hash on the first post-resume spawn that touches
- * a sparse store or relation. Serializing the list costs a small block off the
- * tick path, and it keeps the runtime LIFO allocator untouched while making
- * resume exact.
- *
- * This module holds only the *pure* framing and serialization. `dense_rows.ts`
- * reads and checks the dense section, and `snapshot_service.ts` loads it.
+ * `snapshot_service.ts` fills the frame and loads it. The other sections have their
+ * layouts in `dense_rows.ts`, `saved_events.ts` and `visit_order.ts`.
  */
 
 import {
@@ -46,33 +23,18 @@ import {
 	type HostState
 } from "../../core/ecs/snapshot";
 
-/** Magic for the combined world-snapshot frame (`"WRS0"` little-endian). Distinct
- * from the SAB `STORE_MAGIC` so a bare dense snapshot fed to `restore` is
- * rejected with a clear error instead of being mis-parsed as a combined frame. */
+// contract: SAVE-5
 export const WORLD_SNAPSHOT_MAGIC = 0x30535257;
 
-// `ECSRestoreError` lives in `utils/error.ts` and is re-exported here.
-// The store's restore-time host-row rebuild throws it, and a value import of
-// this module from the store would pin the framing and serialization code into
-// every world, including one that installs no snapshot plugin.
 import { ECSRestoreError } from "../../core/ecs/utils/error";
 export { ECSRestoreError };
 
-// The frame version and the host-state shapes are the core's, because `Store`
-// rebuilds its rows from a `HostState` and the root entry reports the version.
 export { ECS_SNAPSHOT_VERSION };
 export type { ArchetypeRowState, HostState };
 
 const U32 = 4;
 const F64 = 8;
 
-/** Serialize host-state to a self-contained little-endian byte buffer. Layout:
- *
- *   [u32 tick][u32 highWater][u32 alive_count]
- *   [u32 freeCount][u32 free_index × freeCount]
- *   [u32 archCount][(u32 id, u32 length, u32 enabled_count) × archCount]
- *   [u32 nextTick][f64 accumulator]
- */
 export function serializeHostState(hs: HostState): Uint8Array {
 	const freeCount = hs.freeIndices.length;
 	const archCount = hs.archetypeRows.length;
@@ -101,9 +63,6 @@ export function serializeHostState(hs: HostState): Uint8Array {
 	return out;
 }
 
-/** Parse host-state bytes produced by `serializeHostState`. Throws
- * `ECSRestoreError` on truncation or a trailing-byte (non-canonical) buffer.
- * Frames before version 3 carry no clock, so `hasClock` is false for them. */
 export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const end = bytes.byteLength;
@@ -136,17 +95,20 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 		archetypeRows[i] = { archetypeId, length, enabledCount };
 	}
 	const clock = { nextTick: tick + 1, accumulator: 0 };
+	// contract: SAVE-5
 	if (hasClock) {
 		clock.nextTick = get();
 		need(F64);
 		clock.accumulator = view.getFloat64(off, true);
 		off += F64;
+		// contract: RESTORE-2
 		if (!(clock.accumulator >= 0) || clock.accumulator === Infinity) {
 			throw new ECSRestoreError(
 				`host-state holds an accumulator of ${clock.accumulator}, which is not a time`
 			);
 		}
 	}
+	// contract: RESTORE-2
 	if (off !== end) {
 		throw new ECSRestoreError(
 			`host-state has ${end - off} trailing bytes after its last field (not a canonical encoding)`
@@ -155,11 +117,6 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	return { tick, entityHighWater, entityAliveCount, freeIndices, archetypeRows, clock };
 }
 
-/** Assemble the combined world-snapshot frame from its six sections. Layout:
- *
- *   [u32 magic][u32 version][u32 denseLen][u32 sparseLen][u32 hostLen][u32 storageLen][u32 orderLen][u32 eventsLen]
- *   [dense][sparse][host][storage][order][events]
- */
 export function frameWorldSnapshot(
 	dense: Uint8Array,
 	sparse: Uint8Array,
@@ -183,31 +140,21 @@ export function frameWorldSnapshot(
 	return out;
 }
 
-/** The frame version with no storage section and a five-word header. */
 export const LEGACY_ECS_SNAPSHOT_VERSION = 1;
-/** The frame version whose host state has no clock. */
 export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
-/** The frame version with no visit-order section and a six-word header. */
 export const ORDERLESS_ECS_SNAPSHOT_VERSION = 3;
-/** The frame version with no events section and a seven-word header. */
 export const EVENTLESS_ECS_SNAPSHOT_VERSION = 4;
 
-/** The sections of a combined frame, as zero-copy subviews over `bytes`.
- * `storage` is `null` for a version 1 frame. */
 export interface WorldSnapshotSections {
 	readonly dense: Uint8Array;
 	readonly sparse: Uint8Array;
 	readonly host: Uint8Array;
 	readonly storage: Uint8Array | null;
-	/** `null` for a frame with no visit order. */
 	readonly order: Uint8Array | null;
-	/** `null` for a frame of a world without the events plugin. */
 	readonly events: Uint8Array | null;
 	readonly hasClock: boolean;
 }
 
-/** Split a combined frame back into its sections. Validates magic, version, and
- * an exact (no trailing bytes) frame. Throws `ECSRestoreError` otherwise. */
 export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const legacyHeader = U32 * 5;
 	if (bytes.byteLength < legacyHeader) {
@@ -237,6 +184,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 			`incompatible world-snapshot version: snapshot=${version}, build=${ECS_SNAPSHOT_VERSION}`
 		);
 	}
+	// contract: SAVE-5
 	const legacy = version === LEGACY_ECS_SNAPSHOT_VERSION;
 	const ordered = version > ORDERLESS_ECS_SNAPSHOT_VERSION;
 	const hasEvents = version > EVENTLESS_ECS_SNAPSHOT_VERSION;
@@ -253,6 +201,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const orderLen = ordered ? view.getUint32(24, true) : 0;
 	const eventsLen = hasEvents ? view.getUint32(28, true) : 0;
 	const total = header + denseLen + sparseLen + hostLen + storageLen + orderLen + eventsLen;
+	// contract: RESTORE-2
 	if (total !== bytes.byteLength) {
 		throw new ECSRestoreError(
 			`world-snapshot frame mismatch: header declares ${header}+${denseLen}+${sparseLen}+` +
@@ -284,21 +233,15 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	};
 }
 
-/** One section of a plugin store, as a subview over the frame. */
 export interface StorageSection {
 	readonly name: string;
 	readonly bytes: Uint8Array;
 }
 
 const utf8Encoder = new TextEncoder();
-// `fatal`, so a damaged name refuses.
+// contract: RESTORE-2
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-/** Serialize the plugin stores' sections. Layout:
- *
- *   [u32 count] then, per store, [u32 nameLen][name utf-8][u32 dataLen][data]
- *
- * In registration order. */
 export function serializeStorageSections(sections: readonly StorageSection[]): Uint8Array {
 	const names = sections.map((s) => utf8Encoder.encode(s.name));
 	let len = U32;
@@ -321,8 +264,7 @@ export function serializeStorageSections(sections: readonly StorageSection[]): U
 	return out;
 }
 
-/** Parse the storage section into subviews over `bytes`. Throws
- * `ECSRestoreError` on a bad length or trailing bytes. */
+// contract: RESTORE-2
 export function parseStorageSections(bytes: Uint8Array): StorageSection[] {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const need = (at: number, n: number, what: string): void => {

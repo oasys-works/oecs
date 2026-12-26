@@ -254,6 +254,7 @@ describe("updateField", () => {
 });
 
 describe("spawn override explicit-undefined skip", () => {
+	// contract: SPAWN-2
 	it("keeps the template default instead of writing NaN", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent({ x: "f64", y: "f64" } as const);
@@ -265,6 +266,7 @@ describe("spawn override explicit-undefined skip", () => {
 });
 
 describe("addComponent bundle overload", () => {
+	// contract: COMP-1
 	it("accepts a callable-def bundle and zero-fills omitted fields", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent({ x: "f64", y: "f64" } as const);

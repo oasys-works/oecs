@@ -102,6 +102,7 @@ function withWait<T>(replacement: (real: Int32Wait) => Int32Wait, frame: () => T
 }
 
 describe("the host park", () => {
+	// contract: WORKER-2
 	it("wakes once for a pass, not once for each worker", async () => {
 		const world = staggeredWorld();
 		pools.push(await world.ecs.workers.attach({ count: WORKERS, workerUrl: WORKER_URL }));
@@ -122,6 +123,7 @@ describe("the host park", () => {
 		expect(wakes).toBe(1);
 	});
 
+	// contract: WORKER-1
 	it("re-reads the count after a wake that carries no worker", async () => {
 		const world = staggeredWorld();
 		pools.push(await world.ecs.workers.attach({ count: WORKERS, workerUrl: WORKER_URL }));

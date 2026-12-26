@@ -1,7 +1,9 @@
 /**
- * Gives a store new archetypes, longer columns and more entity slots with one
- * request to the allocator. So a refusal comes before the first write, and it
- * leaves the store as it was.
+ * Resize. It gives a store new archetypes, more rows and more entity slots in one
+ * step.
+ *
+ * `../ecs/store.ts` calls it for a world. It runs `extend.ts`, `grow.ts` and
+ * `grow_index.ts` in place, or moves the whole store with `layout_ops.ts`.
  */
 
 import type { BufferAllocator } from "./allocator";
@@ -21,17 +23,13 @@ import { claimTail, columnsSpan, reallocAndRepublish, type ArchetypeGrowSpec } f
 
 export interface ResizePlan {
 	readonly newArchetypes: readonly ArchetypeSpec[];
-	/** The archetypes that get more rows, and no other ones. */
 	readonly grown: readonly ArchetypeGrowSpec[];
-	/** The new count of entity slots, or 0 to keep the entity index. */
 	readonly indexCapacity: number;
-	/** Every archetype with its live rows, for a store that has to move as a whole. */
 	readonly existing: () => readonly ArchetypeGrowSpec[];
 }
 
 export interface ResizeResult {
 	readonly store: ColumnStore;
-	/** False when every archetype needs `refreshViews`, and not only the grown ones. */
 	readonly viewsPreserved: boolean;
 }
 
@@ -59,6 +57,7 @@ export function resizeColumnStore(
 		});
 	}
 	specs.push(...plan.newArchetypes);
+	// contract: STORE-16
 	const rows = new Map(plan.existing().map((spec) => [spec.archetypeId, spec.rowCount]));
 	const { store } = reallocAndRepublish(old, specs, rows, allocator, plan.indexCapacity);
 	return { store, viewsPreserved: false };
@@ -70,6 +69,7 @@ function hasDescriptorRoom(
 ): boolean {
 	let bytes = old._usedDescriptorBytes ?? usedDescriptorBytes(old.archetypes);
 	for (const { columns } of newArchetypes) bytes += archetypeDescriptorBytes(columns.length);
+	// contract: STORE-14
 	return bytes <= old._regionBytes;
 }
 
@@ -78,6 +78,7 @@ function resizeInPlace(
 	{ newArchetypes, grown, indexCapacity }: ResizePlan,
 	allocator: BufferAllocator
 ): ColumnStore {
+	// contract: STORE-9
 	const columns = [
 		...newArchetypes.map((spec) => ({
 			rowCapacity: spec.rowCapacity,
@@ -89,11 +90,12 @@ function resizeInPlace(
 		}))
 	];
 	const indexSpan = indexCapacity > 0 ? indexSpanFrom(indexCapacity) : (end: number) => end;
+	// contract: STORE-5
 	const { from, grownBuffer, newView } = claimTail(old, (cursor) =>
 		indexSpan(columnsSpan(cursor, columns))
 	);
 
-	// The steps below take the claimed bytes in order.
+	// contract: STORE-9
 	newView.setUint32(STORE_HEADER_OFFSETS.capacity, from, true);
 	const claimed: ColumnStoreInternal = {
 		...old,

@@ -147,6 +147,7 @@ describe("Destruction during system execution", () => {
 		}
 	});
 
+	// contract: DEFER-1
 	it("destroy in sys1, sys2 still sees entity (deferred), dead after update completes", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);

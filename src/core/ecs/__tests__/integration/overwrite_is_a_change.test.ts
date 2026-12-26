@@ -65,6 +65,7 @@ for (const scan of [false, true]) {
 		}
 
 		for (const [name, write] of DENSE) {
+			// contract: CHANGE-11
 			it(`${name} over a dense component`, () => {
 				const w = pair();
 				const { ecs, P, e, other, frame } = w;
@@ -81,6 +82,7 @@ for (const scan of [false, true]) {
 		}
 
 		for (const [name, write] of DENSE_WITH_A_MOVE) {
+			// contract: CHANGE-11
 			it(`${name}: one component replaced and one new`, () => {
 				const w = pair();
 				const { ecs, P, e, other, frame } = w;
@@ -100,6 +102,7 @@ for (const scan of [false, true]) {
 		}
 
 		for (const [name, write] of SPARSE) {
+			// contract: CHANGE-11
 			it(`${name} over a sparse component`, () => {
 				const w = pair();
 				const { ecs, S, e, frame } = w;
@@ -109,6 +112,7 @@ for (const scan of [false, true]) {
 			});
 		}
 
+		// contract: CHANGE-11
 		it("addComponents over a dense and a sparse component, with a new one", () => {
 			const { ecs, P, Q, S, e, frame } = pair();
 			ecs.addComponents(e, P({ x: 9 }), S({ s: 9 }), Q({ v: 1 }));
@@ -123,6 +127,7 @@ for (const scan of [false, true]) {
 			});
 		});
 
+		// contract: CHANGE-11
 		it("a new component goes to onAdd and not to the row grain", () => {
 			const w = changeGrains(scan);
 			const { ecs, P, Q, S, frame } = w;
@@ -144,6 +149,7 @@ for (const scan of [false, true]) {
 			expect(frame()).toEqual(NOTHING);
 		});
 
+		// contract: DEFER-7
 		it("a remove and an add in one flush make a new component", () => {
 			const { P, S, e, other, frame } = pair();
 			const seen = frame((ctx) => {
@@ -164,6 +170,7 @@ for (const scan of [false, true]) {
 			});
 		});
 
+		// contract: DEFER-7
 		it("a second add after that remove replaces the new value", () => {
 			const { ecs, P, S, e, other, frame } = pair();
 			const seen = frame((ctx) => {
@@ -185,6 +192,7 @@ for (const scan of [false, true]) {
 			expect([ecs.getField(e, P, "x"), ecs.getField(e, S, "s")]).toEqual([8, 8]);
 		});
 
+		// contract: DEFER-7
 		it("a flush without a remove forgets the one before it", () => {
 			const { P, e, frame } = pair();
 			frame((ctx) => {

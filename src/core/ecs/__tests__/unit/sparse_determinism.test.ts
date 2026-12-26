@@ -39,6 +39,7 @@ const Hp = { hp: "i32" } as const;
 const Cooldown = { ready_at: "i16", charges: "i32" } as const;
 
 describe("sparse stateHash, canonical ordering", () => {
+	// contract: SPARSE-2
 	it("is independent of sparse insertion order", () => {
 		const a = capStore({ deterministic: true });
 		const b = capStore({ deterministic: true });
@@ -290,6 +291,7 @@ describe("sparse restore validation, defensive hardening", () => {
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
 	});
 
+	// contract: SPARSE-4
 	it("rejects a field-type swap with matching name + count", () => {
 		// Same field name + count, different type tag. Field count alone can't tell
 		// {hp:i16} from {hp:i32} apart. The fingerprint folds the type, so it does.
@@ -302,6 +304,7 @@ describe("sparse restore validation, defensive hardening", () => {
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
 	});
 
+	// contract: SPARSE-4
 	it("rejects a field-name swap with matching type + count", () => {
 		// The complement of the type-swap case: same type and count, a different name.
 		// Two single-field user stores of the same integer type isolate the name
@@ -389,5 +392,22 @@ describe("sparse restore validation, defensive hardening", () => {
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
+	});
+});
+
+describe("a refused sparse restore", () => {
+	// contract: SPARSE-4
+	it("leaves every sparse value as it was when one member is gone", () => {
+		const store = capStore({ deterministic: true });
+		const hp = store.registerSparseComponent(Hp);
+		const kept = store.createEntity();
+		const gone = store.createEntity();
+		store.addSparse(kept, hp, { hp: 1 });
+		store.addSparse(gone, hp, { hp: 2 });
+		const bytes = store.snapshotSparse();
+		store.setSparseField(kept, hp, "hp", 9);
+		store.destroyEntity(gone);
+		expect(() => store.restoreSparse(bytes)).toThrow(SparseRestoreError);
+		expect(store.getSparseField(kept, hp, "hp")).toBe(9);
 	});
 });
