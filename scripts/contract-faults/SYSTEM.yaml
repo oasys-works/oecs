@@ -25,6 +25,12 @@ SYSTEM-2:
       addDirectedEdge(source, member, direction, edges);
     to: |
       if (i === 0) addDirectedEdge(source, member, direction, edges);
+  - file: src/core/ecs/schedule_plan.ts
+    from: if (ord.before.has(node.descriptor)) throw ownMemberError(node, s, "before", phase);
+    to: ""
+  - file: src/core/ecs/schedule_plan.ts
+    from: if (ord.after.has(node.descriptor)) throw ownMemberError(node, s, "after", phase);
+    to: ""
 SYSTEM-3:
   - file: src/core/ecs/schedule_plan.ts
     from: if (scheduledSystems.has(target)) return;
@@ -55,9 +61,6 @@ SYSTEM-4:
       			target.running?.sorted.push(descriptor);
 SYSTEM-5:
   - file: src/core/ecs/schedule.ts
-    from: "const reused = this._driveDepth === 0 ? this._freeSlots.pop() : undefined;"
-    to: const reused = this._freeSlots.pop();
-  - file: src/core/ecs/schedule.ts
     from: |-
       slot = reused;
       				this._lastRunTicks[slot] = 0;
@@ -67,6 +70,16 @@ SYSTEM-5:
       if (this._driveDepth === 0) this._lastRunTicks.length = 0;
       		else this._lastRunTicks.fill(0);
     to: this._lastRunTicks.length = 0;
+  - file: src/core/ecs/schedule.ts
+    from: if (insertionOrder >= added) this._lastRunTicks[this._slotBySystem.get(descriptor)!] = 0;
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |
+      		if (this._driveDepth !== 0 && this._freedIn === this._drives) return;
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: if (this._driveDepth !== 0 && this._freedIn === this._drives) return;
+    to: if (this._driveDepth !== 0) return;
 SYSTEM-6:
   - file: src/core/ecs/schedule.ts
     from: |
@@ -138,9 +151,13 @@ SYSTEM-11:
   - file: src/core/ecs/ecs.ts
     from: config = _readSystemConfig(self);
     to: config = self;
-  - file: src/plugins/workers/plan.ts
-    from: "writes: [...writes]"
-    to: writes
+  - file: src/core/ecs/system.ts
+    from: |-
+      				add: copyList(add),
+      				remove: copyList(remove)
+    to: |-
+      				add,
+      				remove
 SYSTEM-12:
   - file: src/core/ecs/schedule.ts
     from: fn.call(self, ctx, deltaTime);
@@ -152,14 +169,14 @@ SYSTEM-12:
     from: system.onRemoved?.call(system.self);
     to: system.onRemoved?.();
   - file: src/core/ecs/ecs.ts
-    from: descriptor.onAdded.call(descriptor.self, this._ctx);
-    to: descriptor.onAdded(this._ctx);
-  - file: src/core/ecs/ecs.ts
     from: descriptor.dispose?.call(descriptor.self)
     to: descriptor.dispose?.()
   - file: src/core/ecs/ecs.ts
     from: descriptor.onRemoved?.call(descriptor.self)
     to: descriptor.onRemoved?.()
+  - file: src/core/ecs/schedule.ts
+    from: system.onAdded!.call(system.self, ctx);
+    to: system.onAdded!(ctx);
 SYSTEM-13:
   - file: src/core/ecs/schedule.ts
     from: |-
@@ -180,11 +197,11 @@ SYSTEM-14:
     from: |
       		this._store.onTransact(() => this._schedule.saveRunTicks());
     to: ""
-SYSTEM-15:
   - file: src/core/ecs/schedule.ts
     from: |
-      			.sort((a, b) => a.insertionOrder - b.insertionOrder)
+      				node.hookWaits = true;
     to: ""
+SYSTEM-15:
   - file: src/core/ecs/schedule.ts
     from: 'key: descriptor.name ?? "",'
     to: 'key: "",'
@@ -195,3 +212,26 @@ SYSTEM-15:
   - file: src/plugins/events/event_registry.ts
     from: list(saved.systems.map(({ key }) => key)) === list(systems.map(({ key }) => key)) &&
     to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      			.sort((a, b) => a.insertionOrder - b.insertionOrder)
+      			.map(
+    to: "\t\t\t.map("
+SYSTEM-16:
+  - file: src/core/ecs/schedule.ts
+    from: this._runHooks(phase, ctx, () => {});
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      			ctx.advanceChangeTick();
+      			ctx.flush();
+      			onHookEnd();
+    to: |-
+      			ctx.advanceChangeTick();
+      			onHookEnd();
+  - file: src/core/ecs/schedule.ts
+    from: |
+      			this.runHook(next.descriptor, ctx);
+    to: |
+      			next.hookWaits = false;
+      			this.runHook(next.descriptor, ctx);

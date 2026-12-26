@@ -134,10 +134,10 @@ CHANGE-5:
       				this._updateEndTick = updateEndTick;
     to: ""
   - file: src/core/ecs/store.ts
-    from: Object.assign(this._componentMetas[cid], marks);
+    from: Object.assign(meta, saved.marks);
     to: ""
   - file: src/core/ecs/store.ts
-    from: if (list !== undefined) for (const id of list) live.push(id);
+    from: for (const id of saved.list) live!.push(id);
     to: ""
 CHANGE-6:
   - file: src/core/ecs/chunk_columns.ts
@@ -205,15 +205,6 @@ CHANGE-9:
     from: |
       						if (!this._store.reportsSparseSet(obs.sid, eid)) continue;
     to: ""
-  - file: src/plugins/solid/solid.ts
-    from: if (this._isPublishable(scanned[i])) this
-    to: this
-  - file: src/plugins/solid/solid.ts
-    from: if (this._isPublishable(listed[i])) this
-    to: this
-  - file: src/plugins/solid/solid.ts
-    from: if (hit && this._isPublishable()) this._publish();
-    to: if (hit) this._publish();
   - file: src/core/ecs/store.ts
     from: |-
       		// contract: CHANGE-9
@@ -251,15 +242,30 @@ CHANGE-9:
   - file: src/core/ecs/store.ts
     from: return row >= 0 && row < arch.enabledCount && arch.mask.has(cid);
     to: return row >= 0 || arch === undefined || cid < 0;
+  - file: src/core/ecs/store.ts
+    from: this._collectRecords(cid, drainTick, late);
+    to: |-
+      this._collectRecords(cid, drainTick, late);
+      		this._dirtyLists[cid]!.length = 0;
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (!this.reportsSet(cid, eid)) continue;
+      			const index
+    to: const index
+  - file: src/core/ecs/store.ts
+    from: this._collectRecords(cid, drainTick, late);
+    to: ""
 CHANGE-10:
   - file: src/core/ecs/chunk_columns.ts
     from: this.resolver.noteScan(cid);
     to: ""
-  - file: src/plugins/workers/pool.ts
-    from: for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id as number);
-    to: ""
   - file: src/core/ecs/store.ts
     from: this.noteScan(cid);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: CHANGE-10
+      			this.noteScan(cid);
     to: ""
 CHANGE-11:
   - file: src/core/ecs/store.ts
@@ -318,9 +324,6 @@ CHANGE-13:
     from: "\t\t\tmeta.drainTick = this.advanceChangeTick() - 1;"
     to: "\t\t\tmeta.drainTick = this.advanceChangeTick();"
   - file: src/core/ecs/store.ts
-    from: this._dirtyLists[cid]!.length = 0;
-    to: ""
-  - file: src/core/ecs/store.ts
     from: |-
       		// contract: CHANGE-13
       		st.drainTick = this.advanceChangeTick() - 1;
@@ -330,6 +333,11 @@ CHANGE-13:
       			// contract: CHANGE-13
       			st.left.length = 0;
     to: "\t\t\t// contract: CHANGE-13\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			this._dirtyLists[cid]!.length = 0;
+      			meta.drainTick = this.changeTick;
+    to: "\t\t\tmeta.drainTick = this.changeTick;"
 CHANGE-14:
   - file: src/core/ecs/store.ts
     from: arch.changedTick[cids[i]] = this.changeTick;
@@ -396,3 +404,13 @@ CHANGE-19:
   - file: src/core/ecs/store.ts
     from: arch.changedTick[cid] > since && arch.rowTicks[cid]![entRow[index]] > since
     to: "false"
+CHANGE-20:
+  - file: src/core/ecs/archetype.ts
+    from: const buf = new Float64Array(Math.max(1, this._rowCap));
+    to: const buf = new Uint32Array(Math.max(1, this._rowCap)) as unknown as Float64Array;
+  - file: src/core/ecs/archetype.ts
+    from: const grown = new Float64Array(cap);
+    to: const grown = new Uint32Array(cap) as unknown as Float64Array;
+  - file: src/core/ecs/sparse_store.ts
+    from: this.ticks = new Float64Array(this._cap);
+    to: this.ticks = new Uint32Array(this._cap) as unknown as Float64Array;

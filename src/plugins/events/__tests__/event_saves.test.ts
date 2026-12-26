@@ -405,10 +405,16 @@ describe("a save for another world", () => {
 		from.emit(1);
 		const save = from.ecs.snapshots.capture();
 		const body = bodyOf(save);
-		const old = new Uint8Array(body.length - 4);
+		// Version 4 has no header word for the events, and no count of the steps at the
+		// end of the host section.
+		const [dense, sparse, host] = [2, 3, 4].map((word) => view(save).getUint32(word * 4, true));
+		const steps = HEADER_WORDS * 4 + dense + sparse + host - 8;
+		const old = new Uint8Array(body.length - 12);
 		old.set(body.subarray(0, EVENTS_WORD * 4));
-		old.set(body.subarray(HEADER_WORDS * 4), EVENTS_WORD * 4);
+		old.set(body.subarray(HEADER_WORDS * 4, steps), EVENTS_WORD * 4);
+		old.set(body.subarray(steps + 8), steps - 4);
 		view(old).setUint32(4, 4, true);
+		view(old).setUint32(16, host - 8, true);
 		const w = ruleWorld();
 		expect(restored(old, w, ["a", "b"])).toEqual([[], []]);
 		expect([w.ecs.entityCount, w.warnings]).toEqual([1, []]);
@@ -611,8 +617,14 @@ describe("a damaged events section", () => {
 			["ticks that go back", (s) => rows(s, (r) => ({ ticks: [...r.ticks].reverse() }))],
 			["a tick with no event", (s) => rows(s, (r) => ({ starts: r.starts.map((n) => n + 9) }))],
 			["events with no tick", (s) => rows(s, () => ({ ticks: [], starts: [] }))],
-			["a system above the ranks", (s) => ({ ...s, systems: [{ key: "a", rank: 99 }] })],
-			["an observer above the ranks", (s) => ({ ...s, observers: [{ key: "a", rank: 99 }] })]
+			[
+				"a system above the ranks",
+				(s) => ({ ...s, systems: [{ key: "a", rank: 99, unread: [] }] })
+			],
+			[
+				"an observer above the ranks",
+				(s) => ({ ...s, observers: [{ key: "a", rank: 99, unread: [] }] })
+			]
 		])("is refused: %s", (_name, damage) => {
 			expect(() => parseSavedEvents(serializeSavedEvents(damage(good())))).toThrow(ECSRestoreError);
 		});

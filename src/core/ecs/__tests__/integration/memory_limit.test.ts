@@ -822,7 +822,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 				for (let i = 0; i < 1025; i++) ecs.spawn(template);
 			}
 			ecs.spawnBundle(...bundle(4));
-			expect(rows()).toEqual([16_384, 16_384, 2048, 2048, 1024]);
+			expect(rows()).toEqual([16_000, 16_000, 2048, 2048, 1024]);
 		});
 
 		// contract: MEMORY-9
@@ -843,7 +843,7 @@ describe("GOOD-4: memory.entities sets no byte limit", () => {
 			);
 			ecs.startup();
 			ecs.update(1 / 60);
-			expect(rows()).toEqual([16_384, 16_384, 2048, 2048]);
+			expect(rows()).toEqual([16_000, 16_000, 2048, 2048]);
 		});
 
 		it("control: columnCapacity is the first room of every combination", () => {

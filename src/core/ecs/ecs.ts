@@ -228,8 +228,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	private _updateEndTick = 0;
 	private _disposed = false;
 
-	private readonly _onAddedDone = new Set<SystemDescriptor>();
-
 	private _fixedTimestep: number;
 	private _maxFixedSteps: number;
 
@@ -239,7 +237,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	/** @internal */
 	public readonly caches: QueryCache = new QueryCache();
 
-	private readonly _layoutSubscribers: StoreLayoutListener[] = [];
+	private _layoutSubscribers: readonly { listener: StoreLayoutListener | null }[] = [];
 
 	private _backend: ComputeBackend | null = null;
 
@@ -304,7 +302,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			onBufferReplaced: () => {
 				const subs = this._layoutSubscribers;
 				for (let i = 0; i < subs.length; i++) {
-					subs[i].setLayout(memory.storeBase);
+					subs[i].listener?.setLayout(memory.storeBase);
 				}
 			},
 			regions: options?.regions,
@@ -380,11 +378,12 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 	 * so most consumers call that rather than this directly. */
 	// contract: BACKEND-4
 	public subscribeLayout(listener: StoreLayoutListener): () => void {
-		this._layoutSubscribers.push(listener);
+		const entry: { listener: StoreLayoutListener | null } = { listener };
+		this._layoutSubscribers = [...this._layoutSubscribers, entry];
 		listener.setLayout(this._memory.storeBase);
 		return () => {
-			const i = this._layoutSubscribers.indexOf(listener);
-			if (i >= 0) this._layoutSubscribers.splice(i, 1);
+			entry.listener = null;
+			this._layoutSubscribers = this._layoutSubscribers.filter((each) => each !== entry);
 		};
 	}
 
@@ -427,8 +426,14 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		return this._fixedTimestep;
 	}
 
+	/** The length of a fixed step in seconds. A new length keeps the part of a
+	 * step that waits, so `fixedAlpha` stays. */
 	public set fixedTimestep(value: number) {
-		this._fixedTimestep = validateFixedTimestep(value);
+		// contract: WORLD-8
+		const step = validateFixedTimestep(value);
+		const clock = this._store.frameClock;
+		clock.accumulator = (clock.accumulator / this._fixedTimestep) * step;
+		this._fixedTimestep = step;
 	}
 
 	public get fixedAlpha(): number {
@@ -966,7 +971,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 	/** Read-modify-write one field: `updateField(e, Gold, "value", v => v - cost)`
 	 * is the one-line form of the `getField` → compute → `setField` round trip.
-	 * Returns the written value. Same access-check and observer semantics as the
+	 * Returns the stored value. Same access-check and observer semantics as the
 	 * two calls it composes. */
 	public updateField<S extends ComponentSchema>(
 		entityId: EntityID,
@@ -974,9 +979,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		field: string & keyof S,
 		fn: (current: number) => number
 	): number {
-		const next = fn(this.getField(entityId, def, field));
-		this.setField(entityId, def, field, next);
-		return next;
+		this.setField(entityId, def, field, fn(this.getField(entityId, def, field)));
+		// contract: COMP-10
+		return this.getField(entityId, def, field);
 	}
 
 	/**
@@ -1146,10 +1151,17 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const routePlan: object | undefined =
 			planner === null ? undefined : planner.plan(self ?? config);
 
+		const { parallel, queries } = config;
+		const passQuery =
+			parallel === undefined
+				? undefined
+				: (parallel.query ?? (queries?.[0] && this.query(...queries[0])));
+
 		const descriptor: SystemDescriptor = _createSystemDescriptor(
 			config,
 			self,
 			routePlan,
+			passQuery,
 			this._nextSystemId++
 		);
 		this._systems.add(descriptor);
@@ -1211,10 +1223,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 	/**
 	 * Run the startup phases, once, before the first `update()`. Prewarms
-	 * every archetype the registered systems and observers can produce, runs each
-	 * system's `onAdded` hook, then the `PRE_STARTUP` → `STARTUP` →
-	 * `POST_STARTUP` schedule. Startup is no update, so its events also reach the
-	 * first `update()`.
+	 * every archetype the registered systems and observers can produce, runs the
+	 * `onAdded` hook of each system that a phase holds, then the `PRE_STARTUP` →
+	 * `STARTUP` → `POST_STARTUP` schedule. A system that is added later gets its hook
+	 * right before its phase next runs. Startup is no update, so its events also reach
+	 * the first `update()`.
 	 *
 	 * If it throws, you can call it again. The second call skips each `onAdded`
 	 * and each phase that ended, and the events of those stay.
@@ -1251,24 +1264,14 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			// contract: COMMAND-21
 			this._store.simulating = true;
 			for (const descriptor of this._systems.values()) {
-				// contract: PHASE-6
-				if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
-				if (DEV) accessCheck.enter(descriptor);
-				try {
-					// contract: SYSTEM-12
-					descriptor.onAdded.call(descriptor.self, this._ctx);
-				} finally {
-					// contract: ACCESS-3
-					if (DEV) accessCheck.leave();
-				}
-				// contract: PHASE-6
-				this._onAddedDone.add(descriptor);
+				// contract: PHASE-6, SYSTEM-16
+				if (descriptor.onAdded === undefined || !this._schedule.hookWaits(descriptor)) continue;
+				this._schedule.runHook(descriptor, this._ctx);
 				// contract: PHASE-15
 				this._store.beginFrame();
 				keepEvents();
 			}
 			this._schedule.runStartup(this._ctx, keepEvents);
-			this._onAddedDone.clear();
 			done = true;
 			if (DEV) this._started = true;
 		} finally {
@@ -1285,7 +1288,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 
 	private _assertNoStartupWork(): void {
 		let waiting = this._schedule.hasStartupSystems();
-		for (const system of this._systems) waiting ||= system.onAdded !== undefined;
+		for (const system of this._systems)
+			waiting ||= system.onAdded !== undefined && this._schedule.hookWaits(system);
 		if (waiting) {
 			throw new ECSError(
 				ECS_ERROR.STARTUP_SKIPPED,
@@ -1357,6 +1361,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			// contract: PHASE-5
 			if (this._schedule.hasFixedSystems()) {
 				const left = clock.accumulator;
+				const oneStep = dt === this._fixedTimestep && left < dt;
 				clock.accumulator += dt;
 				const maxAcc = this._maxFixedSteps * this._fixedTimestep;
 				// contract: WORLD-3
@@ -1367,10 +1372,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 					// contract: PHASE-17
 					clock.accumulator -= this._fixedTimestep;
 					// contract: WORLD-4
-					if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)
-						clock.accumulator = left;
+					if (oneStep && clock.accumulator >= dt) clock.accumulator = left;
 					if (events !== null) events.beginStep();
-					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
+					// contract: PHASE-10, PHASE-17
+					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep, clock.nextStep++);
 					if (events !== null) events.endStep();
 				}
 			}
@@ -1384,6 +1389,26 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			for (let i = 0; i < settle.length; i++) {
 				try {
 					settle[i](setTick);
+				} catch (error) {
+					fault ??= { error };
+				}
+			}
+			// contract: PLUGIN-10
+			if (fault === null && settle.length !== 0) {
+				this._store.advanceChangeTick();
+				this._store.simulating = true;
+				try {
+					this._ctx.flush();
+				} catch (error) {
+					fault = { error };
+				}
+				this._store.simulating = false;
+			}
+			// contract: SOLID-1
+			const publish = this._store.publishHooks;
+			for (let i = 0; i < publish.length; i++) {
+				try {
+					publish[i](setTick);
 				} catch (error) {
 					fault ??= { error };
 				}

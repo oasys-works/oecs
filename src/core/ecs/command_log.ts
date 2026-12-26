@@ -45,12 +45,16 @@ export interface RecordedTick {
 	readonly hash?: number;
 	/** The update threw. */
 	readonly failed?: true;
-	/** Before this update, the world loaded a save that the log does not hold. A
-	 * replay needs `ReplayOptions.beforeTick` to load it again. */
+	/** Before this update, the world loaded a save that the log does not hold, or
+	 * the sparse half of one with `restoreSparse`. A replay needs
+	 * `ReplayOptions.beforeTick` to load it again. */
 	readonly restored?: true;
 	/** Before this update, a restore took the world back to this point of the
 	 * log. A replay reloads its world here, as the restore did. */
 	readonly rewound?: true;
+	/** Before this update, `queue.clear()` of the host dropped commands that the
+	 * simulation had queued. A replay drops them here too. */
+	readonly cleared?: true;
 }
 
 /**
@@ -82,6 +86,15 @@ function stripOnSpawned(cmd: HostCommand): HostCommand {
 	return cmd.kind === "spawn" && cmd.onSpawned !== undefined
 		? { kind: "spawn", components: cmd.components }
 		: cmd;
+}
+
+function copyCommand(cmd: HostCommand): HostCommand {
+	if (cmd.kind === "add_component") return { ...cmd, values: { ...cmd.values } };
+	if (cmd.kind !== "spawn") return { ...cmd };
+	return {
+		...cmd,
+		components: cmd.components.map(({ def, values }) => ({ def, values: { ...values } }))
+	};
 }
 
 type Mutable<T> = {
@@ -127,8 +140,13 @@ export class HostCommandRecorder implements HostCommandSink {
 		this._log.startupHash = hash;
 	}
 
-	openUpdate(tick: number, dt: number, loaded: "restored" | "rewound" | undefined): void {
-		const entry: MutableTick = { tick, dt, commands: [] };
+	openUpdate(
+		tick: number,
+		dt: number,
+		loaded: "restored" | "rewound" | undefined,
+		also?: { readonly restored?: true; readonly cleared?: true }
+	): void {
+		const entry: MutableTick = { tick, dt, commands: [], ...also };
 		if (loaded !== undefined) entry[loaded] = true;
 		// contract: COMMAND-18
 		this._ticks.push(entry);
@@ -205,7 +223,7 @@ export class HostCommandRecorder implements HostCommandSink {
 	 * further recording (the safe default, `log()` is the zero-copy live view). */
 	// contract: COMMAND-31
 	snapshotLog(): CommandLog {
-		const copy = (commands: readonly HostCommand[]) => commands.map((c) => ({ ...c }));
+		const copy = (commands: readonly HostCommand[]) => commands.map(copyCommand);
 		const { startupDrains, startupSimulated } = this._log;
 		return {
 			...this._log,
@@ -302,6 +320,11 @@ export interface ReplayOptions {
 	 *   }
 	 * }); */
 	readonly beforeTick?: (tick: RecordedTick, index: number) => void;
+	/** Runs at an entry with `rewound`, before the replay reloads its world. Do
+	 * here what the host did before it took the save: a direct write, a spawn. The
+	 * rules of `beforeTick` hold here too, and `beforeTick` still runs after the
+	 * reload. */
+	readonly beforeRewind?: (tick: RecordedTick, index: number) => void;
 }
 
 function sameParts(a: unknown, b: unknown): boolean {
@@ -448,10 +471,13 @@ export function replayCommandLog(
 		);
 	}
 
-	const run = (feed: LogFeed, failed: boolean, frame: () => void): boolean => {
+	const refuseForeign = (feed: LogFeed): void => {
 		// contract: COMMAND-22
 		const foreign = queue["_pending"].find((entry) => !(entry instanceof SimulatedEntry));
 		if (foreign !== undefined) feed.refuse(foreign);
+	};
+	const run = (feed: LogFeed, failed: boolean, frame: () => void): boolean => {
+		refuseForeign(feed);
 		queue["_replay"] = feed;
 		let threw = false;
 		try {
@@ -493,8 +519,15 @@ export function replayCommandLog(
 			compare(where, log.startupHash, ecs.snapshots.stateHash());
 		log.ticks.forEach((tick, index) => {
 			const at = `tick ${index} of the log`;
-			// contract: COMMAND-23
-			if (tick.rewound) reload(ecs, queue);
+			const feed = new LogFeed(at, tick.commands, tick.drains, tick.simulated);
+			// contract: COMMAND-23, COMMAND-33
+			if (tick.rewound) {
+				opts?.beforeRewind?.(tick, index);
+				refuseForeign(feed);
+				reload(ecs, queue);
+			}
+			// contract: COMMAND-34
+			if (tick.cleared) queue.clear();
 			// contract: COMMAND-24
 			if (tick.restored && opts?.beforeTick === undefined) {
 				throw diverged(
@@ -504,7 +537,6 @@ export function replayCommandLog(
 				);
 			}
 			opts?.beforeTick?.(tick, index);
-			const feed = new LogFeed(at, tick.commands, tick.drains, tick.simulated);
 			const threw = run(feed, tick.failed === true, () => ecs.update(tick.dt));
 			// contract: COMMAND-17
 			if (tick.failed && !threw)

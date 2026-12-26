@@ -50,6 +50,8 @@ export class Timetable {
 		this.run = null;
 		this.stuck = null;
 		this.late = new Set();
+		/** The systems that must get `onAdded` before the first phase of `startup()`. */
+		this.heads = [];
 		this.loopOf = { ...LOOP_OF };
 		this.loops = {};
 		for (const { name, loop } of phases) this.loopOf[name] = loop;
@@ -90,7 +92,7 @@ export class Timetable {
 
 	/** Whether the running phase still has to run this system. */
 	isDue(key) {
-		return this.run !== null && this.run.order.includes(key);
+		return this.run?.order?.includes(key) === true;
 	}
 
 	// ── the order ───────────────────────────────────────────────────────────
@@ -150,8 +152,47 @@ export class Timetable {
 		return [...gates, ...sets.flatMap((i) => this.sets[i].gates)].find((g) => !this.opens(g));
 	}
 
+	// ── onAdded ─────────────────────────────────────────────────────────────
+	/** Whether a phase holds the system, and its `onAdded` did not run yet. */
+	waits(key) {
+		const { phase, hooks, greeted } = this.systems.get(key);
+		return phase !== null && hooks.includes("onAdded") && greeted !== true;
+	}
+
+	/** Whether hooks run now, right before `phase` starts. */
+	greeting(phase) {
+		return this.run?.phase === phase && this.run.order === null;
+	}
+
+	/** The systems that must get `onAdded` before anything else runs. */
+	greets() {
+		if (this.run === null) return this.heads.filter((key) => this.waits(key));
+		if (this.run.order !== null) return [];
+		const { phase } = this.run;
+		return [...this.systems.keys()].filter(
+			(key) => this.systems.get(key).phase === phase && this.waits(key) && !this.late.has(key)
+		);
+	}
+
+	/** Take the `onAdded` of a system, and say whether this is its moment. */
+	greet(key) {
+		const system = this.systems.get(key);
+		const early = this.heads.length > 0 && this.run === null;
+		// A hook of this phase added it, so it may start now or wait for the next run.
+		const guest = this.late.has(key) && this.run.ran.length === 0;
+		if (!early && !guest) this.next();
+		// The rule does not say whether the hooks of a phase that has a cycle run.
+		if (this.stuck !== null && this.stuck.phase === system.phase) {
+			Object.assign(this, this.stuck.before, { stuck: null });
+		}
+		const fine = this.waits(key) && (early || guest || this.greeting(system.phase));
+		system.greeted = true;
+		return fine;
+	}
+
 	// ── a frame ─────────────────────────────────────────────────────────────
 	begin(runs) {
+		this.heads = [];
 		this.runs = runs;
 		this.run = null;
 		this.stuck = null;
@@ -160,6 +201,7 @@ export class Timetable {
 
 	beginStartup() {
 		this.begin(this.loops.startup.map((phase) => ({ phase, dt: 0 })));
+		this.heads = [...this.systems.keys()].filter((key) => this.waits(key));
 	}
 
 	/** Without a fixed system, the time between the steps stands still. */
@@ -176,22 +218,40 @@ export class Timetable {
 		this.begin(runs);
 	}
 
-	/** The system that must run next, or null. */
+	/** Fix the order of the phase that starts, when no hook must come before it. */
+	arrange() {
+		const { run, runs, owed } = this;
+		if (run.order !== null) return;
+		const { order, stuck } = this.orderOf(run.phase);
+		if (stuck !== null) {
+			// The step that failed is over, and the ones after it are still owed.
+			const later = runs.filter(({ step }) => step > run.step).map(({ step }) => step);
+			this.owed += new Set(later).size * STEP;
+			const before = { run, runs, owed };
+			this.stuck = { phase: run.phase, keys: stuck, before };
+			Object.assign(this, { runs: [], run: null });
+		} else if (this.greets().length === 0) {
+			const here = order.filter((key) => !this.late.has(key));
+			Object.assign(run, { order: here, pairs: this.pairs(run.phase) });
+		}
+	}
+
+	/** The system that must run next or get its `onAdded` next, or null. */
 	next() {
+		if (this.stuck !== null) return null;
 		for (;;) {
 			if (this.run === null) {
+				const [head] = this.greets();
+				if (head !== undefined) return { ...this.systems.get(head), greet: true };
 				if (this.runs.length === 0) return null;
-				const run = this.runs.shift();
-				const { order, stuck } = this.orderOf(run.phase);
+				this.run = { ...this.runs.shift(), order: null, ran: [], pairs: [] };
 				this.late.clear();
-				if (stuck !== null) {
-					// The step that failed is over, and the ones after it are still owed.
-					const later = this.runs.filter(({ step }) => step > run.step).map(({ step }) => step);
-					this.owed += new Set(later).size * STEP;
-					Object.assign(this, { stuck: { phase: run.phase, keys: stuck }, runs: [] });
-					return null;
-				}
-				this.run = { ...run, order, ran: [], pairs: this.pairs(run.phase) };
+			}
+			if (this.run.order === null) {
+				this.arrange();
+				if (this.stuck !== null) return null;
+				const [first] = this.greets();
+				if (first !== undefined) return { ...this.systems.get(first), greet: true };
 			}
 			const { order, phase } = this.run;
 			while (order.length > 0) {

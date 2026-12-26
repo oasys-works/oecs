@@ -24,13 +24,16 @@ import type { SavedEvents } from "./event";
  * version 1. Version 3 adds the frame clock to the host state, and a restore
  * still reads version 2. Version 4 adds the visit order of the sparse stores and
  * the relations, and a restore still reads version 3. Version 5 adds the waiting
- * events and the position of each reader, and a restore still reads version 4. */
+ * events and the position of each reader, and a restore still reads version 4.
+ * Version 6 adds the count of the fixed steps and what a reader did not read of its
+ * own flush, and a restore still reads version 5. */
 // contract: SAVE-5
-export const ECS_SNAPSHOT_VERSION = 5;
+export const ECS_SNAPSHOT_VERSION = 6;
 
 export interface FrameClock {
 	nextTick: number;
 	accumulator: number;
+	nextStep: number;
 }
 
 export interface ArchetypeRowState {

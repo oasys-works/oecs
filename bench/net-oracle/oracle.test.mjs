@@ -72,6 +72,7 @@ import { REPLAY_FAMILIES, describeReplayFailure, replayArms } from "./replays.mj
 import { STEPPER_FAMILIES, describeStepperFailure, stepperArms } from "./steppers.mjs";
 import { withStepperRule } from "./stepper_reference.mjs";
 import { VIEW_FAMILIES, describeViewFailure, viewArms } from "./views.mjs";
+import { FRAME_FAMILIES, describeFrameFailure, frameArms } from "./frames.mjs";
 import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
 import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
@@ -672,11 +673,20 @@ describe("the random hashes", () => {
 	});
 });
 
+describe("the random frames", () => {
+	const views = withSolid(lib, { solid, ...reactive });
+	it.each(Object.keys(FRAME_FAMILIES))("%s: a frame gives what the rule owes", (family) => {
+		const { cases, failures } = frameArms(views, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeFrameFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
 describe("the random pools", () => {
 	it.each(Object.keys(POOL_FAMILIES))(
 		"%s: each call and each thread follows the model",
 		async (family) => {
-			const { cases, failures } = await poolArms(lib, {
+			const { cases, failures } = await poolArms(withSolid(lib, { solid, ...reactive }), {
 				families: [family],
 				scale: 0.25,
 				dev: true,

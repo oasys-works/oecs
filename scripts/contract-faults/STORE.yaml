@@ -256,6 +256,12 @@ STORE-10:
   - file: src/core/store/column_store.ts
     from: if (storeBase % STORE_BASE_ALIGNMENT !== 0) {
     to: if (false) {
+  - file: src/core/ecs/../store/column_store.ts
+    from: const REGION_ALIGNMENT = 8;
+    to: const REGION_ALIGNMENT = 1;
+  - file: src/core/ecs/../store/column_store.ts
+    from: if (bindingsBytes > 0) cursor = alignUp(cursor, REGION_ALIGNMENT);
+    to: ""
 STORE-11:
   - file: src/core/store/snapshot.ts
     from: return new Uint8Array(store.buffer, store.storeBase, capacity);
@@ -346,22 +352,16 @@ STORE-16:
     to: const live = 0;
   - file: src/core/ecs/store.ts
     from: |-
-      				newRowCapacity: (a.id as number) === archId ? newCapacity : sa.rowCapacity,
+      				newRowCapacity: storeArch.rowCapacity,
       				// contract: STORE-16, ROW-7
       				rowCount: a.hasColumns ? a.length : 0
     to: |-
-      				newRowCapacity: (a.id as number) === archId ? newCapacity : sa.rowCapacity,
+      				newRowCapacity: storeArch.rowCapacity,
       				// contract: STORE-16, ROW-7
       				rowCount: 0
   - file: src/core/ecs/store.ts
-    from: |-
-      				newRowCapacity: storeArch.rowCapacity,
-      				// contract: STORE-16, ROW-7
-      				rowCount: a.hasColumns ? a.length : 0
-    to: |-
-      				newRowCapacity: storeArch.rowCapacity,
-      				// contract: STORE-16, ROW-7
-      				rowCount: 0
+    from: "rowCount: a.hasColumns ? a.length : 0"
+    to: "rowCount: 0"
 STORE-17:
   - file: src/core/store/layout_ops.ts
     from: "\trestoreRegions(newStore, prefixSnap);"

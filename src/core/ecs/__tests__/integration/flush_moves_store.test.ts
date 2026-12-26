@@ -168,6 +168,19 @@ const CASES: Record<string, Case> = {
 		},
 		archetypes: [{ A: 1 }, { A: 1, Big: 1 }, { B: 1 }, { B: 1, Big: 1 }]
 	},
+	"a queued add whose archetype exists, before one whose archetype does not": {
+		live: sixOf({ A: 1 }),
+		queue: (q, live) => {
+			q.add(live[1], "B", 11);
+			q.add(live[0], "B", 12);
+			q.add(live[0], "Big", 13);
+			q.add(live[4], "B", 14);
+		},
+		archetypes: [
+			{ A: 1, B: 1 },
+			{ A: 1, B: 1, Big: 1 }
+		]
+	},
 	"queued adds to live entities": {
 		live: [...sixOf({ A: 1 }), {}, {}],
 		queue: (q, live) => {

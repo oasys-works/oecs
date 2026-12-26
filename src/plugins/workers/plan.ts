@@ -24,7 +24,6 @@ export interface ParallelPlan {
 	readonly anyOf: Uint32Array | null;
 	readonly specs: Int32Array;
 	readonly minRows: number;
-	readonly writes: readonly ComponentDef<any>[];
 	readonly kernel: ParallelConfig["kernel"];
 }
 
@@ -220,7 +219,6 @@ export function assertParallelConfig(config: SystemConfig, query: Query<any>): v
 export function createParallelPlan(
 	parallel: ParallelConfig,
 	query: Query<any>,
-	writes: readonly ComponentDef<any>[],
 	fieldId: (def: ComponentDef<any>, field: string) => number
 ): ParallelPlan {
 	const specs = new Int32Array(parallel.columns.length * 2);
@@ -239,8 +237,6 @@ export function createParallelPlan(
 		anyOf: anyOfWords(query),
 		specs,
 		minRows: parallel.minRows ?? DEFAULT_PARALLEL_MIN_ROWS,
-		// contract: SYSTEM-11
-		writes: [...writes],
 		kernel: parallel.kernel
 	};
 }

@@ -861,6 +861,28 @@ export function leaks(lib) {
 		};
 		return { arena, cycle };
 	});
+	add("leak/events_in_own_flush", () => {
+		const { ecs, Tag, arena } = world();
+		const Hit = eventKey("Hit");
+		ecs.events.register(Hit, ["amount"]);
+		ecs.observe(Tag, {
+			access: { exclusive: true },
+			onAdd: (_, ctx) => ctx.emit(Hit, { amount: 1 })
+		});
+		const each = (ctx) => {
+			const e = ctx.commands.spawn(Tag);
+			ctx.flush();
+			ctx.emit(Hit, { amount: 2 });
+			ctx.commands.despawn(e);
+			if (ctx.ecsTick % 2 === 0) sink = ctx.readEvents(Hit).length;
+		};
+		ecs.addSystems(
+			SCHEDULE.UPDATE,
+			ecs.registerSystem({ exclusive: true, reads: [], writes: [], fn: each })
+		);
+		ecs.startup();
+		return { arena, cycle: () => ecs.update(0.016) };
+	});
 	add("leak/capture_restore", () => {
 		const { ecs, body, arena } = world();
 		batch(ecs, body);

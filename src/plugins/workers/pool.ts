@@ -12,6 +12,7 @@ import { COMPONENT_MASK_WORDS } from "../../core/store/vendored_abi/abi";
 import type { Archetype } from "../../core/ecs/archetype";
 import type { SystemContext } from "../../core/ecs/system_context";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
+import { DEV } from "../../dev_flag";
 import { loadNodeThreads } from "./node_threads";
 import type { ParallelPlan } from "./plan";
 import {
@@ -39,8 +40,8 @@ import {
 export interface PoolWorld {
 	readonly store: SharedArrayBuffer | WebAssembly.Memory;
 	readonly storeBase: number;
-	noteScan(componentId: number): void;
 	leaveColumns(archetypes: readonly Archetype[]): void;
+	warn(message: string): void;
 	plans(): ReadonlySet<ParallelPlan>;
 	started(pool: WorkerPool): void;
 	released(): void;
@@ -135,6 +136,13 @@ function attachStopped(): ECSError {
 	);
 }
 
+function entryUnreachable(index: number, url: URL | string, reason: string): ECSError {
+	return new ECSError(
+		ECS_ERROR.WORKERS_ENTRY_UNREACHABLE,
+		`workers.attach: worker ${index} did not start from '${String(url)}': ${reason.replace(/\.$/, "")}. Pass workerUrl with the URL your bundler emits for the '@oasys/oecs/worker' entry.`
+	);
+}
+
 // contract: WORKER-3
 function hostCanPark(): boolean {
 	try {
@@ -165,7 +173,9 @@ function defaultWorkerUrl(): URL {
 	const slash = path.lastIndexOf("/");
 	const file = path.slice(slash + 1);
 	const dot = file.indexOf(".");
-	const dir = path.slice(0, slash);
+	let dir = path.slice(0, slash);
+	if (path.slice(0, slash + 1 + dot).endsWith("/plugins/workers/pool"))
+		dir = dir.slice(0, dir.lastIndexOf("/"));
 	const parent = dir.slice(0, dir.lastIndexOf("/") + 1);
 	self.pathname = `${parent}worker${dot < 0 ? "" : file.slice(dot)}`;
 	return self;
@@ -190,7 +200,7 @@ class ReplyRouter {
 
 	// contract: WORKER-33
 	public fail(error: string): void {
-		this._failure = error;
+		this._failure ??= error;
 		for (const waiters of this._waiting.values()) {
 			while (waiters.length > 0) waiters.shift()!({ type: "kernel", error });
 		}
@@ -231,8 +241,10 @@ function startNodeWorker(threads: NodeThreads, url: URL | string, start: WorkerS
 		router.deliver(reply);
 	});
 	worker.on("error", (error: Error) => router.fail(error.message));
+	// contract: WORKER-33
 	worker.on("exit", () => {
 		exited = true;
+		router.fail("the thread ended before it answered");
 	});
 	return {
 		post: (message) => worker.postMessage(message),
@@ -295,6 +307,8 @@ export class WorkerPool {
 	private _skipLoad: () => void = () => {};
 	private _pending: ParallelPlan[] = [];
 	private _syncing: Promise<void> = Promise.resolve();
+	private readonly _failures = new Map<ParallelPlan, ECSError>();
+	private _attached = false;
 	private _ending: Promise<unknown> | null = null;
 	private _detaching: Promise<void> | null = null;
 
@@ -391,34 +405,42 @@ export class WorkerPool {
 		// contract: WORKER-18
 		if (this._stopped()) throw attachStopped();
 		for (const start of this._starts) {
-			this._workers.push(
-				threads === null ? startBrowserWorker(url, start) : startNodeWorker(threads, url, start)
-			);
+			try {
+				this._workers.push(
+					threads === null ? startBrowserWorker(url, start) : startNodeWorker(threads, url, start)
+				);
+			} catch (error) {
+				throw entryUnreachable(start.index, url, String(error));
+			}
 		}
+		const slow = DEV ? setTimeout(() => this._warnSlowStart(), this._joinTimeoutMs) : undefined;
 		const ready = await Promise.all(this._workers.map((worker) => worker.expect("ready")));
+		clearTimeout(slow);
 		// contract: WORKER-18
 		if (this._stopped()) throw attachStopped();
 		for (let i = 0; i < ready.length; i++) {
 			const error = ready[i].error;
-			if (error === undefined) continue;
-			throw new ECSError(
-				ECS_ERROR.WORKERS_ENTRY_UNREACHABLE,
-				`workers.attach: worker ${i} did not start from '${String(url)}': ${error}. Pass workerUrl with the URL your bundler emits for the '@oasys/oecs/worker' entry.`
-			);
+			if (error !== undefined) throw entryUnreachable(i, url, error);
 		}
 
 		this._state = "idle";
 		for (const plan of this._world.plans()) this._pending.push(plan);
-		this._kick();
-		// contract: WORKER-20
-		let settled;
 		do {
-			settled = this._syncing;
-			await settled;
-		} while (settled !== this._syncing);
-		// contract: WORKER-18
-		if (this._stopped()) throw attachStopped();
+			this._kick();
+			await this._synced();
+			// contract: WORKER-18
+			if (this._stopped()) throw attachStopped();
+			this._throwFirstFailure();
+		} while (this._pending.length > 0);
+		this._attached = true;
 		this._world.started(this);
+	}
+
+	// contract: WORKER-33
+	private _warnSlowStart(): void {
+		this._world.warn(
+			`workers.attach: not every worker answered from '${String(this._url)}' within joinTimeoutMs of ${this._joinTimeoutMs}, and attach() goes on waiting. A script that is not the '@oasys/oecs/worker' entry never answers. Check workerUrl, or stop the start with workers.detach().`
+		);
 	}
 
 	private _stopped(): boolean {
@@ -441,6 +463,7 @@ export class WorkerPool {
 		// contract: WORKER-23
 		plan.ready = false;
 		plan.slot = -1;
+		this._failures.delete(plan);
 		// contract: WORKER-21
 		if (this._loading === plan) this._skipLoad();
 	}
@@ -450,9 +473,28 @@ export class WorkerPool {
 	}
 
 	/** Resolves when every kernel registered so far is loaded on every worker.
-	 * Rejects with `PARALLEL_KERNEL_FAILED` when one would not load. */
+	 * Rejects with `PARALLEL_KERNEL_FAILED` for the first one that would not load,
+	 * as long as the world holds its system. That system runs `fn`, and every
+	 * other one runs on the pool. */
 	public settled(): Promise<void> {
-		return this._syncing;
+		const settled = this._synced().then(() => this._throwFirstFailure());
+		// contract: WORKER-19
+		settled.catch(() => {});
+		return settled;
+	}
+
+	// contract: WORKER-20
+	private async _synced(): Promise<void> {
+		let syncing;
+		do {
+			syncing = this._syncing;
+			await syncing;
+		} while (syncing !== this._syncing);
+	}
+
+	// contract: WORKER-37
+	private _throwFirstFailure(): void {
+		for (const error of this._failures.values()) throw error;
 	}
 
 	private async _sync(): Promise<void> {
@@ -461,7 +503,8 @@ export class WorkerPool {
 		this._pending = [];
 		// contract: WORKER-6
 		if (pending.length > 0 && this._state === "running") await this._park();
-		for (const plan of pending) {
+		for (let p = 0; p < pending.length; p++) {
+			const plan = pending[p];
 			if (this._stopped()) return;
 			// contract: WORKER-21
 			if (!this._world.plans().has(plan)) continue;
@@ -469,19 +512,37 @@ export class WorkerPool {
 			if (this._stopped()) return;
 			// contract: WORKER-21
 			if (!this._world.plans().has(plan)) continue;
-			for (let i = 0; i < replies.length; i++) {
-				const error = replies[i].error;
-				if (error !== undefined) {
-					throw new ECSError(
-						ECS_ERROR.PARALLEL_KERNEL_FAILED,
-						`worker ${i} could not load the kernel export '${plan.exportName}': ${String(error).replace(/\.$/, "")}. Check the module and the export name.`
-					);
-				}
-			}
-			plan.ready = true;
 			this._loading = null;
+			const bad = replies.findIndex(({ error }) => error !== undefined);
+			if (bad < 0) {
+				plan.ready = true;
+				if (DEV) this._warnMisfit(plan, replies[0].misfit);
+				continue;
+			}
+			this._freeSlots.push(plan.slot);
+			plan.slot = -1;
+			const failure = new ECSError(
+				ECS_ERROR.PARALLEL_KERNEL_FAILED,
+				`worker ${bad} could not load the kernel export '${plan.exportName}': ${String(replies[bad].error).replace(/\.$/, "")}. Check the module and the export name.`
+			);
+			this._failures.set(plan, failure);
+			// contract: WORKER-37
+			if (!this._attached) {
+				this._pending.unshift(...pending.slice(p + 1));
+				break;
+			}
+			if (DEV) this._world.warn(`${failure.message} Its system runs \`fn\`.`);
 		}
 		this._resume();
+	}
+
+	// contract: WORKER-36
+	private _warnMisfit(plan: ParallelPlan, count: number | undefined): void {
+		if (count === undefined) return;
+		const columns = plan.specs.length >> 1;
+		this._world.warn(
+			`the js kernel export '${plan.exportName}' takes ${count} parameters, and its system names ${columns} columns. A worker calls it with each column, then begin, end and dt. Give it ${columns + 3} parameters, or ${columns + 2} without dt.`
+		);
 	}
 
 	private _load(plan: ParallelPlan): Promise<readonly WorkerReply[]> {
@@ -496,8 +557,13 @@ export class WorkerPool {
 			specs: plan.specs
 		};
 		const answered = Promise.all(
-			this._workers.map((worker) => {
-				worker.post(message);
+			this._workers.map((worker): Promise<WorkerReply> => {
+				try {
+					worker.post(message);
+				} catch (error) {
+					// contract: WORKER-37
+					return Promise.resolve({ type: "kernel", slot, error: String(error) });
+				}
 				return worker.expect("kernel", slot);
 			})
 		);
@@ -544,7 +610,7 @@ export class WorkerPool {
 	 * Hot path. The host parks for the length of the pass, so no structural
 	 * change can overlap it.
 	 */
-	public run(plan: ParallelPlan, ctx: SystemContext, deltaTime: number, runTick: number): boolean {
+	public run(plan: ParallelPlan, ctx: SystemContext, deltaTime: number): boolean {
 		if (!plan.ready || this._state !== "running") return false;
 		// contract: BACKEND-2
 		ctx.publishRowCounts();
@@ -577,8 +643,6 @@ export class WorkerPool {
 			if (done === expected) break;
 			const left = deadline - performance.now();
 			if (left <= 0) {
-				// contract: WORKER-24
-				this._stamp(plan, runTick);
 				const danger = this._cutOff(plan);
 				throw new ECSError(
 					ECS_ERROR.PARALLEL_KERNEL_FAILED,
@@ -588,35 +652,21 @@ export class WorkerPool {
 			Atomics.wait(ctl, CTL_DONE, done, left);
 		}
 
-		// contract: WORKER-24
-		this._stamp(plan, runTick);
-
 		const failed = Atomics.load(ctl, CTL_FAILED);
+		// contract: WORKER-38
+		if (failed < 0) {
+			throw new ECSError(
+				ECS_ERROR.PARALLEL_KERNEL_FAILED,
+				`the kernel export '${plan.exportName}' answered with a promise, and a kernel must not be async. The pass ends when the kernel returns, so nothing waits for the rest. Take async and await out of it.`
+			);
+		}
 		if (failed !== 0) {
 			throw new ECSError(
 				ECS_ERROR.PARALLEL_KERNEL_FAILED,
-				`worker ${failed - 1} threw inside the kernel export '${plan.exportName}'. The world is unchanged for the rows that worker owned. Fix the kernel, or lower parallel.minRows to keep the system sequential.`
+				`worker ${failed - 1} threw inside the kernel export '${plan.exportName}'. The rows that it wrote before that stay written. Fix the kernel, or raise parallel.minRows to keep the system sequential.`
 			);
 		}
 		return true;
-	}
-
-	// contract: WORKER-24
-	private _stamp(plan: ParallelPlan, runTick: number): void {
-		const archetypes = plan.query.archetypes as unknown as readonly Archetype[];
-		const writes = plan.writes;
-		for (let a = 0; a < archetypes.length; a++) {
-			const archetype = archetypes[a];
-			if (!archetype.hasColumns) continue;
-			for (let w = 0; w < writes.length; w++) {
-				const def = writes[w];
-				archetype.columnGroupMut(def, runTick);
-				const ticks = archetype.rowTicks[def.id as number];
-				if (ticks !== undefined) ticks.fill(runTick, 0, archetype.enabledCount);
-			}
-		}
-		// contract: CHANGE-10
-		for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id as number);
 	}
 
 	// contract: WORKER-27
@@ -671,8 +721,6 @@ export class WorkerPool {
 		const running = this._state === "running";
 		this._state = "detached";
 		this._pending.length = 0;
-		// contract: WORKER-19
-		this._syncing.catch(() => {});
 		if (running) {
 			const ctl = this._ctl;
 			Atomics.store(ctl, CTL_KERNEL, JOB_STOP);

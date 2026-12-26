@@ -751,7 +751,8 @@ function coversSet(where, fail, what, got, want) {
  *     lost the component, and a disabled entity. The model applies the same three
  *     rules, so equality is the assertion.
  *  2. `onSet` with the granularity of an archetype, each archetype that holds an
- *     agent that the tick wrote, marked or enabled must be present. The set may hold
+ *     agent that the tick wrote, marked or enabled, and at least one enabled agent,
+ *     must be present. The set may hold
  *     more, because a row that moves into an archetype also makes its columns changed,
  *     and the documentation says that the detection is conservative on purpose. The
  *     idle tail is what bounds the report from above.
@@ -892,15 +893,17 @@ export function changeCheck(where, ref, world, fail, touched, opts) {
 	);
 
 	// ── 2 and 3. the granularity of an archetype: complete ──────────────────
-	// The observer reads the tick for the change on the archetype, and not a query.
-	// Therefore it reaches an archetype whose rows are all disabled, and the strong
-	// expected value applies to it.
+	// The observer skips an archetype whose rows are all disabled. One enabled agent is
+	// enough for a report, also when the tick wrote only disabled agents beside it.
+	const enabledSigs = new Set();
+	for (const a of ref.liveAgents()) if (!ref.isDisabled(a)) enabledSigs.add(ref.refSignature(a));
+	const wantSetSigs = new Set([...wantSigs].filter((sig) => enabledSigs.has(sig)));
 	coversSet(
 		where,
 		fail,
 		"onSet(Touch) with the granularity of an archetype",
 		world.setArchSigs,
-		wantSigs
+		wantSetSigs
 	);
 	coversSet(where, fail, "changed(Touch)", world.changedTouchSigs, wantSigsEnabled);
 	// The arm with `includeDisabled()` must reach the all-disabled archetypes too.
@@ -942,9 +945,8 @@ export function changeCheck(where, ref, world, fail, touched, opts) {
 		world.ageArchIdsNow
 	);
 	// The observer takes a different path. It does not read a query. It visits each
-	// archetype that has one or more rows and a tick at or after its own baseline.
-	// Therefore it also reaches an archetype whose rows are all disabled, and an
-	// archetype that a row moved into, which `ageTick` may not have visited. So it is
+	// archetype that has an enabled row and a tick at or after its own baseline.
+	// Therefore it also reaches an archetype that a row moved into, which `ageTick` may not have visited. So it is
 	// bounded on both sides and not pinned to one value: it must hold every archetype
 	// that `ageTick` visited, and it must hold nothing outside the archetypes that
 	// carry `Age` and have a row now.
@@ -995,7 +997,7 @@ export function changeCheck(where, ref, world, fail, touched, opts) {
 			fail,
 			`onSet(Touch) with the granularity of an archetype ${idle}`,
 			world.setArchSigs,
-			wantSigs
+			wantSetSigs
 		);
 		sameSet(where, fail, `changed(Touch) ${idle}`, world.changedTouchSigs, wantSigsEnabled);
 		sameSet(

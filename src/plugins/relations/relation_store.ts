@@ -30,6 +30,7 @@ import {
 	type RelationStoreView,
 	type SourceOrder
 } from "../../core/ecs/relation";
+import { DEV } from "../../dev_flag";
 import { sortIds, sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
 
 const EMPTY_TAG_VALUES: Readonly<Record<string, number>> = Object.freeze({});
@@ -78,6 +79,13 @@ export abstract class RelationStore implements RelationStoreView {
 		this.sparse = sparse;
 		this._store = store;
 		this.onDeleteTarget = onDeleteTarget;
+	}
+
+	// contract: QUERY-18
+	public walkNeeds(id: EntityID): boolean {
+		if (this.onDeleteTarget !== "clear" || this._store.walkDepth === 0) return false;
+		const single = (source: EntityID) => this.targetsAt(getEntityIndex(source)).length === 1;
+		return this.sourcesOf(id).some(single);
 	}
 
 	protected _linkReverse(tgt: EntityID, src: EntityID): void {
@@ -240,6 +248,7 @@ class ExclusiveRelationStore extends RelationStore {
 		const cur = this._store.getField(idx, 0);
 		if (cur === undefined) return;
 		if (tgt !== undefined && cur !== (tgt as number)) return;
+		if (DEV) this._store.assertMayLeave(idx);
 		this._unlinkReverse(unsafeCast<EntityID>(cur), src);
 		this._store.remove(idx);
 	}
@@ -340,12 +349,14 @@ class MultiRelationStore extends RelationStore {
 		const set = this._forward.get(idx);
 		if (set === undefined) return;
 		if (tgt === undefined) {
+			if (DEV) this._store.assertMayLeave(idx);
 			this._forward.delete(idx);
 			set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
 			this._store.remove(idx);
 			return;
 		}
 		if (!set.has(tgt as number)) return;
+		if (DEV && set.size === 1) this._store.assertMayLeave(idx);
 		set.delete(tgt as number);
 		this._unlinkReverse(tgt, src);
 		if (set.size === 0) {

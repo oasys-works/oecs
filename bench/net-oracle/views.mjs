@@ -12,6 +12,9 @@
  *     the others. The same history with that end after the update gives each other view the same
  *     calls,
  *   - the same holds in the publish after a restore of a save,
+ *   - a projection or an `eq` that throws keeps its own row as it was, and nothing else. The
+ *     first error comes out of the call that published, and the next publish tries the row again,
+ *   - a view whose first projection throws does not exist,
  *   - after the last view of a component, no write of it is recorded.
  *
  * The change layer holds which changes a view must report.
@@ -42,6 +45,14 @@ const EARLIER = "a view that ends after its publish, in the same round";
 const IN_EQ = "a view that ends in an eq";
 const IN_MEMO = "a memo that runs again in a publish";
 const LOADED = "a view that ends in the publish after a restore";
+const THROWN = {
+	project: "a projection that throws, with rows or views after it",
+	eq: "an eq that throws",
+	load: "a projection that throws in a restore",
+	seed: "a view whose first projection throws",
+	twice: "two rows that throw in one publish",
+	gone: "a row that threw and that is gone in the next publish"
+};
 
 const FIELDS = { H: ["hp", "mp"], K: ["v"], T: [] };
 const COMPS = ["H", "K", "T"];
@@ -67,6 +78,9 @@ class Facts {
 	}
 }
 
+/** What a projection or an `eq` of a history throws. */
+class Planned extends Error {}
+
 /** Solid runs a memo again when somebody reads it, and an effect after the publish. */
 const runsAtOnce = ({ kind, kids }) => kind === "memo" && kids.every(runsAtOnce);
 
@@ -86,6 +100,8 @@ class ViewRun {
 		this.fired = new Map();
 		this.todo = [];
 		this.saves = [];
+		/** The first error of a history in the call that runs. */
+		this.fault = null;
 		/** The host wrote, and no update came yet. */
 		this.behind = false;
 	}
@@ -199,6 +215,8 @@ class ViewRun {
 		const def = this.def[comp];
 		const v = this.views.length;
 		const entry = { ...spec, v, owner: spec.free ? null : owner, ended: false, born: this.update };
+		// The entities whose call threw in the last publish, and the rows after the publish before.
+		Object.assign(entry, { failed: new Set(), shows: new Map() });
 		this.views.push(entry);
 		if (comp === "T" && facts.shown("T").length > 0) stats.saw(FIRST);
 		if (spec.free && owner !== null) stats.saw(UNOWNED);
@@ -226,8 +244,25 @@ class ViewRun {
 			}
 			return ecs.solid.component(def, project, { granularity: grain, ...(spec.eq ? { eq } : {}) });
 		};
-		entry.view = spec.free ? lib.reactive.runWithOwner(null, make) : make();
+		this.seeds = spec.bad;
+		try {
+			entry.view = spec.free ? lib.reactive.runWithOwner(null, make) : make();
+		} catch (error) {
+			if (!(error instanceof Planned)) throw error;
+			stats.saw(THROWN.seed);
+			Object.assign(entry, { ended: true, why: "a throw in its first projection", frozen: "" });
+			this.fault = null;
+		}
+		this.seeds = undefined;
 		return entry;
+	}
+
+	/** Throw in the call of a projection or an `eq` for one row. */
+	fail(entry, text) {
+		const error = new Planned(`${text} of ${this.name(entry)}`);
+		this.fault ??= error;
+		entry.failed.add(entry.now);
+		throw error;
 	}
 
 	project(entry, row) {
@@ -239,7 +274,13 @@ class ViewRun {
 		}
 		const value = comp === "T" ? `entity ${key}` : row.field(FIELDS[comp][0]);
 		this.log.push([this.update, entry.v, key, value]);
+		entry.now = row.eid;
+		if (this.seeds !== undefined && --this.seeds === 0) this.fail(entry, "a first projection");
 		this.middle(entry, "project");
+		entry.failed.delete(entry.now);
+		// The row shows this value, if no `eq` throws after it.
+		entry.old = entry.shows.get(entry.now);
+		entry.shows.set(entry.now, value);
 		return value;
 	}
 
@@ -255,6 +296,14 @@ class ViewRun {
 		for (const end of this.ends) {
 			if (end.done || end.site !== site || end.turn !== this.turns[site]) continue;
 			end.done = true;
+			if (end.op === "throw") {
+				const { stats } = this;
+				if (this.fault !== null) stats.saw(THROWN.twice);
+				if (site === "eq") stats.saw(THROWN.eq);
+				else stats.saw(this.loading ? THROWN.load : THROWN.project);
+				if (site === "eq") entry.shows.set(entry.now, entry.old);
+				this.fail(entry, site === "eq" ? "an eq" : "a projection");
+			}
 			this.fired.set(this.update, [...(this.fired.get(this.update) ?? []), end]);
 			const before = this.live();
 			this.ending = true;
@@ -407,15 +456,28 @@ class ViewRun {
 
 	/** Run `call`, in which the views publish. */
 	publish({ ends = [] }, call) {
+		const { ecs } = this;
 		this.update++;
 		this.turns = { project: 0, eq: 0 };
 		this.ends = this.later === null ? structuredClone(ends) : [];
 		this.publishing = true;
+		this.fault = null;
+		const again = this.live().flatMap(({ failed }) => [...failed]);
+		for (const { failed } of this.live()) failed.clear();
+		let thrown = null;
 		try {
 			call();
+		} catch (error) {
+			if (!(error instanceof Planned)) throw error;
+			thrown = error;
 		} finally {
 			this.publishing = false;
 			this.todo = [];
+		}
+		if (again.some((id) => !ecs.isAlive(id))) this.stats.saw(THROWN.gone);
+		if (thrown !== this.fault) {
+			const [got, want] = [thrown, this.fault].map((e) => e?.message ?? "nothing");
+			differ("the error of a projection", `the call threw ${got}, not ${want}`);
 		}
 		this.behind = false;
 		for (const end of this.later?.get(this.update) ?? []) this.end(end);
@@ -457,7 +519,11 @@ class ViewRun {
 			if (there) return facts.value(key, entry);
 			return JSON.stringify(Object.fromEntries(fields.map((f) => [f, 0])));
 		}
-		return `${comp} ${JSON.stringify(shown.map((at) => [at, facts.value(at, entry)]))}`;
+		const rows = shown.map((at) => {
+			const id = this.ids[at];
+			return [at, entry.failed.has(id) ? entry.shows.get(id) : facts.value(at, entry)];
+		});
+		return `${comp} ${JSON.stringify(rows.filter(([, value]) => value !== undefined))}`;
 	}
 
 	compare() {
@@ -467,7 +533,11 @@ class ViewRun {
 			stats.checks++;
 			const got = this.look(entry);
 			const want = entry.ended ? entry.frozen : this.should(entry);
-			if (got === want) continue;
+			if (got === want) {
+				if (!entry.ended && entry.kind === "component")
+					entry.shows = new Map(entry.view.keys().map((id) => [id, entry.view.cell(id)()]));
+				continue;
+			}
 			const kind = entry.ended ? "a view that moves after its end" : "what a view shows";
 			differ(kind, `${this.name(entry)} shows ${got}, not ${want}`);
 		}
@@ -522,13 +592,14 @@ function matched(now, later) {
 }
 
 // ── the histories ───────────────────────────────────────────────────────────
-function viewSpec(rand, { tags, eqs }) {
+function viewSpec(rand, { tags, eqs, throws }) {
 	const comp = pick(rand, tags ? ["T", "T", "H", "K"] : ["H", "H", "K"]);
 	const kind = pick(rand, ["component", "component", "fields", "singleton"]);
 	const grain = chance(rand, 0.6) || kind === "singleton" ? "entity" : "archetype";
 	const fields = FIELDS[comp].filter(() => chance(rand, 0.7));
-	const eq = eqs && kind !== "singleton" && chance(rand, 0.7);
+	const eq = eqs && (throws ? kind === "component" : kind !== "singleton") && chance(rand, 0.7);
 	return {
+		...(throws && kind === "component" && chance(rand, 0.15) ? { bad: 1 + upTo(rand, 3) } : {}),
 		comp,
 		kind,
 		grain,
@@ -569,6 +640,7 @@ const lives = (options) => (seed) => {
 		}))
 	});
 	const end = () => {
+		if (options.throws) return { op: "throw" };
 		const ops = [{ op: "drop", view: upTo(rand, 12) }];
 		if (owners.length > 0) ops.push({ op: "end", root: upTo(rand, 4) });
 		if (owners.includes("memo")) ops.push({ op: "poke", node: upTo(rand, 5) });
@@ -639,6 +711,11 @@ export const VIEW_FAMILIES = {
 		make: lives({ loads: true, onlyLoads: true, middles: ["project"] }),
 		needs: [LOADED]
 	},
+	throws: {
+		seeds: 500,
+		make: lives({ loads: true, eqs: true, throws: true, middles: ["project", "project", "eq"] }),
+		needs: Object.values(THROWN)
+	},
 	mixed: {
 		seeds: 500,
 		make: lives({
@@ -680,7 +757,8 @@ const showView = (spec) => {
 		kind === "component" ? "" : `, fields [${fields}]`,
 		kind === "singleton" ? `, entity ${at} of the ones there are` : "",
 		eq ? ", with an eq" : "",
-		free ? ", with no owner" : ""
+		free ? ", with no owner" : "",
+		spec.bad === undefined ? "" : `, that throws in its first call ${spec.bad}`
 	];
 	return `a ${kindOf(spec)} ${comp}${more.join("")}`;
 };
@@ -708,6 +786,8 @@ function showOp(op) {
 			return `restore save ${op.save}${ends}`;
 		case "drop":
 			return `dispose view ${op.view}${when}`;
+		case "throw":
+			return `a throw${when}`;
 		case "end":
 			return `end root ${op.root}${when}`;
 		case "poke":

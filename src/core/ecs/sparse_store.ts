@@ -18,7 +18,8 @@ import { Brand, type AnyTypedArray, type TypedArrayTag } from "../../type_primit
 import { FNV1A_OFFSET_BASIS, fnv1aStep } from "../store/state_hash";
 import { TYPE_TAG, TYPED_ARRAY_TAG_TO_TYPE_TAG } from "../store/descriptor";
 import { DEV } from "../../dev_flag";
-import { enterValues, leaveValues } from "./value_read";
+import { enterValues, fieldValue, leaveValues } from "./value_read";
+import { memberLeavesWalkError } from "./walk_guard";
 import { MAX_INDEX, type EntityID } from "./entity";
 import { fieldGids, NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
 import { readElemOf, writeElem } from "./row_kinds";
@@ -62,7 +63,7 @@ export interface SavedMembers {
 	pos: Int32Array;
 	dense: Uint32Array;
 	readonly cols: AnyTypedArray[];
-	ticks: Uint32Array | null;
+	ticks: Float64Array | null;
 	marks: [number, number, number];
 	left: EntityID[];
 }
@@ -83,7 +84,8 @@ export class SparseComponentStore {
 	private _dense: Uint32Array;
 	private _size = 0;
 	private _canonical: Uint32Array = NO_INDICES;
-	public ticks: Uint32Array | null = null;
+	// contract: CHANGE-20
+	public ticks: Float64Array | null = null;
 	public changedTick = 0;
 	public drainTick = 0;
 	public lastDrainRun = 0;
@@ -210,13 +212,13 @@ export class SparseComponentStore {
 		const cols = this._cols;
 		if (this._allF64) {
 			for (let f = 0; f < names.length; f++) {
-				(cols[f] as Float64Array)[index] = values[names[f]] ?? 0;
+				(cols[f] as Float64Array)[index] = fieldValue(values, names[f]);
 			}
 			return;
 		}
 		const kinds = this._kinds;
 		for (let f = 0; f < names.length; f++)
-			writeElem(kinds[f], cols[f], index, values[names[f]] ?? 0);
+			writeElem(kinds[f], cols[f], index, fieldValue(values, names[f]));
 	}
 
 	// contract: COMP-1, COMP-3
@@ -224,7 +226,7 @@ export class SparseComponentStore {
 		const names = this.fieldNames;
 		try {
 			if (DEV) enterValues();
-			for (let f = 0; f < names.length; f++) this._staged[f] = values[names[f]] ?? 0;
+			for (let f = 0; f < names.length; f++) this._staged[f] = fieldValue(values, names[f]);
 			if (DEV) leaveValues();
 		} catch (error) {
 			if (DEV) leaveValues();
@@ -256,10 +258,22 @@ export class SparseComponentStore {
 		for (let f = 0; f < cols.length; f++) writeElem(kinds[f], cols[f], index, source[at + f]);
 	}
 
+	public walkDepth = 0;
+
+	// contract: QUERY-18
+	public assertMayLeave(index: number): void {
+		if (this.walkDepth > 0 && this.has(index)) this.refuseLeave();
+	}
+
+	public refuseLeave(): never {
+		throw memberLeavesWalkError("remove");
+	}
+
 	// contract: SPARSE-3
 	public remove(index: number): boolean {
 		const p = this._pos[index];
 		if (!(p >= 0)) return false;
+		if (DEV) this.assertMayLeave(index);
 		const last = --this._size;
 		const moved = this._dense[last];
 		this._dense[p] = moved;
@@ -270,6 +284,7 @@ export class SparseComponentStore {
 
 	// contract: CHANGE-8
 	public removeFrom(index: number, id: EntityID): void {
+		if (DEV) this.assertMayLeave(index);
 		if (this.trackDirty && this.has(index) && this.ticks![index] > this.drainTick)
 			this.left.push(id);
 		this.remove(index);
@@ -296,7 +311,7 @@ export class SparseComponentStore {
 	}
 
 	public trackTicks(): void {
-		if (this.ticks === null) this.ticks = new Uint32Array(this._cap);
+		if (this.ticks === null) this.ticks = new Float64Array(this._cap);
 	}
 
 	public stampMember(index: number, tick: number): void {
@@ -413,7 +428,7 @@ export class SparseComponentStore {
 		pos.set(this._pos);
 		this._pos = pos;
 		if (this.ticks !== null) {
-			const ticks = new Uint32Array(cap);
+			const ticks = new Float64Array(cap);
 			ticks.set(this.ticks);
 			this.ticks = ticks;
 		}

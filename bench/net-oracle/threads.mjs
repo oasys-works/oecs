@@ -45,7 +45,7 @@ class Watched extends Real {
 		// A thread copies the environment data when it is made.
 		threads.setEnvironmentData(
 			latch.LATCH_KEY,
-			crew && { latch: crew.latch, busy, entry: String(url) }
+			crew && { latch: crew.latch, busy, entry: crew.entry ?? String(url) }
 		);
 		super(crew?.holds ? HELD_ENTRY : url, options);
 		threads.setEnvironmentData(latch.LATCH_KEY, null);

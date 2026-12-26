@@ -692,15 +692,18 @@ describe("startup()", () => {
 		const w = ruleWorld();
 		let fail = "hook";
 		const hook = (n: number, name?: string) =>
-			w.ecs.registerSystem({
-				reads: [],
-				writes: [],
-				fn: () => {},
-				onAdded: (ctx) => {
-					ctx.emit(w.K, { n });
-					if (name === fail) boom();
-				}
-			});
+			w.ecs.addSystems(
+				PHASE.UPDATE,
+				w.ecs.registerSystem({
+					reads: [],
+					writes: [],
+					fn: () => {},
+					onAdded: (ctx) => {
+						ctx.emit(w.K, { n });
+						if (name === fail) boom();
+					}
+				})
+			);
 		hook(1);
 		hook(2, "hook");
 		w.system(PHASE.PRE_STARTUP, (ctx) => ctx.emit(w.K, { n: 3 }));
@@ -905,7 +908,6 @@ describe("a run condition", () => {
 });
 
 describe("what can emit", () => {
-	// contract: ERROR-4
 	it("onSet: the host gets it after that update, and the systems in the next", () => {
 		const w = ruleWorld();
 		const e = w.ecs.spawnBundle(w.P({ x: 0 }));
@@ -922,7 +924,6 @@ describe("what can emit", () => {
 		expect(w.read()).toEqual([2]);
 		w.update(SHORT, 2);
 		expect(runs).toEqual([[], [], [2], []]);
-		expect(ECS_ERROR.OBSERVER_ONSET_EMIT).toBe("OBSERVER_ONSET_EMIT");
 	});
 
 	it("an effect of Solid", () => {

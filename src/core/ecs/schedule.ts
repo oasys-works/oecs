@@ -8,7 +8,6 @@
  * systems of one phase into the plan that the run walks.
  ***/
 
-import { topologicalSort } from "../../type_primitives";
 import { SCHEDULE } from "./phase";
 import { membersBySet, sortSystems } from "./schedule_plan";
 import type { PhasePlan, SetMembers, SetOrdering, SystemNode } from "./schedule_plan";
@@ -21,6 +20,7 @@ import type { RunCondition } from "./run_condition";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import { STARTUP_DELTA_TIME } from "./utils/constants";
 import { accessCheck } from "./access_check";
+import { NO_READER } from "./heard";
 import type { EventPosition } from "./event";
 import { DEV } from "../../dev_flag";
 
@@ -98,6 +98,9 @@ export class Schedule {
 	private readonly _lastRunTicks: number[] = [];
 	private readonly _slotBySystem: Map<SystemDescriptor, number> = new Map();
 	private readonly _freeSlots: number[] = [];
+	private readonly _freshSlots: number[] = [];
+	private _freedIn = 0;
+	private _drives = 0;
 	private _driveDepth = 0;
 	private readonly _removed = DEV ? new WeakMap<SystemDescriptor, number>() : null;
 	private _phaseRun = 0;
@@ -138,14 +141,18 @@ export class Schedule {
 	}
 
 	public addPhase(name: string, config: PhaseConfig): Phase {
+		const before = [...(config.before ?? EMPTY_ARRAY)].map((target) => this._checkPhase(target));
+		const after = [...(config.after ?? EMPTY_ARRAY)].map((target) => this._checkPhase(target));
 		const node = this._declarePhase(name, config.loop);
-		for (const target of config.before ?? EMPTY_ARRAY) {
-			node.before.push(this._checkPhase(target));
+		node.before.push(...before);
+		node.after.push(...after);
+		try {
+			this._resolveOrder(config.loop);
+		} catch (error) {
+			// contract: PHASE-18
+			this._phases.pop();
+			throw error;
 		}
-		for (const target of config.after ?? EMPTY_ARRAY) {
-			node.after.push(this._checkPhase(target));
-		}
-		this._resolveOrder(config.loop);
 		return node;
 	}
 
@@ -182,43 +189,40 @@ export class Schedule {
 
 	// contract: PHASE-1, PHASE-3
 	private _resolveOrder(loop: PhaseLoop): void {
-		const members: PhaseNode[] = [];
-		for (let i = 0; i < this._phases.length; i++) {
-			if (this._phases[i].loop === loop) members.push(this._phases[i]);
-		}
-		const edges = new Map<PhaseNode, PhaseNode[]>();
-		for (const node of members) edges.set(node, []);
-		const inLoop = new Set(members);
+		const members = this._phases.filter((node) => node.loop === loop);
+		const earlier = new Map(members.map((node) => [node, [] as PhaseNode[]]));
 		for (const node of members) {
-			for (const target of node.before) {
-				const other = this._resolvePhase(target);
-				if (other !== node && inLoop.has(other)) edges.get(node)!.push(other);
-			}
+			for (const target of node.before) earlier.get(this._resolvePhase(target))?.push(node);
 			for (const target of node.after) {
 				const other = this._resolvePhase(target);
-				if (other !== node && inLoop.has(other)) edges.get(other)!.push(node);
+				if (earlier.has(other)) earlier.get(node)!.push(other);
 			}
 		}
-		let sorted: PhaseNode[];
-		try {
-			sorted = topologicalSort(
-				members,
-				edges,
-				(a, b) => a.insertionOrder - b.insertionOrder,
-				(n) => n.name
-			);
-		} catch (err) {
-			if (err instanceof TypeError) {
+		const sorted = new Set<PhaseNode>();
+		const waiting = new Set<PhaseNode>();
+		const place = (node: PhaseNode): void => {
+			if (sorted.has(node)) return;
+			if (waiting.has(node)) {
+				const names = [...waiting].map(({ name }) => `'${name}'`);
 				throw new ECSError(
 					ECS_ERROR.CIRCULAR_PHASE_DEPENDENCY,
-					`the ${loop} phases cannot be ordered: ${err.message}. Drop one before or after from addPhase`
+					`the ${loop} phases cannot be ordered: ${names.slice([...waiting].indexOf(node)).join(", ")} ` +
+						`wait for each other. Drop one before or after from addPhase`
 				);
 			}
-			throw err;
-		}
-		if (loop === "startup") this._startupOrder = sorted;
-		else if (loop === "fixed") this._fixedOrder = sorted;
-		else this._updateOrder = sorted;
+			waiting.add(node);
+			earlier
+				.get(node)!
+				.sort((a, b) => a.insertionOrder - b.insertionOrder)
+				.forEach(place);
+			waiting.delete(node);
+			sorted.add(node);
+		};
+		members.forEach(place);
+		const order = [...sorted];
+		if (loop === "startup") this._startupOrder = order;
+		else if (loop === "fixed") this._fixedOrder = order;
+		else this._updateOrder = order;
 	}
 
 	public addSystems(phase: SchedulePhase, ...entries: (SystemDescriptor | SystemEntry)[]): void {
@@ -240,7 +244,8 @@ export class Schedule {
 				conditions,
 				sets,
 				seen: sets.map(() => 0),
-				looks: sets.map(() => 0)
+				looks: sets.map(() => 0),
+				hookWaits: descriptor.onAdded !== undefined
 			};
 
 			target.nodes.push(node);
@@ -327,7 +332,8 @@ export class Schedule {
 		if (removedSlot !== undefined) {
 			this._lastRunTicks[removedSlot] = 0;
 			this._slotBySystem.delete(system);
-			this._freeSlots.push(removedSlot);
+			this._ageFreeSlots();
+			this._freshSlots.push(removedSlot);
 		}
 		this._gatedSystems.delete(system);
 		this._invalidatePlans();
@@ -345,17 +351,60 @@ export class Schedule {
 		this._route = dispatch;
 	}
 
-	// contract: PHASE-6, SYSTEM-5
-	public runStartup(ctx: SystemContext, onPhaseEnd: () => void = () => {}): void {
+	// contract: SYSTEM-16
+	public hookWaits(system: SystemDescriptor): boolean {
+		return this._nodeOf(system)?.hookWaits === true;
+	}
+
+	private _nodeOf(system: SystemDescriptor): SystemNode | undefined {
+		return this._phaseBySystem.get(system)?.nodes.find((node) => node.descriptor === system);
+	}
+
+	// contract: ACCESS-3, SYSTEM-16
+	public runHook(system: SystemDescriptor, ctx: SystemContext): void {
+		const node = this._nodeOf(system)!;
+		if (DEV) accessCheck.enter(system);
+		try {
+			// contract: SYSTEM-12
+			system.onAdded!.call(system.self, ctx);
+		} finally {
+			if (DEV) accessCheck.leave();
+		}
+		node.hookWaits = false;
+	}
+
+	// contract: SYSTEM-16
+	private _runHooks(phase: PhaseNode, ctx: SystemContext, onHookEnd: () => void): void {
 		const callerTick = ctx.lastRunTick;
-		this._driveDepth++;
+		for (;;) {
+			let next: SystemNode | undefined;
+			for (const node of phase.nodes)
+				if (node.hookWaits && (next === undefined || node.insertionOrder < next.insertionOrder))
+					next = node;
+			if (next === undefined) break;
+			ctx.lastRunTick = 0;
+			ctx.advanceChangeTick();
+			if (DEV) ctx.gatedSystem = null;
+			this.runHook(next.descriptor, ctx);
+			ctx.advanceChangeTick();
+			ctx.flush();
+			onHookEnd();
+		}
+		ctx.lastRunTick = callerTick;
+	}
+
+	// contract: PHASE-6, SYSTEM-5
+	public runStartup(ctx: SystemContext, onEnd: () => void = () => {}): void {
+		const callerTick = ctx.lastRunTick;
+		if (this._driveDepth++ === 0) this._drives++;
 		try {
 			const order = this._startupOrder;
 			for (let i = 0; i < order.length; i++) {
 				if (this._startupDone.has(order[i])) continue;
+				this._runHooks(order[i], ctx, onEnd);
 				this._runPhase(order[i], ctx, STARTUP_DELTA_TIME);
 				this._startupDone.add(order[i]);
-				onPhaseEnd();
+				onEnd();
 			}
 			this._startupDone.clear();
 		} finally {
@@ -367,7 +416,7 @@ export class Schedule {
 	// contract: PHASE-9, SYSTEM-5
 	public runUpdate(ctx: SystemContext, deltaTime: number): void {
 		const callerTick = ctx.lastRunTick;
-		this._driveDepth++;
+		if (this._driveDepth++ === 0) this._drives++;
 		try {
 			const order = this._updateOrder;
 			for (let i = 0; i < order.length; i++) {
@@ -379,16 +428,18 @@ export class Schedule {
 		}
 	}
 
-	// contract: PHASE-9, SYSTEM-5
-	public runFixedUpdate(ctx: SystemContext, fixedDt: number): void {
+	// contract: PHASE-9, PHASE-10, SYSTEM-5
+	public runFixedUpdate(ctx: SystemContext, fixedDt: number, step = 0): void {
 		const callerTick = ctx.lastRunTick;
-		this._driveDepth++;
+		if (this._driveDepth++ === 0) this._drives++;
+		ctx.fixedStep = step;
 		try {
 			const order = this._fixedOrder;
 			for (let i = 0; i < order.length; i++) {
 				this._runPhase(order[i], ctx, fixedDt);
 			}
 		} finally {
+			ctx.fixedStep = -1;
 			ctx.lastRunTick = callerTick;
 			this._driveDepth--;
 		}
@@ -406,6 +457,10 @@ export class Schedule {
 	// contract: SYSTEM-14
 	public saveRunTicks(): () => void {
 		const saved = this._lastRunTicks.slice();
+		const added = this._nextInsertionOrder;
+		const waiting: SystemNode[] = [];
+		for (const { nodes, plan } of this._phases)
+			if (plan === null) for (const node of nodes) if (node.hookWaits) waiting.push(node);
 		const seen = new Map<SystemNode, number[]>();
 		if (this._conditionsBySet.size > 0)
 			for (const node of this._gatedSystems.values()) seen.set(node, node.seen.slice());
@@ -414,20 +469,33 @@ export class Schedule {
 				node.seen = seen.get(node) ?? node.seen.fill(0);
 			for (let i = 0; i < saved.length && i < this._lastRunTicks.length; i++)
 				this._lastRunTicks[i] = saved[i];
+			for (const node of waiting) {
+				if (node.hookWaits) continue;
+				node.hookWaits = true;
+				this._invalidatePlans();
+			}
+			for (const { nodes } of this._phases) {
+				for (const { descriptor, insertionOrder } of nodes) {
+					if (insertionOrder >= added) this._lastRunTicks[this._slotBySystem.get(descriptor)!] = 0;
+				}
+			}
 		};
 	}
 
 	// contract: SYSTEM-15
 	public eventPositions(): EventPosition[] {
 		const nodes = this._phases.flatMap((phase) => phase.nodes);
+		const ticks = this._lastRunTicks;
 		return nodes
 			.sort((a, b) => a.insertionOrder - b.insertionOrder)
 			.map(({ descriptor }) => {
 				const slot = this._slotBySystem.get(descriptor)!;
 				return {
 					key: descriptor.name ?? "",
-					tick: this._lastRunTicks[slot],
-					put: (tick) => void (this._lastRunTicks[slot] = tick)
+					get tick() {
+						return ticks[slot];
+					},
+					put: (tick) => void (ticks[slot] = tick)
 				};
 			});
 	}
@@ -451,10 +519,18 @@ export class Schedule {
 	}
 
 	// contract: SYSTEM-5
+	private _ageFreeSlots(): void {
+		if (this._driveDepth !== 0 && this._freedIn === this._drives) return;
+		while (this._freshSlots.length > 0) this._freeSlots.push(this._freshSlots.pop()!);
+		this._freedIn = this._drives;
+	}
+
+	// contract: SYSTEM-5
 	private _assignLastRunSlot(descriptor: SystemDescriptor): number {
 		let slot = this._slotBySystem.get(descriptor);
 		if (slot === undefined) {
-			const reused = this._driveDepth === 0 ? this._freeSlots.pop() : undefined;
+			this._ageFreeSlots();
+			const reused = this._freeSlots.pop();
 			if (reused !== undefined) {
 				slot = reused;
 				this._lastRunTicks[slot] = 0;
@@ -481,6 +557,7 @@ export class Schedule {
 		else this._lastRunTicks.fill(0);
 		this._slotBySystem.clear();
 		this._freeSlots.length = 0;
+		this._freshSlots.length = 0;
 		this._gatedSystems.clear();
 		this._conditionsBySet.clear();
 		this._orderingBySet.clear();
@@ -488,7 +565,7 @@ export class Schedule {
 
 	private _runPhase(phase: PhaseNode, ctx: SystemContext, deltaTime: number): void {
 		const cached = phase.plan;
-		const plan = cached !== null ? cached : this._buildPlan(phase);
+		const plan = cached !== null ? cached : this._openPlan(phase, ctx);
 		const sorted = plan.sorted;
 		const slots = plan.slots;
 		phase.running = plan;
@@ -496,9 +573,11 @@ export class Schedule {
 		const hasGates = this._gatedSystems.size > 0;
 		const backend = this._backend;
 		const route = this._route;
-		const routed = backend !== null || route !== null;
+		const routed = plan.routed;
 		const frameTick = backend !== null ? ctx.ecsTick : 0;
 		const phaseRun = ++this._phaseRun;
+		const store = ctx["_store"];
+		store.heard = null;
 		for (let i = 0; i < sorted.length; i++) {
 			const desc = sorted[i];
 			// contract: SYSTEM-4
@@ -518,6 +597,7 @@ export class Schedule {
 			ctx.lastRunTick = this._lastRunTicks[slots[i]];
 			// contract: PHASE-7
 			const run = ctx.advanceChangeTick();
+			store.beginRun();
 			if (DEV) accessCheck.enter(desc);
 			if (DEV) ctx.gatedSystem = node === undefined ? null : desc;
 			if (DEV) ctx.trace?.systemBegin(desc, phase.name);
@@ -525,19 +605,22 @@ export class Schedule {
 				// contract: BACKEND-1
 				if (routed) {
 					const plan = route !== null ? desc.routePlan : undefined;
-					if (plan !== undefined && route!.run(plan, ctx, deltaTime, run)) {
-					} else {
-						const handle = backend !== null ? desc.backendHandle : undefined;
-						if (handle !== undefined) {
-							// contract: BACKEND-2
-							ctx.publishRowCounts();
-							try {
+					try {
+						if (plan !== undefined && route!.run(plan, ctx, deltaTime, run)) {
+						} else {
+							const handle = backend !== null ? desc.backendHandle : undefined;
+							if (handle !== undefined) {
+								// contract: BACKEND-2
+								ctx.publishRowCounts();
 								backend!.run(handle, deltaTime, frameTick);
-							} finally {
-								// contract: BACKEND-3
-								ctx["_store"].notePass(desc.writes, run);
-							}
-						} else if (desc.fn !== undefined) invokeSystem(desc.fn, desc.self, ctx, deltaTime);
+							} else if (desc.fn !== undefined) invokeSystem(desc.fn, desc.self, ctx, deltaTime);
+						}
+					} finally {
+						// contract: BACKEND-3, WORKER-24
+						if (desc.backendHandle !== undefined)
+							ctx["_store"].notePass(desc.writes, ctx.changeTick);
+						else if (desc.parallel !== undefined)
+							ctx["_store"].notePass(desc.writes, ctx.changeTick, desc.passQuery);
 					}
 				} else if (desc.fn !== undefined) invokeSystem(desc.fn, desc.self, ctx, deltaTime);
 			} finally {
@@ -545,13 +628,15 @@ export class Schedule {
 				if (DEV) accessCheck.leave();
 			}
 			// contract: PHASE-8
-			this._lastRunTicks[slots[i]] = ctx.changeTick;
+			if (store.heard === null) this._lastRunTicks[slots[i]] = ctx.changeTick;
+			else this._endHeardRun(slots[i], store);
 			// contract: SYSTEM-8
 			if (node !== undefined)
 				for (let k = 0; k < node.looks.length; k++)
 					if (node.looks[k] !== 0) node.seen[k] = node.looks[k];
 		}
 		phase.running = null;
+		store.heard = NO_READER;
 		ctx.lastRunTick = callerTick;
 		// contract: PHASE-7
 		ctx.advanceChangeTick();
@@ -635,6 +720,21 @@ export class Schedule {
 		return true;
 	}
 
+	private _endHeardRun(slot: number, store: SystemContext["_store"]): void {
+		const ticks = this._lastRunTicks;
+		ticks[slot] = store.endRun(store.changeTick, {
+			get lastRunTick() {
+				return ticks[slot];
+			}
+		});
+	}
+
+	// contract: SYSTEM-16
+	private _openPlan(phase: PhaseNode, ctx: SystemContext): PhasePlan {
+		this._runHooks(phase, ctx, () => {});
+		return this._buildPlan(phase);
+	}
+
 	private _buildPlan(phase: PhaseNode): PhasePlan {
 		const sorted = sortSystems(
 			phase.nodes,
@@ -646,7 +746,13 @@ export class Schedule {
 		);
 		const slots = new Int32Array(sorted.length);
 		for (let i = 0; i < sorted.length; i++) slots[i] = this._assignLastRunSlot(sorted[i]);
-		const plan: PhasePlan = { sorted, slots, setMembers: membersBySet(phase.nodes) };
+		const routed = sorted.some(
+			(desc) =>
+				desc.routePlan !== undefined ||
+				desc.parallel !== undefined ||
+				desc.backendHandle !== undefined
+		);
+		const plan: PhasePlan = { sorted, slots, setMembers: membersBySet(phase.nodes), routed };
 		phase.plan = plan;
 		return plan;
 	}

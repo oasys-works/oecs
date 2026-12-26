@@ -422,7 +422,7 @@ describe("the access check after a startup", () => {
 				if (bad) throw new Error("bad");
 			}
 		});
-		world.registerSystem(system);
+		world.addSystems(SCHEDULE.UPDATE, world.registerSystem(system));
 		expect(() => world.startup()).toThrow("bad");
 		expect(world.getField(e, Pos, "x")).toBe(4);
 		bad = false;

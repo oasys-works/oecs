@@ -12,6 +12,7 @@ import type {
 	ComponentDef,
 	DeclaredQueryTerm,
 	MutableColumnsForSchema,
+	ReadonlyColumn,
 	SchemaOf
 } from "./component";
 import type { QueryResolver } from "./query_cache";
@@ -78,7 +79,7 @@ export class ChunkColumns<
 	 * when no entity-level `onSet` observer tracks `def`, because the column
 	 * exists for tracked components only. `def` must be a term of the
 	 * iterating query. */
-	public ticksMut<D extends ComponentDef<any>>(def: D & DeclaredQueryTerm<Defs, D>): Uint32Array {
+	public ticksMut<D extends ComponentDef<any>>(def: D & DeclaredQueryTerm<Defs, D>): Float64Array {
 		const arch = this._arch;
 		const cid = def.id as number;
 		const t = arch.rowTicks[cid];
@@ -99,7 +100,7 @@ export class ChunkColumns<
 	 * iterating query. */
 	public ticksRead<D extends ComponentDef<any>>(
 		def: D & DeclaredQueryTerm<Defs, D>
-	): Readonly<Uint32Array> {
+	): ReadonlyColumn {
 		const arch = this._arch;
 		const cid = def.id as number;
 		const t = arch.rowTicks[cid];

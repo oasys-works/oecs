@@ -296,7 +296,7 @@ describe("a walk of one query inside a walk of another", () => {
 				cols.ticksMut(Pos).fill(9, 0, n);
 				expect(cols.arch.changedTick[Pos.id]).toBe(7);
 				expect([...cols.arch.rowTicks[Pos.id]!.subarray(0, n)]).toEqual([9, 9]);
-				expect([...cols.ticksRead(Pos).subarray(0, n)]).toEqual([9, 9]);
+				expect(Array.from(cols.ticksRead(Pos)).slice(0, n)).toEqual([9, 9]);
 				cols.arch.getColumnMut(Pos, "x", 11)[0] = 6;
 			});
 			const real = pos.nonEmptyArchs()[0];

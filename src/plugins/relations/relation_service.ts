@@ -225,6 +225,10 @@ export class RelationService implements RelationHooks {
 		return [...doomed];
 	}
 
+	public walkNeeds(root: EntityID): boolean {
+		return this.doomedWith(root).some((id) => this._relations.some((rs) => rs.walkNeeds(id)));
+	}
+
 	public relationBackingSparseId(def: RelationDef): SparseComponentID {
 		return sparseIdOf(this._relationOf(def).sparse) as SparseComponentID;
 	}
@@ -256,8 +260,8 @@ export class RelationService implements RelationHooks {
 			const id = unsafeCast<EntityID>(out[i]);
 			const idx = getEntityIndex(id);
 			const archId = entArch[idx];
-			// contract: ENTITY-7
-			if (archId === UNASSIGNED) continue;
+			// contract: RELATION-19
+			if (!this._host.isAlive(id)) continue;
 			const arch = archetypes[archId];
 			// contract: QUERY-16
 			if (!filter.admits(arch)) continue;

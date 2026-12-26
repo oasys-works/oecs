@@ -13,6 +13,7 @@ DEFER-1:
     to: this._store.destroyEntity(id);
   - file: src/core/ecs/schedule.ts
     from: |
+      		// contract: DEFER-1
       		ctx.flush();
     to: ""
 DEFER-2:
@@ -50,7 +51,7 @@ DEFER-3:
       			// contract: COMP-3
       			if (DEV) enterValues();
       			// contract: COMP-1, DEFER-8
-      			for (let f = 0; f < fields.length; f++) pool[at + f] = values[fields[f]] ?? 0;
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
       			if (DEV) leaveValues();
       		} catch (error) {
       			if (DEV) leaveValues();
@@ -83,7 +84,7 @@ DEFER-3:
 
       \t\t\t// contract: COMP-1, DEFER-8
 
-      \t\t\tfor (let f = 0; f < fields.length; f++) pool[at + f] = values[fields[f]] ?? 0;
+      \t\t\tfor (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
 
       \t\t\tif (DEV) leaveValues();
 
@@ -101,15 +102,17 @@ DEFER-3:
 
       \t\t}
 
+      \t\t// contract: DEFER-3
+
       \t\t"
 DEFER-4:
   - file: src/core/ecs/system_context.ts
     from: |-
-      this._store.flushStructural();
-      		this._store.flushDestroys();
+      			store.flushStructural();
+      			store.flushDestroys();
     to: |-
-      this._store.flushDestroys();
-      		this._store.flushStructural();
+      			store.flushDestroys();
+      			store.flushStructural();
 DEFER-5:
   - file: src/core/ecs/system_context.ts
     from: this._store.addSparse(entityId, def, values[0] as Record<string, number> | undefined);
@@ -147,7 +150,7 @@ DEFER-7:
     to: "\t\t\t\t\t\t"
 DEFER-8:
   - file: src/core/ecs/deferred_commands.ts
-    from: |-
+    from: |
       public queueAdd(
       		id: EntityID,
       		def: ComponentDef,
@@ -165,7 +168,7 @@ DEFER-8:
       			// contract: COMP-3
       			if (DEV) enterValues();
       			// contract: COMP-1, DEFER-8
-      			for (let f = 0; f < fields.length; f++) pool[at + f] = values[fields[f]] ?? 0;
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
       			if (DEV) leaveValues();
       		} catch (error) {
       			if (DEV) leaveValues();
@@ -236,6 +239,10 @@ DEFER-8:
 
       	public get pendingCount(): number {
       		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+      	}
+
+      	public beginRun(): void {
+      		this.waiting = this.addLen + this.removeLen + this.destroyLen + this.toggleLen;
       	}
 
       	public clearAdds(): void {
@@ -384,7 +391,7 @@ DEFER-8:
       	}
 
       	private _drain(): void {
-    to: |-
+    to: |
       private _late: (() => void)[] = [];
       	public queueAdd(
       		id: EntityID,
@@ -403,7 +410,7 @@ DEFER-8:
       			// contract: COMP-3
       			if (DEV) enterValues();
       			// contract: COMP-1, DEFER-8
-      			this._late.push(() => { for (let f = 0; f < fields.length; f++) this.values[at + f] = values[fields[f]] ?? 0; }); void pool;
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
       			if (DEV) leaveValues();
       		} catch (error) {
       			if (DEV) leaveValues();
@@ -417,6 +424,9 @@ DEFER-8:
       		this.addIds[i] = id;
       		this.addDefs[i] = def;
       		this.addValues[i] = at;
+      		this._late.push(() => {
+      			for (let f = 0; f < fields.length; f++) this.values[at + f] = fieldValue(values, fields[f]);
+      		});
       	}
 
       	private _growValues(length: number): void {
@@ -474,6 +484,10 @@ DEFER-8:
 
       	public get pendingCount(): number {
       		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+      	}
+
+      	public beginRun(): void {
+      		this.waiting = this.addLen + this.removeLen + this.destroyLen + this.toggleLen;
       	}
 
       	public clearAdds(): void {
@@ -754,6 +768,9 @@ DEFER-12:
   - file: src/core/ecs/deferred_commands.ts
     from: "} else if (this.destroyLen > 0) {"
     to: "} else if (this.destroyLen > 0 && this.toggleLen === 0) {"
+  - file: src/core/ecs/deferred_commands.ts
+    from: while (this.addLen > 0 || this.removeLen > 0 || this.destroyLen > 0 || this.toggleLen > 0)
+    to: while (rounds === 0 || (this.clear(), false))
 DEFER-13:
   - file: src/core/ecs/deferred_commands.ts
     from: if (++rounds > OBSERVER_MAX_ROUNDS) {
@@ -787,16 +804,6 @@ DEFER-15:
     to: ""
 DEFER-16:
   - file: src/plugins/observers/observer_registry.ts
-    from: |-
-      		this._throwFault();
-      	}
-
-      	// contract: OBSERVER-6
-    to: |-
-      	}
-
-      	// contract: OBSERVER-6
-  - file: src/plugins/observers/observer_registry.ts
     from: "\t\tthis._fault ??= { error };"
     to: "\t\tthrow error;"
   - file: src/core/ecs/deferred_commands.ts
@@ -813,6 +820,27 @@ DEFER-16:
   - file: src/core/ecs/deferred_commands.ts
     from: fault ??= { error };
     to: fault = { error };
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._throwFault(outer);
+      	}
+
+      	// contract: OBSERVER-6
+      	private _closeRun
+    to: |-
+      	}
+
+      	// contract: OBSERVER-6
+      	private _closeRun
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._fault = null;
+      		return outer;
+    to: "\t\treturn outer;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      		this._faultCount = outer.count;
+    to: ""
 DEFER-17:
   - file: src/core/ecs/store.ts
     from: if (collecting) {

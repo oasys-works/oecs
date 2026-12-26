@@ -32,6 +32,8 @@ import {
 // size through `bindingsRegionBytes`. This test owns the value below, which
 // stands for a region of 64 fields at 2 bytes each.
 const BINDINGS_BYTES = 128;
+/** The first multiple of 8 behind the header. */
+const REGION_START = 56;
 // Internal layout primitives not surfaced through the barrel, exercised
 // directly so the 2³¹ overflow guard can be pinned without allocating
 // a 2 GiB SharedArrayBuffer.
@@ -290,8 +292,8 @@ describe("createColumnStore, sim-bindings region (opt-in)", () => {
 		const h = readStoreHeader(store.view);
 		// Region sits right after the header (no rings here), before the
 		// descriptor, a stable offset across grow/extend.
-		expect(h.bindingsOff).toBe(STORE_HEADER_BYTES);
-		expect(h.layoutDescriptorOff).toBe(STORE_HEADER_BYTES + BINDINGS_BYTES);
+		expect(h.bindingsOff).toBe(REGION_START);
+		expect(h.layoutDescriptorOff).toBe(REGION_START + BINDINGS_BYTES);
 	});
 
 	it("places the region after the command ring when both are present", () => {
@@ -301,9 +303,9 @@ describe("createColumnStore, sim-bindings region (opt-in)", () => {
 		});
 		const h = readStoreHeader(store.view);
 		const ringBytes = 16 /* header */ + 16 * 16; /* slots */
-		expect(h.commandRingOff).toBe(STORE_HEADER_BYTES);
-		expect(h.bindingsOff).toBe(STORE_HEADER_BYTES + ringBytes);
-		expect(h.layoutDescriptorOff).toBe(STORE_HEADER_BYTES + ringBytes + BINDINGS_BYTES);
+		expect(h.commandRingOff).toBe(REGION_START);
+		expect(h.bindingsOff).toBe(REGION_START + ringBytes);
+		expect(h.layoutDescriptorOff).toBe(REGION_START + ringBytes + BINDINGS_BYTES);
 	});
 
 	it("zero-fills the reserved region so a reused buffer can't bleed stale IDs", () => {
@@ -362,11 +364,11 @@ describe("createColumnStore, command ring", () => {
 			commandRingCapacitySlots: 16
 		});
 		const h = readStoreHeader(store.view);
-		expect(h.commandRingOff).toBe(STORE_HEADER_BYTES);
+		expect(h.commandRingOff).toBe(REGION_START);
 		// Descriptor region pushed past the ring. Ring sits between header and
 		// the (absent-by-default) bindings region, so its offset is unchanged.
 		const ringBytes = 16 /* header */ + 16 * 16; /* slots */
-		expect(h.layoutDescriptorOff).toBe(STORE_HEADER_BYTES + ringBytes);
+		expect(h.layoutDescriptorOff).toBe(REGION_START + ringBytes);
 	});
 
 	it("ring header is initialised (write_head=0, read_head=0, capacity set)", () => {

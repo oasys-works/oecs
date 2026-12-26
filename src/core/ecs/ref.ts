@@ -10,6 +10,7 @@
  ***/
 
 import type { ComponentSchema } from "./component";
+import { PlainValues } from "./value_read";
 import type { AnyTypedArray, TypedArrayTag } from "../../type_primitives";
 import { ECS_ERROR, ECSError } from "./utils/error";
 import { DEV } from "../../dev_flag";
@@ -154,7 +155,7 @@ function unpointedError(name: string): ECSError {
 
 function checkedCol(accessor: Accessor, gid: number, name: string): AnyTypedArray {
 	const cols = accessor.__cols;
-	if (cols === EMPTY_COLS) {
+	if (isUnpointed(accessor)) {
 		throw unpointedError(name);
 	}
 	const c = cols[gid];
@@ -297,8 +298,8 @@ const mixedAccessor: AccessorFactory = (gid, name) => ({
 // contract: COMP-1
 export function plainValues(accessor: object): Record<string, number> {
 	const cols = (accessor as Accessor).__cols;
-	if (cols === EMPTY_COLS) throw unpointedError("*");
-	const plain: Record<string, number> = {};
+	if (isUnpointed(accessor as Accessor)) throw unpointedError("*");
+	const plain = new PlainValues();
 	for (let gid = 0; gid < cols.length; gid++) {
 		if (cols[gid] === NO_COLUMN) continue;
 		const name = fieldNamesById[gid];
@@ -329,6 +330,12 @@ const CURSOR_RESERVED = "at";
 
 // contract: REF-7
 const EMPTY_COLS: AccessorColumns = [];
+
+// contract: REF-7
+const NO_ROW = -1;
+
+const isUnpointed = ({ __cols, __row }: Accessor): boolean =>
+	__cols === EMPTY_COLS || __row === NO_ROW;
 
 function primeAccessorShapes(): void {
 	const other: AccessorColumns = [];
@@ -385,7 +392,7 @@ export function createCursor<S extends ComponentSchema>(
 }
 
 export interface SparseTickPlane {
-	ticks: Uint32Array | null;
+	ticks: Float64Array | null;
 	changedTick: number;
 }
 
@@ -414,7 +421,7 @@ export function createSparseCursor<S extends ComponentSchema>(
 	}
 	const cursor = Object.create(ACCESSOR_PROTO) as Accessor;
 	cursor.__cols = cols;
-	cursor.__row = 0;
+	cursor.__row = NO_ROW;
 	const at =
 		plane === null
 			? function at(this: Accessor, entity: unknown) {

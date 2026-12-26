@@ -9,7 +9,7 @@
  ***/
 
 import { DEV } from "../../dev_flag";
-import { changedByGetterError } from "../../core/ecs/value_read";
+import { changedByGetterError, holdsField } from "../../core/ecs/value_read";
 import { ECSError, ECS_ERROR } from "../../core/ecs/utils/error";
 import type { EventReader, SavedEventChannel, SavedEventRows } from "../../core/ecs/event";
 import { EventRows } from "./event_rows";
@@ -17,29 +17,17 @@ import { EventRows } from "./event_rows";
 const missingFieldError = (field: string): ECSError =>
 	new ECSError(ECS_ERROR.FIELD_NOT_REGISTERED, `emit: event field "${field}" missing from values`);
 
-// contract: EVENT-11
-function holdsField(values: object, name: string): boolean {
-	if (!(name in values)) return false;
-	if (!(name in Object.prototype)) return true;
-	for (let o: object | null = values; o !== null; o = Object.getPrototypeOf(o) as object | null) {
-		const member = Object.getOwnPropertyDescriptor(o, name);
-		if (member === undefined) continue;
-		if (o === Object.prototype) return false;
-		const value: unknown = member.value;
-		return !(name === "constructor" && typeof value === "function" && value.prototype === o);
-	}
-	return true;
-}
-
 const NEVER = -1;
 
 export class EventChannel {
 	public listed = false;
+	public ready = false;
 	private _now: EventRows;
 	private _before: EventRows;
 	private readonly _older: EventRows;
 	private readonly _open: EventRows[] = [];
 	private readonly _spare: EventRows[] = [];
+	private readonly _held: EventRows[] = [];
 	private _hostRead = NEVER;
 	private _hostStart = 0;
 	private _hostRun = 0;
@@ -111,6 +99,62 @@ export class EventChannel {
 		return this._from(this._indexAfter(Math.max(since, floor)));
 	}
 
+	public unread(spans: readonly number[], end: number, floor: number): EventReader<any> {
+		const open = this._open;
+		for (const rows of open)
+			if (rows.spans === spans && rows.floor === floor && !rows.held) return rows.reader;
+
+		const rows = this._spare.pop() ?? new EventRows(this.fieldNames);
+		rows.first = NaN;
+		rows.spans = spans;
+		rows.floor = floor;
+		const now = this._now;
+		for (const from of floor < 0 ? [this._before, now] : this._rows()) {
+			for (let i = 0; i < spans.length; i += 2) {
+				const start = from.upTo(Math.max(floor, spans[i]));
+				rows.show(from, start, Math.max(start, from.upTo(spans[i + 1])));
+			}
+			rows.show(from, from.upTo(Math.max(floor, end)), from.count);
+		}
+		open.push(rows);
+		return rows.reader;
+	}
+
+	// contract: EVENT-7
+	public holdBack(given: boolean): number {
+		const held = this._held;
+		const mark = held.length;
+		const open = this._open;
+		while (open.length > 0) held.push(open.pop()!);
+		if (given) {
+			const now = this._now;
+			held.push(now);
+			this._now = this._spare.pop() ?? new EventRows(this.fieldNames);
+			this._now.first = now.first;
+			this._now.append(now, 0, now.count);
+		}
+		for (const rows of held) rows.held = true;
+		return mark;
+	}
+
+	public holdOn(mark: number): void {
+		const held = this._held;
+		while (held.length > mark) this._open.push(held.pop()!);
+	}
+
+	public spansWithEvents(spans: readonly number[], read: number): number[] {
+		const now = this._now;
+		const out: number[] = [];
+		for (let i = 0; i < spans.length; i += 2)
+			if (spans[i] >= read && now.upTo(spans[i + 1]) > now.upTo(spans[i]))
+				out.push(spans[i], spans[i + 1]);
+		return out;
+	}
+
+	public get newest(): number {
+		return this._now.lastTick;
+	}
+
 	// contract: EVENT-2, EVENT-6
 	public forHost(run: number): EventReader<any> {
 		if (this._hostRun !== run) {
@@ -147,12 +191,13 @@ export class EventChannel {
 		const now = this._now;
 		if (start === now.first) return now.reader;
 		const open = this._open;
-		for (let i = 0; i < open.length; i++) if (open[i].first === start) return open[i].reader;
+		for (let i = 0; i < open.length; i++)
+			if (open[i].first === start && !open[i].held) return open[i].reader;
 
 		const before = this._before;
 		// contract: EVENT-9
 		let rows = before;
-		if (start !== before.first) {
+		if (start !== before.first || before.held) {
 			rows = this._spare.pop() ?? new EventRows(this.fieldNames);
 			rows.first = start;
 			const older = this._older;
@@ -168,6 +213,8 @@ export class EventChannel {
 		const open = this._open;
 		while (open.length > 0) {
 			const rows = open.pop()!;
+			rows.held = false;
+			rows.spans = null;
 			// contract: EVENT-9
 			if (rows === this._before) rows.cut(rows.count);
 			else {

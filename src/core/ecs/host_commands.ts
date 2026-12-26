@@ -346,6 +346,7 @@ export class HostCommandQueue {
 	private _next = 0;
 	private _copyValues: CopyValues = (_def, values) => values;
 	private _tracked: Store | null = null;
+	private _onHostClear: () => void = () => {};
 	private _replay: ReplayFeed | null = null;
 
 	// contract: COMMAND-1, COMMAND-21
@@ -444,27 +445,55 @@ export class HostCommandQueue {
 	 * reified inverse, or a replay log, all of which produce `HostCommand` data
 	 * directly rather than calling the typed sugar above. */
 	push(cmd: HostCommand | HostEdit): this {
-		if (cmd.kind === "spawn")
-			this._put({
-				...cmd,
-				kind: "spawn",
-				// contract: COMMAND-4
-				components: this._copyEntries(cmd.components),
-				// contract: COMMAND-5
-				onSpawned: cmd.onSpawned?.bind(cmd)
-			});
-		else if (cmd.kind === "add_component")
-			this._put({
-				...cmd,
-				kind: "add_component",
-				// contract: COMMAND-5
-				eid: cmd.eid,
-				def: cmd.def,
-				// contract: COMMAND-4
-				values: this._copyValues(cmd.def, cmd.values)
-			});
-		else this._put(cmd);
+		this._put(cmd.kind === "edit" ? cmd : this._copyCommand(cmd));
 		return this;
+	}
+
+	// contract: COMMAND-4, COMMAND-5
+	private _copyCommand(cmd: HostCommand): HostCommand {
+		switch (cmd.kind) {
+			case "spawn":
+				return {
+					...cmd,
+					kind: "spawn",
+					components: this._copyEntries(cmd.components),
+					onSpawned: cmd.onSpawned?.bind(cmd)
+				};
+			case "add_component":
+				return {
+					...cmd,
+					kind: "add_component",
+					eid: cmd.eid,
+					def: cmd.def,
+					values: this._copyValues(cmd.def, cmd.values)
+				};
+			case "set_field":
+				return {
+					...cmd,
+					kind: "set_field",
+					eid: cmd.eid,
+					def: cmd.def,
+					field: cmd.field,
+					value: cmd.value
+				};
+			case "remove_component":
+				return { ...cmd, kind: "remove_component", eid: cmd.eid, def: cmd.def };
+			case "add_relation":
+			case "remove_relation":
+				return {
+					...cmd,
+					kind: cmd.kind,
+					eid: cmd.eid,
+					relation: cmd.relation,
+					target: cmd.target
+				};
+			case "despawn":
+			case "disable":
+			case "enable":
+				return { ...cmd, kind: cmd.kind, eid: cmd.eid };
+			default:
+				return { ...cmd };
+		}
 	}
 
 	// contract: COMMAND-4
@@ -504,6 +533,8 @@ export class HostCommandQueue {
 		const dropped = this._batch.slice(this._next).concat(this._pending);
 		this._pending.length = 0;
 		this._batch.length = this._next;
+		if (!this._tracked?.simulating && dropped.some((cmd) => cmd instanceof SimulatedEntry))
+			this._onHostClear();
 		dropEdits(dropped);
 		return dropped.length;
 	}
@@ -786,8 +817,15 @@ export interface HostCommandSink {
 	save?(): () => void;
 	/** An update begins. `loaded` says that the world loaded a save since the
 	 * last one: `"rewound"` after `mark` took the log back to that save, and
-	 * `"restored"` for a save that the log does not hold. */
-	openUpdate?(tick: number, dt: number, loaded: "restored" | "rewound" | undefined): void;
+	 * `"restored"` for a save that the log does not hold. `also` holds the
+	 * other marks of the entry: `restored` when both happened, and `cleared`
+	 * when the host dropped commands of the simulation. */
+	openUpdate?(
+		tick: number,
+		dt: number,
+		loaded: "restored" | "rewound" | undefined,
+		also?: { readonly restored?: true; readonly cleared?: true }
+	): void;
 	/** The first `startup()` that did not throw has ended. Called only on a
 	 * deterministic world, with its state hash. */
 	closeStartup?(hash: number): void;
@@ -799,7 +837,13 @@ export interface HostCommandSink {
 	mark?(): () => boolean;
 }
 
-type Loaded = "restored" | "rewound" | undefined;
+interface Loaded {
+	readonly rewound: boolean;
+	readonly restored: boolean;
+	readonly whole: boolean;
+}
+
+const NOT_LOADED: Loaded = { rewound: false, restored: false, whole: false };
 
 interface LogPoint {
 	readonly back: () => boolean;
@@ -808,7 +852,8 @@ interface LogPoint {
 
 export class HostRecording implements WorldWatch {
 	private readonly _points = new WeakMap<Uint8Array, LogPoint>();
-	private _loaded: Loaded;
+	private _loaded = NOT_LOADED;
+	private _cleared = false;
 	private _drain = -1;
 	private _depth = 0;
 	private _started = false;
@@ -839,11 +884,27 @@ export class HostRecording implements WorldWatch {
 		// contract: COMMAND-19
 		if (this._depth++ > 0) return;
 		this._drain = -1;
-		const loaded = this._loaded;
-		this._loaded = undefined;
-		// contract: COMMAND-18
-		this._sink.openUpdate?.(tick, dt, loaded);
+		const { rewound, restored } = this._loaded;
+		const cleared = this._cleared;
+		this._loaded = NOT_LOADED;
+		this._cleared = false;
+		const loaded = rewound ? "rewound" : restored ? "restored" : undefined;
+		const both = rewound && restored;
+		// contract: COMMAND-18, COMMAND-24, COMMAND-34
+		this._sink.openUpdate?.(
+			tick,
+			dt,
+			loaded,
+			both || cleared
+				? { ...(both && { restored: true }), ...(cleared && { cleared: true }) }
+				: undefined
+		);
 	}
+
+	// contract: COMMAND-34
+	readonly queueCleared = (): void => {
+		if (this._started && this._depth === 0) this._cleared = true;
+	};
 
 	updateEnded(ok: boolean): void {
 		// contract: COMMAND-19
@@ -869,17 +930,27 @@ export class HostRecording implements WorldWatch {
 
 	restored(save: Uint8Array): void {
 		this._clearQueue();
+		this._cleared = false;
 		// contract: COMMAND-25
 		if (!this._started) return;
 		// contract: COMMAND-23, COMMAND-24
 		const point = this._depth > 0 ? undefined : this._points.get(save);
-		this._loaded = point?.back() ? (point.loaded ?? "rewound") : "restored";
+		if (!point?.back()) this._loaded = { rewound: false, restored: true, whole: true };
+		else this._loaded = point.loaded.whole ? point.loaded : { ...point.loaded, rewound: true };
+	}
+
+	// contract: COMMAND-24
+	restoredSparse(): void {
+		if (!this._started || this._depth > 0) return;
+		this._loaded = { ...this._loaded, restored: true };
 	}
 
 	save(): () => void {
-		const { _loaded: loaded } = this;
+		const { _loaded: loaded, _cleared: cleared } = this;
 		return () => {
 			this._loaded = loaded;
+			// contract: COMMAND-12
+			this._cleared = cleared;
 		};
 	}
 }
@@ -910,8 +981,18 @@ export interface HostCommandsOptions {
 	readonly recorder?: HostCommandSink;
 }
 
-const seamSystems = new WeakMap<HostCommandQueue, SystemDescriptor[]>();
-const seamSavers = new WeakMap<HostCommandQueue, () => void>();
+interface Seam {
+	readonly ecs: ECS;
+	readonly systems: SystemDescriptor[];
+	readonly off: () => void;
+}
+
+const seams = new WeakMap<HostCommandQueue, Seam>();
+
+function removeSeam({ ecs, systems, off }: Seam): void {
+	for (const desc of systems) ecs.removeSystem(desc);
+	off();
+}
 
 /**
  * Tear down a seam installed by {@link installHostCommands}: removes
@@ -921,11 +1002,11 @@ const seamSavers = new WeakMap<HostCommandQueue, () => void>();
  * produced by `installHostCommands` on this world.
  */
 export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolean {
-	const descs = seamSystems.get(queue);
-	if (descs === undefined) return false;
-	for (const desc of descs) ecs.removeSystem(desc);
-	seamSystems.delete(queue);
-	seamSavers.get(queue)?.();
+	const seam = seams.get(queue);
+	// contract: COMMAND-36
+	if (seam?.ecs !== ecs) return false;
+	seams.delete(queue);
+	removeSeam(seam);
 	queue.clear();
 	return true;
 }
@@ -946,6 +1027,18 @@ export function uninstallHostCommands(ecs: ECS, queue: HostCommandQueue): boolea
  * deferred buffers and `SystemContext` the core already owns.
  */
 export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostCommandQueue {
+	const schedules: readonly SchedulePhase[] = [
+		...(opts?.schedules ?? [SCHEDULE.PRE_STARTUP, SCHEDULE.PRE_UPDATE])
+	];
+	const recorder = opts?.recorder;
+	for (const phase of schedules) {
+		// contract: COMMAND-15
+		if (recorder === undefined || phaseLoopOf(phase) !== "fixed") continue;
+		throw new ECSError(
+			ECS_ERROR.INVALID_RECORDER_SCHEDULE,
+			`installHostCommands: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
+		);
+	}
 	const queue = new HostCommandQueue();
 	const store = ecs["_store"];
 	// contract: COMMAND-4
@@ -954,10 +1047,8 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 			? { ...values }
 			: store.readValues(def, values);
 	const installed: SystemDescriptor[] = [];
-	seamSystems.set(queue, installed);
 	const name = opts?.name ?? "host_command_apply";
 	const ring = opts?.ring;
-	const recorder = opts?.recorder;
 	const recording =
 		recorder === undefined ? undefined : new HostRecording(store, recorder, () => queue.clear());
 	// contract: COMMAND-12
@@ -973,32 +1064,25 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 	});
 	// contract: COMMAND-13
 	const offRestore = ecs.onRestore(() => queue.clear());
-	seamSavers.set(queue, () => {
-		offTransact();
-		offRestore();
-		// contract: COMMAND-16
-		store.watches = store.watches.filter((watch) => watch !== recording);
-		queue["_tracked"] = null;
-	});
-	const tap = recording?.tap;
-	const schedules: readonly SchedulePhase[] = opts?.schedules ?? [
-		SCHEDULE.PRE_STARTUP,
-		SCHEDULE.PRE_UPDATE
-	];
-	// contract: COMMAND-15
-	if (recorder !== undefined) {
-		for (const phase of schedules) {
-			if (phaseLoopOf(phase) !== "fixed") continue;
-			throw new ECSError(
-				ECS_ERROR.INVALID_RECORDER_SCHEDULE,
-				`installHostCommands: a recorder cannot drain at ${phaseNameOf(phase)}, a phase of the fixed loop. It would log the fixed timestep and not the host update dt, so a replay would diverge. Drain at a phase of the update loop instead.`
-			);
+	const seam: Seam = {
+		ecs,
+		systems: installed,
+		off: () => {
+			offTransact();
+			offRestore();
+			// contract: COMMAND-16
+			store.watches = store.watches.filter((watch) => watch !== recording);
+			queue["_tracked"] = null;
+			queue["_onHostClear"] = () => {};
 		}
-	}
+	};
+	seams.set(queue, seam);
+	const tap = recording?.tap;
 	if (recording !== undefined) {
 		// contract: COMMAND-16
 		store.watches = [...store.watches, recording];
 		queue["_tracked"] = store;
+		queue["_onHostClear"] = recording.queueCleared;
 	}
 	const drain = (ctx: SystemContext): void => {
 		try {
@@ -1018,33 +1102,40 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 			throw error;
 		}
 	};
-	for (const label of schedules) {
-		const isUpdateDrain = phaseLoopOf(label) !== "startup";
-		const apply = ecs.registerSystem({
-			name: `${name}:${phaseNameOf(label)}`,
-			reads: [],
-			writes: [],
-			// contract: ACCESS-2
-			exclusive: true,
-			fn:
-				recorder === undefined || recording === undefined
-					? drain
-					: (ctx, dt) => {
-							const { simulating } = store;
-							// contract: COMMAND-21
-							store.simulating = false;
-							recording.openDrain();
-							// contract: COMMAND-29
-							if (isUpdateDrain) recorder.openTick(ctx.ecsTick, dt);
-							try {
-								drain(ctx);
-							} finally {
-								store.simulating = simulating;
+	try {
+		for (const label of schedules) {
+			const isUpdateDrain = phaseLoopOf(label) !== "startup";
+			const apply = ecs.registerSystem({
+				name: `${name}:${phaseNameOf(label)}`,
+				reads: [],
+				writes: [],
+				// contract: ACCESS-2
+				exclusive: true,
+				fn:
+					recorder === undefined || recording === undefined
+						? drain
+						: (ctx, dt) => {
+								const { simulating } = store;
+								// contract: COMMAND-21
+								store.simulating = false;
+								recording.openDrain();
+								// contract: COMMAND-29
+								if (isUpdateDrain) recorder.openTick(ctx.ecsTick, dt);
+								try {
+									drain(ctx);
+								} finally {
+									store.simulating = simulating;
+								}
 							}
-						}
-		});
-		ecs.addSystems(label, apply);
-		installed.push(apply);
+			});
+			installed.push(apply);
+			ecs.addSystems(label, apply);
+		}
+	} catch (error) {
+		// contract: COMMAND-35
+		seams.delete(queue);
+		removeSeam(seam);
+		throw error;
 	}
 	return queue;
 }

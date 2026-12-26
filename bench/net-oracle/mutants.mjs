@@ -60,6 +60,7 @@
  * Without it a mutant stops at its first catch.
  * `--small` runs only the mutants that name a family in `by`, against that family
  * alone. It is a fast check of the random layers.
+ * `--check` runs no case. It says which mutants no longer match the engine.
  * `--jobs=N` runs N mutants at a time. The default is half of the cores.
  * `--from=DIR` reads the engine from another directory with a `src/`. Use it when the
  * battery needs a fix that this tree does not have.
@@ -85,6 +86,7 @@ const onlyArg = process.argv.find((a) => a.startsWith("--only="));
 const ONLY = onlyArg === undefined ? null : new Set(onlyArg.slice("--only=".length).split(","));
 const ALL = process.argv.includes("--all");
 const SMALL = process.argv.includes("--small");
+const CHECK = process.argv.includes("--check");
 const jobsArg = process.argv.find((a) => a.startsWith("--jobs="));
 const JOBS =
 	jobsArg === undefined
@@ -299,11 +301,9 @@ const MUTANTS = [
 	{
 		id: "multi-forward-set-keeps-dead",
 		what: "a multi relation's forward target set keeps a target that was unlinked",
-		find: `    if (!set.has(tgt)) return;
-    set.delete(tgt);
+		find: `    set.delete(tgt);
     this._unlinkReverse(tgt, src);`,
-		to: `    if (!set.has(tgt)) return;
-    this._unlinkReverse(tgt, src);`
+		to: "    this._unlinkReverse(tgt, src);"
 	},
 	{
 		id: "multi-targetsof-unsorted",
@@ -577,14 +577,8 @@ const MUTANTS = [
 		// by element, so the model sees it.
 		id: "ctx-remove-relation-drops-the-target",
 		what: "ctx.removeRelation removes every target instead of the named one",
-		find: `    if (DEV) accessCheck.assertRelationWrite(def);
-    this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);
-    return this;
-  }`,
-		to: `    if (DEV) accessCheck.assertRelationWrite(def);
-    this._store.requireRelations("ctx.removeRelation").removeRelation(src, def);
-    return this;
-  }`
+		find: 'this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);',
+		to: 'this._store.requireRelations("ctx.removeRelation").removeRelation(src, def);'
 	},
 	{
 		// `ctx.hasRelation` asks whether the source holds any target. The driver reads it
@@ -743,12 +737,9 @@ const MUTANTS = [
 		// before UPDATE then reads the count after the rewrites.
 		id: "addphase-drops-before",
 		what: "addPhase ignores the before targets",
-		find: `    for (const target of config.before ?? EMPTY_ARRAY) {
-      node.before.push(this._checkPhase(target));
-    }`,
-		to: `    for (const target of []) {
-      node.before.push(this._checkPhase(target));
-    }`
+		find: "    node.before.push(...before);",
+		to: "    void before;",
+		by: "frames:order"
 	},
 	{
 		// The other half. The census after UPDATE is declared before the census
@@ -756,12 +747,9 @@ const MUTANTS = [
 		// of UPDATE. It then reads the count at the start of the tick.
 		id: "addphase-drops-after",
 		what: "addPhase ignores the after targets",
-		find: `    for (const target of config.after ?? EMPTY_ARRAY) {
-      node.after.push(this._checkPhase(target));
-    }`,
-		to: `    for (const target of []) {
-      node.after.push(this._checkPhase(target));
-    }`
+		find: "    node.after.push(...after);",
+		to: "    void after;",
+		by: "frames:order"
 	},
 	{
 		// `ctx.sparseChanged` compares the sparse row tick with the previous run of
@@ -845,29 +833,17 @@ const MUTANTS = [
 		to: `    if (false) {`
 	},
 	{
-		// The bare `if (err instanceof TypeError) {` matches two times, because the
-		// sort of the systems raises its own fault through the same shape. The three
-		// lines below match one time.
-		id: "a-phase-cycle-throws-the-raw-type-error",
-		what: "a cycle in the phases throws the TypeError of the sort instead of a named fault",
-		find: `      if (err instanceof TypeError) {
-        throw new ECSError(
-          "CIRCULAR_PHASE_DEPENDENCY"`,
-		to: `      if (false) {
-        throw new ECSError(
-          "CIRCULAR_PHASE_DEPENDENCY"`
-	},
-	{
 		id: "a-before-edge-points-the-wrong-way",
 		what: "a before edge between two phases points the wrong way",
-		find: `        if (other !== node && inLoop.has(other)) edges.get(node).push(other);`,
-		to: `        if (other !== node && inLoop.has(other)) edges.get(other).push(node);`
+		find: "for (const target of node.before) earlier.get(this._resolvePhase(target))?.push(node);",
+		to: "for (const target of node.before) { const other = this._resolvePhase(target); if (earlier.has(other)) earlier.get(node).push(other); }",
+		by: "frames:order"
 	},
 	{
 		id: "the-seam-ignores-the-phase-the-caller-named",
 		what: "the host write seam drains at its default phases and not at the one the caller named",
-		find: `  const schedules = opts?.schedules ?? [`,
-		to: `  const schedules = [`
+		find: "...opts?.schedules ?? [",
+		to: "...["
 	},
 	{
 		id: "the-rebuild-ignores-every-archetype-term",
@@ -952,9 +928,11 @@ const MUTANTS = [
 		// and a `changed()` query over the written component goes quiet.
 		id: "the-pool-does-not-stamp-what-it-wrote",
 		what: "the join of the pool leaves the archetype change tick of the written columns alone",
-		find: `        archetype.columnGroupMut(def, runTick);
-        const ticks = archetype.rowTicks[def.id];`,
-		to: `        const ticks = archetype.rowTicks[def.id];`
+		find: `    this.changedTick[cid] = tick;
+    const ticks = this.rowTicks[cid];
+    if (ticks !== void 0) ticks.fill(tick, 0, count);`,
+		to: `    const ticks = this.rowTicks[cid];
+    if (ticks !== void 0) ticks.fill(tick, 0, count);`
 	},
 	{
 		// The split of the rows lives inside the worker. Each worker takes the half
@@ -1050,8 +1028,8 @@ const MUTANTS = [
 		// store of the same width, which only the name tells apart.
 		id: "the-restore-ignores-the-store-names",
 		what: "a restore matches the storage sections by count alone",
-		find: `    for (let i = 0; same && i < live.length; i++) same = entries[i].name === live[i].name;`,
-		to: `    void live;`
+		find: "      same = entries[i].name === wellFormed(live[i].name);",
+		to: "      void live;"
 	},
 	{
 		id: "the-restore-skips-a-store-validate",
@@ -1354,9 +1332,9 @@ const MUTANTS = [
 		id: "a-thrown-flush-keeps-its-commands",
 		what: "a frame that throws leaves its commands for the next frame",
 		first: "histories",
-		find: `  abandonFrame() {
+		find: `    this._dropHeard();
     this._deferred.abandon();`,
-		to: `  abandonFrame() {`
+		to: "    this._dropHeard();"
 	},
 	{
 		id: "a-thrown-host-command-drops-the-rest",
@@ -1766,22 +1744,8 @@ const MUTANTS = [
 		id: "a-tag-move-enables-the-entity",
 		what: "adding a tag to a disabled entity that holds tags alone enables it",
 		first: "entities",
-		find: `    this.length++;
-    const dstRow = wasDisabled ? tail : this._placeTail(tail, entityRows);
-    src.removeRow(srcRow, entityRows);
-    _moveResult[0] = dstRow;
-    _moveResult[1] = NO_SWAP2;
-  }
-  /**
-   * Bulk-move`,
-		to: `    this.length++;
-    const dstRow = this._placeTail(tail, entityRows);
-    src.removeRow(srcRow, entityRows);
-    _moveResult[0] = dstRow;
-    _moveResult[1] = NO_SWAP2;
-  }
-  /**
-   * Bulk-move`
+		find: `const dstRow = wasDisabled ? tail : this._placeTail(tail, entityRows);`,
+		to: `const dstRow = this._placeTail(tail, entityRows);`
 	},
 	{
 		id: "a-deferred-re-add-keeps-the-old-values",
@@ -1913,6 +1877,7 @@ const MUTANTS = [
 		first: "changes",
 		what: "a system that throws counts as a run, so its next run misses what came before",
 		find: `      const run = ctx.advanceChangeTick();
+      store.beginRun();
       if (DEV) accessCheck.enter(desc);`,
 		to: `      const run = ctx.advanceChangeTick();
       this._lastRunTicks[slots[i]] = run;
@@ -2066,15 +2031,15 @@ const MUTANTS = [
 		id: "a-worker-pass-stamps-no-row",
 		first: "changes",
 		what: "a parallel pass stamps the archetypes and no row",
-		find: `        if (ticks !== void 0) ticks.fill(runTick, 0, archetype.enabledCount);`,
-		to: ``
+		find: "    if (ticks !== void 0) ticks.fill(tick, 0, count);",
+		to: ""
 	},
 	{
 		id: "a-worker-pass-asks-for-no-scan",
 		first: "changes",
 		what: "a parallel pass does not ask the drain to scan",
-		find: `    for (let w = 0; w < writes.length; w++) this._world.noteScan(writes[w].id);`,
-		to: ``
+		find: "      this.noteScan(cid);",
+		to: ""
 	},
 	{
 		id: "a-rollback-keeps-the-sparse-ticks",
@@ -2101,11 +2066,11 @@ const MUTANTS = [
 	},
 	{
 		id: "a-view-does-not-publish-the-list",
-		solid: true,
+		solid: false,
 		first: "changes",
 		what: "a Solid view with entity grain drops the entities of the dirty list",
-		find: `        if (this._isPublishable(listed[i])) this._publishOne(listed[i]);`,
-		to: `        void listed;`
+		find: "      this._visitRecords(cid, listed, since, drainTick, cb);",
+		to: ""
 	},
 	{
 		id: "a-view-keeps-a-disabled-entity",
@@ -2128,16 +2093,17 @@ const MUTANTS = [
 		solid: true,
 		first: "changes",
 		what: "a Solid view keeps what it published in a frame that went back",
-		find: `        if (this._settled) this._resync();`,
-		to: ``
+		find: "return () => this._resync(this._settled ? this._views : [...this._seeded]);",
+		to: `return () => {
+      };`
 	},
 	{
 		id: "a-view-misses-a-load",
 		solid: true,
 		first: "changes",
 		what: "a Solid view keeps the rows from before a load",
-		find: `    host.store.onRestore(() => this._resync());`,
-		to: ``
+		find: "    host.store.onRestore(() => this._resync(this._views));",
+		to: ""
 	},
 	{
 		id: "an-enable-stamps-no-row",
@@ -2304,10 +2270,10 @@ const MUTANTS = [
 		what: "a write after the drain at the same tick is lost",
 		find: `    meta.drainTick = this.advanceChangeTick() - 1;
     meta.listCap = this._listCap();
-    const scan`,
+    this._collectRecords`,
 		to: `    meta.drainTick = this.advanceChangeTick();
     meta.listCap = this._listCap();
-    const scan`
+    this._collectRecords`
 	},
 	{
 		id: "a-condition-reads-the-last-clock",
@@ -2338,6 +2304,7 @@ const MUTANTS = [
 		first: "changes",
 		what: "the clock of a member moves although the member threw",
 		find: `      const run = ctx.advanceChangeTick();
+      store.beginRun();
       if (DEV) accessCheck.enter(desc);`,
 		to: `      if (node !== void 0) for (let k = 0; k < node.looks.length; k++) if (node.looks[k] !== 0) node.seen[k] = node.looks[k];
       const run = ctx.advanceChangeTick();
@@ -2393,16 +2360,15 @@ const MUTANTS = [
 		id: "a-faulted-observer-moves-its-clock",
 		first: "changes",
 		what: "an observer that threw counts as a run",
-		find: `    if (ok) obs.lastRunTick = tick;`,
-		to: `    obs.lastRunTick = tick;`
+		find: "if (ok && !obs.disposed) obs.lastRunTick = tick;",
+		to: "if (!obs.disposed) obs.lastRunTick = tick;"
 	},
 	{
 		id: "an-observer-keeps-its-clock",
 		first: "changes",
 		what: "the clock of an observer never moves",
-		find: `    if (ok) obs.lastRunTick = tick;
-`,
-		to: ``
+		find: "if (ok && !obs.disposed) obs.lastRunTick = tick;",
+		to: ""
 	},
 	{
 		id: "the-archetype-onset-leaves-its-tick-open",
@@ -2455,8 +2421,10 @@ const MUTANTS = [
 		first: "changes",
 		solid: true,
 		what: "an archetype Solid view misses a write right after it is made",
-		find: `    this._baseline = host.store.advanceChangeTick() - 1;`,
-		to: `    this._baseline = host.store.advanceChangeTick();`
+		find: `    this._baseline = host.store.advanceChangeTick() - 1;
+    const [keys`,
+		to: `    this._baseline = host.store.advanceChangeTick();
+    const [keys`
 	},
 	{
 		id: "a-refused-archetype-uses-up-its-id",
@@ -2603,11 +2571,11 @@ const MUTANTS = [
 		by: "pools:calm",
 		what: "settled() resolves before the workers have the new kernel",
 		find: `  settled() {
-    return this._syncing;`,
+    const settled`,
 		to: `  settled() {
     if (this._opened) return Promise.resolve();
     this._opened = true;
-    return this._syncing;`
+    const settled`
 	},
 	{
 		id: "worker-stacks-overlap",
@@ -2697,13 +2665,15 @@ const MUTANTS = [
     try {
       await pool.start();
     } catch (error) {
-      throw this._disposed ? worldDisposed() : error;
+      const stopped = error?.category === "WORKERS_DETACHED" /* WORKERS_DETACHED */;
+      throw this._disposed && stopped ? worldDisposed() : error;
     }
 `,
 		to: `    try {
       await pool.start();
     } catch (error) {
-      throw this._disposed ? worldDisposed() : error;
+      const stopped = error?.category === "WORKERS_DETACHED" /* WORKERS_DETACHED */;
+      throw this._disposed && stopped ? worldDisposed() : error;
     }
     this._held = pool;
 `
@@ -2736,10 +2706,19 @@ const MUTANTS = [
 		id: "a-stop-that-leaves-a-wait-for-a-reply",
 		by: "pools:stops",
 		what: "a detach() during attach() ends the threads, and attach() waits for their answers for good",
-		find: `    terminate: () => {
+		find: `    router.fail("the thread ended before it answered");
+  });
+  return {
+    post: (message) => worker.postMessage(message),
+    expect: (type, slot) => router.expect(type, slot),
+    terminate: () => {
       router.fail("the pool ended it");
       return worker.terminate();`,
-		to: `    terminate: () => {
+		to: `  });
+  return {
+    post: (message) => worker.postMessage(message),
+    expect: (type, slot) => router.expect(type, slot),
+    terminate: () => {
       return worker.terminate();`
 	},
 	{
@@ -2754,8 +2733,8 @@ const MUTANTS = [
 		id: "a-start-that-does-not-name-the-dispose",
 		by: "pools:leaves",
 		what: "an attach() that dispose() stopped says that detach() did it",
-		find: `      throw this._disposed ? worldDisposed() : error;`,
-		to: `      throw error;`
+		find: "throw this._disposed && stopped ? worldDisposed() : error;",
+		to: "throw error;"
 	},
 	{
 		id: "a-start-that-forgets-a-new-system",
@@ -2930,14 +2909,6 @@ const MUTANTS = [
 		to: `    const moved = archetypes.filter((arch) => arch.isBufferBacked && arch.hasColumns && arch.length > 0);`
 	},
 	{
-		id: "a-move-that-forgets-the-row-counts",
-		by: "pools:late",
-		what: "the workers of the next pool see no row in the columns that moved",
-		find: `    for (const arch of moved) arch.refreshViews(this._columnStore);
-    this._rowCountsDirty = true;`,
-		to: `    for (const arch of moved) arch.refreshViews(this._columnStore);`
-	},
-	{
 		id: "a-refused-move-says-nothing",
 		by: "pools:late-tight",
 		what: "the columns could not move, and the error does not say that the world is not safe",
@@ -3039,8 +3010,8 @@ const MUTANTS = [
 		id: "a-refusal-near-2-gib-with-no-code",
 		by: "limits:brink",
 		what: "a store that would pass 2 GiB throws an error with no code",
-		find: `cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError ? this._capExceededError(cause)`,
-		to: `cause instanceof StoreCapExceededError ? this._capExceededError(cause)`
+		find: "cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError;",
+		to: "cause instanceof StoreCapExceededError;"
 	},
 	{
 		id: "a-world-at-byte-0-of-a-wasm-memory",
@@ -3510,9 +3481,9 @@ const MUTANTS = [
 		id: "an-onadded-that-runs-again",
 		by: "systems:inside",
 		what: "`onAdded` runs two times",
-		find: `descriptor.onAdded.call(descriptor.self, this._ctx);`,
-		to: `descriptor.onAdded.call(descriptor.self, this._ctx);
-          descriptor.onAdded.call(descriptor.self, this._ctx);`
+		find: "system.onAdded.call(system.self, ctx);",
+		to: `system.onAdded.call(system.self, ctx);
+      system.onAdded.call(system.self, ctx);`
 	},
 	{
 		id: "an-onremoved-that-nobody-calls",
@@ -3561,8 +3532,8 @@ const MUTANTS = [
 		id: "an-onadded-with-no-this",
 		by: "systems:configs",
 		what: "`onAdded` runs with no `this`",
-		find: `descriptor.onAdded.call(descriptor.self, this._ctx);`,
-		to: `descriptor.onAdded.call(void 0, this._ctx);`
+		find: "system.onAdded.call(system.self, ctx);",
+		to: "system.onAdded.call(void 0, ctx);"
 	},
 	{
 		id: "an-onremoved-with-no-this",
@@ -3714,9 +3685,9 @@ const MUTANTS = [
 	{
 		id: "a-writes-list-of-a-pool",
 		by: "changes:pool-lists",
-		what: "the plan of a pool keeps the `writes` array that it gets, and the system does too",
-		find: `    writes: [...writes],`,
-		to: `    writes,`
+		what: `a parallel system keeps the \`writes\` array that it gets`,
+		find: "writes: copyList(config.writes),",
+		to: "writes: config.writes,"
 	},
 	// the observers of a round
 	{
@@ -3843,8 +3814,8 @@ const MUTANTS = [
 		id: "a-disposed-observer-that-still-hears-an-archetype",
 		by: "observers:dense",
 		what: "an archetype observer gets the rest of the round after its `dispose()`",
-		find: `if (obs.disposed) return;`,
-		to: ``
+		find: "if (obs.disposed || arch.entityCount === 0) return;",
+		to: "if (arch.entityCount === 0) return;"
 	},
 	{
 		id: "a-disposed-sparse-observer-that-still-hears",
@@ -3935,8 +3906,8 @@ const MUTANTS = [
 		id: "a-yieldexisting-with-no-this",
 		by: "observers:objects",
 		what: "the `onAdd` calls of `yieldExisting` run with no `this`",
-		find: `fn.call(obs.config, unsafeCast(eids[i]), this._ctx);`,
-		to: `fn(unsafeCast(eids[i]), this._ctx);`
+		find: "fn.call(obs.config, eid, this._ctx);",
+		to: "fn(eid, this._ctx);"
 	},
 	{
 		id: "an-access-that-only-an-own-property-sets",
@@ -3972,15 +3943,17 @@ const MUTANTS = [
 		id: "a-joined-copy-that-is-used-again-too-early",
 		by: "events:frames",
 		what: "a joined copy goes to another start while a run still holds it",
-		find: `rows = this._spare.pop() ??`,
-		to: `rows = (open.length > 0 && open[0] !== before ? (open[0].cut(0), open.shift()) : this._spare.pop()) ??`
+		find: `before.held) {
+      rows = this._spare.pop() ??`,
+		to: `before.held) {
+      rows = (open.length > 0 && open[0] !== before ? (open[0].cut(0), open.shift()) : this._spare.pop()) ??`
 	},
 	{
 		id: "a-joined-copy-with-another-start",
 		by: "events:frames",
 		what: "a reader gets the open copy of another start",
-		find: `if (open[i].first === start) return open[i].reader;`,
-		to: `if (open[i].first >= start) return open[i].reader;`
+		find: "if (open[i].first === start && !open[i].held)",
+		to: "if (open[i].first >= start && !open[i].held)"
 	},
 	{
 		id: "a-joined-copy-that-stays-open",
@@ -4203,9 +4176,9 @@ const MUTANTS = [
 		id: "a-startup-that-ends-its-events",
 		by: "events:early",
 		what: "the end of `startup()` drops each event",
-		find: `this._onAddedDone.clear();
+		find: `this._schedule.runStartup(this._ctx, keepEvents);
       done = true;`,
-		to: `this._onAddedDone.clear();
+		to: `this._schedule.runStartup(this._ctx, keepEvents);
       if (events2 !== null) events2.clear();
       done = true;`
 	},
@@ -4301,15 +4274,15 @@ const MUTANTS = [
 		id: "a-thrown-callback-that-moves-the-position",
 		by: "events:throws",
 		what: "an observer that throws has had its events",
-		find: `if (ok) obs.lastRunTick = tick;`,
-		to: `obs.lastRunTick = tick;`
+		find: "if (ok && !obs.disposed) obs.lastRunTick = tick;",
+		to: "if (!obs.disposed) obs.lastRunTick = tick;"
 	},
 	{
 		id: "a-callback-that-does-not-move-the-position",
 		by: "events:watchers",
 		what: "an observer gets the same events again",
-		find: `if (ok) obs.lastRunTick = tick;`,
-		to: `;`
+		find: "if (ok && !obs.disposed) obs.lastRunTick = tick;",
+		to: ""
 	},
 	{
 		id: "a-transact-that-loses-the-events",
@@ -4394,31 +4367,31 @@ const MUTANTS = [
 		id: "a-save-with-events-and-no-positions",
 		by: "events:saves",
 		what: "a load leaves the systems at the positions of before",
-		find: `systems.forEach((system, i) => put(system, saved.systems[i].rank));`,
-		to: `;`
+		find: "systems.forEach((system, i) => put(system, saved.systems[i]));",
+		to: ";"
 	},
 	{
 		id: "a-load-that-makes-each-system-new",
 		by: "events:saves",
 		what: "a load gives each system no previous run",
-		find: `systems.forEach((system, i) => put(system, saved.systems[i].rank));`,
-		to: `systems.forEach((system) => put(system, null));`
+		find: "systems.forEach((system, i) => put(system, saved.systems[i]));",
+		to: "systems.forEach((system) => put(system, void 0));"
 	},
 	{
 		id: "a-load-that-forgets-that-a-reader-never-ran",
 		by: "events:saves",
 		devOnly: true,
 		what: "a reader that never ran counts as one that ran after a load",
-		find: `rank: tick === 0 ? null : rank(tick)`,
-		to: `rank: rank(tick)`
+		find: "rank: tick === 0 ? null : rank(held?.end ?? tick)",
+		to: "rank: rank(held?.end ?? tick)"
 	},
 	{
 		id: "a-load-that-forgets-that-a-reader-ran",
 		by: "events:saves",
 		devOnly: true,
 		what: "a reader that ran before each waiting event counts as new after a load",
-		find: `const put = (position, rank) => position.put(rank === null ? 0 : tick(rank));`,
-		to: `const put = (position, rank) => position.put(rank === null || rank === 0 ? 0 : tick(rank));`
+		find: "const at = rank === null ? 0 : tick(rank);",
+		to: "const at = rank === null || rank === 0 ? 0 : tick(rank);"
 	},
 	{
 		id: "a-load-that-forgets-the-reads-of-the-host",
@@ -4566,15 +4539,15 @@ const MUTANTS = [
 		id: "an-observer-that-is-found-with-another-count",
 		by: "events:worlds",
 		what: "a load gives an observer a position though the save has another number of them",
-		find: `ranks?.length === group.length ? ranks[i] : null`,
-		to: `ranks?.[i] ?? null`
+		find: "from?.length === group.length ? from[i] : void 0",
+		to: "from?.[i]"
 	},
 	{
 		id: "a-load-that-leaves-the-observers",
 		by: "events:saves",
 		what: "a load leaves the observers at the positions of before",
-		find: `group.forEach((o, i) => put(o, ranks?.length === group.length ? ranks[i] : null));`,
-		to: `;`
+		find: "group.forEach((o, i) => put(o, from?.length === group.length ? from[i] : void 0));",
+		to: ";"
 	},
 	{
 		id: "a-hash-that-holds-the-events",
@@ -4919,11 +4892,17 @@ const MUTANTS = [
 		by: "views:plain",
 		what: "`dispose()` of a view leaves it with its owner",
 		solid: true,
-		find: `    this._owner._remove(this);
+		find: `    this.seed();
   }
-  /** One archetype of`,
-		to: `  }
-  /** One archetype of`
+  dispose() {
+    if (this.ended) return;
+    this.ended = true;
+    this._owner._remove(this);`,
+		to: `    this.seed();
+  }
+  dispose() {
+    if (this.ended) return;
+    this.ended = true;`
 	},
 	{
 		id: "a-cell-that-keeps-a-row-that-is-gone",
@@ -4988,23 +4967,16 @@ const MUTANTS = [
 		by: "events:yields",
 		what: "the calls of yieldExisting read from the position of the system that made the observer",
 		find: `    this._ctx.lastRunTick = obs.lastRunTick;
-    let ok = false;
-    const { simulating } = this._store;`,
-		to: `    let ok = false;
-    const { simulating } = this._store;`
+    let ok = false;`,
+		to: "    let ok = false;"
 	},
 	{
 		id: "a-yield-that-is-no-run",
 		by: "events:yields",
 		what: "the calls of yieldExisting do not count as a run",
-		find: `unsafeCast(eids[i]), this._ctx);
-      ok = true;
-    } finally {
-      this._closeRun(obs, ok);`,
-		to: `unsafeCast(eids[i]), this._ctx);
-      ok = true;
-    } finally {
-      ;`
+		find: `      this._closeRun(obs, ok);
+      if (heard !== null) this._store.closeHeardFlush(heard);`,
+		to: "      if (heard !== null) this._store.closeHeardFlush(heard);"
 	},
 	// the fixes of the replay, the stepper, the views and the primitives
 	{
@@ -5162,8 +5134,8 @@ const MUTANTS = [
 		id: "a-step-that-rounds-up-to-two",
 		by: "steppers:brinks",
 		what: "one `step()` runs two fixed steps, because of rounding",
-		find: `if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)`,
-		to: `if (false)`
+		find: "if (oneStep && clock.accumulator >= dt) clock.accumulator = left;",
+		to: ""
 	},
 	{
 		id: "a-tag-view-that-reads-a-row",
@@ -5222,8 +5194,8 @@ const MUTANTS = [
 		by: "views:middle-loads",
 		solid: true,
 		what: "a view that ended in a restore loads the world",
-		find: `if (!view.ended) view.resync();`,
-		to: `view.resync();`
+		find: "if (!view.ended) view.resync(baseline);",
+		to: "view.resync(baseline);"
 	},
 	{
 		id: "an-ended-view-that-resolves",
@@ -5307,7 +5279,7 @@ const MUTANTS = [
 	{
 		id: "an-effect-in-the-simulation",
 		by: "replays:effects",
-		what: "a command of a Solid effect counts as one of the simulation",
+		what: "a command of a Solid effect counts as one of the simulation, in a world without observers",
 		find: `      this._schedule.runUpdate(this._ctx, dt);
       this._store.simulating = false;`,
 		to: `      this._schedule.runUpdate(this._ctx, dt);`
@@ -5317,10 +5289,10 @@ const MUTANTS = [
 		by: "replays:systems",
 		what: "a command of an observer counts as one of the host",
 		find: `    const drained = this._setDrainCache;
-    const { simulating } = this._store;
+    const { simulating, heard } = this._store;
     this._store.simulating = true;`,
 		to: `    const drained = this._setDrainCache;
-    const { simulating } = this._store;`
+    const { simulating, heard } = this._store;`
 	},
 	{
 		id: "a-spawn-that-forgets-its-side",
@@ -5365,8 +5337,8 @@ const MUTANTS = [
 		id: "a-load-without-a-mark",
 		by: "replays:others",
 		what: "the log does not say that the host loaded a save",
-		find: `point?.back() ? point.loaded ?? "rewound" : "restored"`,
-		to: `point?.back() ? point.loaded ?? "rewound" : void 0`
+		find: 'rewound ? "rewound" : restored ? "restored" : void 0',
+		to: 'rewound ? "rewound" : void 0'
 	},
 	{
 		id: "a-load-that-nobody-asks-for",
@@ -5379,8 +5351,9 @@ const MUTANTS = [
 		id: "a-rewind-without-a-load",
 		by: "replays:saves",
 		what: "the replay does not load its world where the recording did",
-		find: `if (tick.rewound) reload(ecs, queue);`,
-		to: `;`
+		find: `        refuseForeign(feed);
+        reload(ecs, queue);`,
+		to: "        refuseForeign(feed);"
 	},
 	{
 		id: "a-load-before-startup-with-a-mark",
@@ -5469,6 +5442,818 @@ const MUTANTS = [
 		what: "`stateHash` folds the hash of a mask, where two components can cancel",
 		find: `h = foldMask(h, arch.mask.words);`,
 		to: `h = mixWord(h, arch.mask.hash());`
+	},
+	{
+		id: "a-removed-system-that-keeps-its-phase",
+		by: "frames:swaps",
+		what: "the schedule keeps the phase of each system that was removed",
+		find: `    this._phaseBySystem.delete(system);
+`,
+		to: ``
+	},
+	{
+		id: "a-pass-that-misses-the-last-row",
+		by: "frames:handles",
+		what: "a pass of the backend does not report the last row of an archetype",
+		find: `if (arch.length > 0) arch.stampRows(cid, tick, arch.length);`,
+		to: `if (arch.length > 0) arch.stampRows(cid, tick, arch.length - 1);`
+	},
+	{
+		id: "an-unsubscribe-that-takes-two",
+		by: "frames:listeners",
+		what: "a layout listener that unsubscribes takes the next one with it",
+		find: "      this._layoutSubscribers = this._layoutSubscribers.filter((each) => each !== entry);",
+		to: `      const at = this._layoutSubscribers.indexOf(entry);
+      if (at >= 0) this._layoutSubscribers = this._layoutSubscribers.filter((_, i) => i !== at && i !== at + 1);`
+	},
+	{
+		id: "an-observer-that-keeps-the-list",
+		by: "frames:kept",
+		devOnly: true,
+		what: "an observer keeps the lists of its caller",
+		find: `    merged[term] = Array.isArray(value) ? [...value] : value;`,
+		to: `    merged[term] = value;`
+	},
+	{
+		id: "a-late-kernel-that-nobody-loads",
+		by: "pools:bad-kernels",
+		what: "a kernel that a system brings after the attach is never loaded",
+		find: `    this._pending.push(plan);
+    this._kick();`,
+		to: `    this._pending.push(plan);`
+	},
+	{
+		id: "a-log-copy-that-shares-its-marks",
+		by: "replays:copies",
+		what: "a copy of a log shares the list of the commands that the simulation queued",
+		find: `{ simulated: t.simulated.slice() }`,
+		to: `{ simulated: t.simulated }`
+	},
+	{
+		id: "a-push-that-keeps-the-entries",
+		by: "replays:pushes",
+		what: "a pushed spawn keeps the entries of its caller",
+		find: `        components: this._copyEntries(cmd.components),`,
+		to: `        components: cmd.components,`
+	},
+	{
+		id: "a-share-that-is-rounded-up",
+		what: `the first growth takes more rows than the share of \`memory.entities\``,
+		find: "    const share = Math.ceil(entities / archetypes);",
+		to: "    const share = ceilPow2(Math.ceil(entities / archetypes));",
+		by: "limits:tight"
+	},
+	{
+		id: "a-share-that-must-fit",
+		what: `a growth is refused when the share of \`memory.entities\` does not fit`,
+		find: `    } catch {
+      return grow(null);`,
+		to: `    } catch (cause) {
+      throw cause;`,
+		by: "limits:tight"
+	},
+	{
+		id: "a-batch-with-no-share",
+		what: `a flush of adds grows a column without the share of \`memory.entities\``,
+		find: "            newRowCapacity: this._grownCapacity(rowCapacity, arch.length + rows, share, grown),",
+		to: "            newRowCapacity: this._grownCapacity(rowCapacity, arch.length + rows, null, grown),",
+		by: "limits:tight"
+	},
+	{
+		id: "a-pass-without-a-pool-that-reports-nothing",
+		what: `a parallel system that runs its \`fn\` reports no row`,
+		find: `            else if (desc.parallel !== void 0)
+              ctx["_store"].notePass(desc.writes, ctx.changeTick, desc.passQuery);`,
+		to: "",
+		by: "frames:passes"
+	},
+	{
+		id: "a-phase-that-misses-its-parallel-systems",
+		what: "a phase does not see that one of its systems is parallel",
+		find: "      (desc) => desc.routePlan !== void 0 || desc.parallel !== void 0 || desc.backendHandle !== void 0",
+		to: "      (desc) => desc.routePlan !== void 0 || desc.backendHandle !== void 0",
+		by: "frames:passes"
+	},
+	{
+		id: "a-pass-that-reports-other-archetypes",
+		what: "a pass reports the rows that its query does not match",
+		find: "      if (matched !== void 0) {",
+		to: "      if (matched !== void 0 && matched.length < 0) {",
+		by: "frames:passes"
+	},
+	{
+		id: "a-pass-that-reports-disabled-rows",
+		what: "a pass reports the disabled rows",
+		find: "            arch.stampRows(cid, tick, arch.enabledCount);",
+		to: "            arch.stampRows(cid, tick, arch.length);",
+		by: "frames:passes"
+	},
+	{
+		id: "a-thread-that-ends-in-silence",
+		what: "attach() waits for good for a thread that ended",
+		find: '    router.fail("the thread ended before it answered");',
+		to: "",
+		by: "pools:dead-entries"
+	},
+	{
+		id: "a-slow-start-without-a-warning",
+		what: "no warning says that a worker file does not answer",
+		find: "    const slow = DEV ? setTimeout(() => this._warnSlowStart(), this._joinTimeoutMs) : void 0;",
+		to: "    const slow = void 0;",
+		by: "pools:mute-entries",
+		devOnly: true
+	},
+	{
+		id: "a-bad-kernel-that-stops-the-others",
+		what: "the first kernel that does not load ends the loading",
+		find: `      if (!this._attached) {
+        this._pending.unshift(...pending.slice(p + 1));
+        break;`,
+		to: `      if (this._attached || !this._attached) {
+        break;`,
+		by: "pools:bad-kernels"
+	},
+	{
+		id: "a-failure-that-outlives-its-system",
+		what: "settled() names a kernel whose system is gone",
+		find: "    this._failures.delete(plan);",
+		to: "",
+		by: "pools:bad-kernels"
+	},
+	{
+		id: "a-kernel-with-a-promise",
+		what: "a kernel that answers with a promise counts as done",
+		find: "        Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));",
+		to: "",
+		by: "pools:promises"
+	},
+	{
+		id: "a-kernel-with-too-few-parameters",
+		what: "no warning says that a kernel takes another number of parameters",
+		find: "    if (count === void 0) return;",
+		to: "    if (count === void 0 || count > 0) return;",
+		by: "pools:misfits",
+		devOnly: true
+	},
+	{
+		id: "a-region-at-an-odd-byte",
+		what: "a memory region starts where the one before it ends",
+		find: "    cursor = alignUp(cursor, REGION_ALIGNMENT);",
+		to: "",
+		by: "frames:regions"
+	},
+	{
+		id: "a-listener-that-hears-after-its-end",
+		what: "a layout listener that ended in the call of another still gets that call",
+		find: "      entry.listener = null;",
+		to: "",
+		by: "frames:listeners"
+	},
+	{
+		id: "a-clear-without-a-mark",
+		what: "the log does not say that the host cleared the queue",
+		find: "    if (this._started && this._depth === 0) this._cleared = true;",
+		to: "",
+		by: "replays:clears"
+	},
+	{
+		id: "a-replay-that-skips-the-clear",
+		what: "the replay does not clear the queue where the recording did",
+		find: "      if (tick.cleared) queue.clear();",
+		to: "",
+		by: "replays:clears"
+	},
+	{
+		id: "a-sparse-load-without-a-mark",
+		what: "the log does not say that the host loaded sparse data",
+		find: "    for (const watch of this.watches) watch.restoredSparse();",
+		to: "",
+		by: "replays:sparse-loads"
+	},
+	{
+		id: "a-rewind-without-a-call",
+		what: `the replay goes back and does not call \`beforeRewind\``,
+		find: "        opts?.beforeRewind?.(tick, index);",
+		to: "",
+		by: "replays:rewinds"
+	},
+	{
+		id: "an-install-that-is-refused-and-stays",
+		what: "installHostCommands that throws leaves its systems and hooks in the world",
+		find: `    seams.delete(queue);
+    removeSeam(seam);`,
+		to: "",
+		by: "frames:seams"
+	},
+	{
+		id: "an-uninstall-from-another-world",
+		what: "uninstallHostCommands with another world takes the seam out",
+		find: "  if (seam?.ecs !== ecs) return false;",
+		to: "  if (seam === void 0) return false;",
+		by: "frames:foreign"
+	},
+	{
+		id: "a-view-that-misses-the-observers",
+		what: "a Solid view shows the value from before the onSet observers",
+		find: "    if (meta.scanTick <= drainTick && this._dirtyLists[cid].length === 0)",
+		to: "    if (drainTick >= 0)",
+		by: "frames:finals"
+	},
+	{
+		id: "a-view-that-takes-from-the-observers",
+		what: "an onSet observer does not hear of a write that a Solid view published",
+		find: "    this._visitRecords(cid, late.listed, since, next, cb);",
+		to: `    this._visitRecords(cid, late.listed, since, next, cb);
+    this._dirtyLists[cid].length = 0;`,
+		by: "frames:finals"
+	},
+	{
+		id: "a-view-that-publishes-too-early",
+		what: "a Solid view publishes before the onSet observers are done",
+		find: "    host.store.publishHooks.push(this._onPublish);",
+		to: "    host.onSettle(this._onPublish);",
+		by: "frames:finals",
+		solid: true
+	},
+	{
+		id: "a-view-of-an-undone-frame",
+		what: "a view that was made in a frame that went back keeps the rows of that frame",
+		find: "      return () => this._resync(this._settled ? this._views : [...this._seeded]);",
+		to: "      return () => this._resync(this._settled ? this._views : []);",
+		by: "frames:undone-views",
+		solid: true
+	},
+	{
+		id: "an-updatefield-that-returns-its-input",
+		what: "ecs.updateField returns the number before the column rounds it",
+		find: `    this.setField(entityId, def, field, fn(this.getField(entityId, def, field)));
+    return this.getField(entityId, def, field);`,
+		to: `    const next = fn(this.getField(entityId, def, field));
+    this.setField(entityId, def, field, next);
+    return next;`,
+		by: "frames:stored"
+	},
+	{
+		id: "a-ctx-updatefield-that-returns-its-input",
+		what: "ctx.updateField returns the number before the column rounds it",
+		find: "    return col[row];",
+		to: "    return next;",
+		by: "frames:stored"
+	},
+	{
+		id: "a-ctx-removal-with-an-undefined-target",
+		what: "ctx.removeRelation with an undefined target removes every link",
+		find: '    if (tgt === void 0 && arguments.length > 2) throw undefinedTargetError("ctx.removeRelation");',
+		to: "",
+		by: "frames:links"
+	},
+	{
+		id: "a-removal-with-an-undefined-target",
+		what: "relations.remove with an undefined target removes every link",
+		find: '    if (tgt === void 0 && arguments.length > 2) throw undefinedTargetError("relations.remove");',
+		to: "",
+		by: "frames:links"
+	},
+	{
+		id: "a-flush-that-hides-its-observers",
+		what: "a reader never hears what observers did in its own flush",
+		find: "    return heard.tick;",
+		to: "    return end;",
+		by: "frames:flush-groups"
+	},
+	{
+		id: "a-flush-that-counts-for-the-next-reader",
+		what: "the note of a flush in a run stays for the next reader",
+		find: "    this.heard = null;",
+		to: "",
+		by: "frames:flush-events"
+	},
+	{
+		id: "a-flush-that-loses-its-events",
+		what: "a reader never gets the events that observers sent in its own flush",
+		find: "    if (this._events !== null) this._events.runEnded(heard, end, reader);",
+		to: "",
+		by: "frames:flush-events"
+	},
+	{
+		id: "a-yield-that-does-not-tell-its-caller",
+		what: "a run does not hear what an observer did in a run inside it",
+		find: `    const heard = this._store.openHeardFlush();
+    this._store.beginRun();`,
+		to: `    const heard = null;
+    this._store.beginRun();`,
+		by: "frames:flush-rows"
+	},
+	{
+		id: "a-held-reader-that-gets-more",
+		what: "a reader object from before a flush shows the events of that flush",
+		find: "    for (const rows of held) rows.held = true;",
+		to: "",
+		by: "events:flushes"
+	},
+	{
+		id: "a-rollback-that-keeps-the-event-notes",
+		what: "transact does not put back which events of a flush a reader still gets",
+		find: "      this._unread = unread;",
+		to: "",
+		by: "frames:flush-events"
+	},
+	{
+		id: "a-save-without-the-unread-events",
+		what: "a save drops the events of a flush that a reader still gets",
+		find: "        if (kept.length > 0) unread.push({ channel, spans: kept });",
+		to: "",
+		by: "events:flush-saves"
+	},
+	{
+		id: "an-update-without-a-last-flush",
+		what: "the commands of onSet wait for the next update",
+		find: "      if (fault === null && settle.length !== 0) {",
+		to: "      if (fault === null && settle.length < 0) {",
+		by: "frames:endings"
+	},
+	{
+		id: "a-view-that-never-publishes-beside-onset",
+		what: "the views publish nothing in a world with onSet observers",
+		find: "      const publish = this._store.publishHooks;",
+		to: "      const publish = settle.length < 0 ? this._store.publishHooks : [];",
+		by: "frames:final-flushes"
+	},
+	{
+		id: "an-error-of-the-last-flush-that-is-lost",
+		what: "an update hides the error of its last flush",
+		find: `          this._ctx.flush();
+        } catch (error) {
+          fault = { error };
+        }`,
+		to: `          this._ctx.flush();
+        } catch (error) {
+        }`,
+		by: "observers:mixed"
+	},
+	{
+		id: "a-last-flush-after-an-error",
+		what: "the commands of onSet land although an onSet observer threw",
+		find: "      if (fault === null && settle.length !== 0) {",
+		to: "      if (settle.length !== 0) {",
+		by: "frames:endings"
+	},
+	{
+		id: "an-onadded-that-never-counts-as-done",
+		what: `\`onAdded\` runs in each update`,
+		find: "    node.hookWaits = false;",
+		to: "",
+		by: "frames:hooks"
+	},
+	{
+		id: "an-onadded-that-threw-and-is-done",
+		what: `an \`onAdded\` that threw never runs again`,
+		find: "    const node = this._nodeOf(system);",
+		to: `    const node = this._nodeOf(system);
+    node.hookWaits = false;`,
+		by: "frames:hooks"
+	},
+	{
+		id: "an-onadded-without-a-flush",
+		what: `the commands of \`onAdded\` wait for the end of the phase`,
+		find: `      ctx.advanceChangeTick();
+      ctx.flush();`,
+		to: "",
+		by: "frames:hooks"
+	},
+	{
+		id: "an-onadded-out-of-order",
+		what: "late hooks run in the order of the plan",
+		find: "        if (node.hookWaits && (next === void 0 || node.insertionOrder < next.insertionOrder))",
+		to: "        if (node.hookWaits)",
+		by: "frames:hooks"
+	},
+	{
+		id: "an-onadded-that-a-rollback-forgets",
+		what: "a frame that goes back does not run its hooks again",
+		find: "        node.hookWaits = true;",
+		to: "",
+		by: "frames:hooks"
+	},
+	{
+		id: "an-interval-that-counts-updates-in-a-step",
+		what: "runEveryNTicks counts updates in the fixed loop",
+		find: "    evaluate: (ctx) => (ctx.loopTick - phase) % n === 0",
+		to: "    evaluate: (ctx) => (ctx.ecsTick - phase) % n === 0",
+		by: "frames:beats"
+	},
+	{
+		id: "a-step-number-outside-the-fixed-loop",
+		what: "loopTick stays the number of the last step after the fixed loop",
+		find: "      ctx.fixedStep = -1;",
+		to: "",
+		by: "frames:clocks"
+	},
+	{
+		id: "a-load-without-the-step-count",
+		what: "a load starts the count of the fixed steps again",
+		find: "    clock.nextStep = view.getFloat64(off, true);",
+		to: "",
+		by: "frames:clocks"
+	},
+	{
+		id: "a-rollback-that-keeps-the-step-count",
+		what: "transact does not put the count of the fixed steps back",
+		find: "      Object.assign(host.frameClock(), clock);",
+		to: "      Object.assign(host.frameClock(), { nextTick: clock.nextTick, accumulator: clock.accumulator });",
+		by: "frames:clocks"
+	},
+	{
+		id: "a-step-size-that-keeps-the-seconds",
+		what: "a new fixedTimestep keeps the seconds that wait and not the part of a step",
+		find: "    clock.accumulator = clock.accumulator / this._fixedTimestep * step;",
+		to: "",
+		by: "steppers:sizes"
+	},
+	{
+		id: "a-circle-that-does-not-name-its-set",
+		what: "the error of a set against its own member does not name the set",
+		find: '      if (ord.before.has(node.descriptor)) throw ownMemberError(node, s, "before", phase);',
+		to: "",
+		by: "frames:circles"
+	},
+	{
+		id: "a-condition-that-hides-its-relations",
+		what: "a combined condition loses the relations that its parts read",
+		find: "    if (c.relationReads) relationReads.push(...c.relationReads);",
+		to: "",
+		by: "frames:gates",
+		devOnly: true
+	},
+	{
+		id: "a-slot-that-is-used-again-too-early",
+		what: "a system gets the slot of one that was removed in the same frame",
+		find: "    if (this._driveDepth !== 0 && this._freedIn === this._drives) return;",
+		to: "",
+		by: "frames:swaps"
+	},
+	{
+		id: "a-slot-that-never-comes-back",
+		what: "a system that replaces itself takes a new slot each time",
+		find: "    while (this._freshSlots.length > 0) this._freeSlots.push(this._freshSlots.pop());",
+		to: "",
+		by: "frames:swaps"
+	},
+	{
+		id: "a-flush-that-takes-the-error-outside",
+		what: "a flush in an observer throws the error of the dispatch around it",
+		find: "    this._fault = null;",
+		to: "",
+		by: "frames:faults"
+	},
+	{
+		id: "a-flush-that-drops-the-error-outside",
+		what: "a flush in an observer drops the error of the dispatch around it",
+		find: "    this._fault = outer.fault;",
+		to: "    this._fault = null;",
+		by: "frames:faults"
+	},
+	{
+		id: "a-yield-for-an-entity-that-is-gone",
+		what: "yieldExisting calls for an entity that the callback before it ended",
+		find: "        if (this._store.reportsSet(obs.cid, eid)) fn.call(obs.config, eid, this._ctx);",
+		to: "        fn.call(obs.config, eid, this._ctx);",
+		by: "frames:yields"
+	},
+	{
+		id: "an-onset-for-no-entity",
+		what: "onSet reports an archetype that has no enabled entity",
+		find: "        if (obs.disposed || arch.entityCount === 0) return;",
+		to: "        if (obs.disposed) return;",
+		by: "frames:empties"
+	},
+	{
+		id: "sparse-ticks-that-wrap",
+		what: "the ticks of a sparse component wrap at 2^32",
+		find: "    if (this.ticks === null) this.ticks = new Float64Array(this._cap);",
+		to: "    if (this.ticks === null) this.ticks = new Uint32Array(this._cap);",
+		by: "frames:brinks"
+	},
+	{
+		id: "sparse-ticks-that-wrap-after-a-growth",
+		what: "the ticks of a sparse component wrap at 2^32 once its store grew",
+		find: "      const ticks = new Float64Array(cap);",
+		to: "      const ticks = new Uint32Array(cap);",
+		by: "frames:brinks"
+	},
+	{
+		id: "row-ticks-that-wrap-after-a-growth",
+		what: "the row ticks of a component wrap at 2^32 once the archetype grew",
+		find: "        const grown = new Float64Array(cap);",
+		to: "        const grown = new Uint32Array(cap);",
+		by: "frames:brinks"
+	},
+	{
+		id: "a-walk-that-allows-a-batch-add",
+		what: "batchAddComponent in a walk is not refused",
+		find: '    if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchAddComponent");',
+		to: "",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-walk-that-allows-a-batch-remove",
+		what: "batchRemoveComponent in a walk is not refused",
+		find: '    if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchRemoveComponent");',
+		to: "",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-walk-that-allows-a-despawn",
+		what: "a despawn of a walked entity is not refused",
+		find: "    if (DEV) this._assertOffWalks(id);",
+		to: "",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-walk-that-allows-a-flushed-despawn",
+		what: "a flush of despawns in a walk is not refused",
+		find: `    if (DEV) {
+      for (let i = 0; i < deferred.destroyLen; i++)
+        if (this.isAlive(buf[i])) this._assertOffWalks(buf[i]);
+    }`,
+		to: `    if (DEV)
+      for (let i = 0; i < deferred.destroyLen; i++)
+        ;`,
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-sparse-walk-that-loses-a-member",
+		what: "a member can leave the sparse component of a walk",
+		find: "    if (this.walkDepth > 0 && this.has(index)) this.refuseLeave();",
+		to: "",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-walk-that-never-ends",
+		what: "a walk whose callback throws counts as one that still runs",
+		find: "        if (arch !== void 0) arch.iterDepth--;",
+		to: "",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-hierarchy-that-holds-its-rows",
+		what: "a hierarchy refuses a change of the entity that it gives",
+		find: `      relation,
+      maxDepth,
+      cb
+    );`,
+		to: `      relation,
+      maxDepth,
+      this._walkGuard.each(cb)
+    );`,
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-hierarchy-that-drops-the-dead",
+		what: "a hierarchy leaves out an entity that its callback despawned",
+		find: "for (let i = 0; i < bucket.length; i++) cb(bucket[i]);",
+		to: "for (let i = 0; i < bucket.length; i++) if (this._host.isAlive(bucket[i])) cb(bucket[i]);",
+		by: "frames:walks"
+	},
+	{
+		id: "a-walk-over-sources-that-holds-its-rows",
+		what: "`forEachRelatedTo` refuses a change of the entity that it gives",
+		find: `this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(target, filter, cb);`,
+		to: `this.requireRelations("query.forEachRelatedTo").forEachTargetMatch(target, filter, this._walkGuard.each(cb));`,
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-walk-over-sources-that-gives-a-dead-id",
+		what: "`forEachRelatedTo` gives the id of a dead source when a new entity has its slot",
+		find: `      if (!this._host.isAlive(id)) continue;
+      const arch = archetypes[archId];`,
+		to: `      if (archId === UNASSIGNED) continue;
+      const arch = archetypes[archId];`,
+		by: "frames:walks"
+	},
+	{
+		id: "a-walk-over-sources-that-never-looks-again",
+		what: "`forEachRelatedTo` gives a source that left the query before its turn",
+		find: `      if (!this._host.isAlive(id)) continue;
+      const arch = archetypes[archId];
+      if (!filter.admits(arch)) continue;`,
+		to: `      if (!this._host.isAlive(id)) continue;
+      const arch = archetypes[archId];`,
+		by: "frames:walks"
+	},
+	{
+		id: "a-run-that-does-not-know-what-waits",
+		what: "a reader never hears of the command of another system that its own flush landed",
+		find: `      store.beginRun();
+`,
+		to: "",
+		by: "frames:flush-groups"
+	},
+	{
+		id: "a-transition-that-belongs-to-its-caller",
+		what: `a system keeps the lists inside its \`transitions\`, and the caller changes them`,
+		find: `      whenHas: [...whenHas],
+      add: copyList(add),`,
+		to: `      whenHas,
+      add,`,
+		by: "frames:kept",
+		devOnly: true
+	},
+	{
+		id: "a-flush-that-forgets-the-one-around-it",
+		what: "after a flush inside a flush, the reader object of the outer run shows events that its next run gets again",
+		find: "      channel.ready = outer === null || outer.held.has(channel);",
+		to: "      channel.ready = true;",
+		by: "events:yields"
+	},
+	{
+		id: "a-despawn-check-that-skips-loops",
+		what: "a refused despawn in a loop over archetypes ends the entities before the walked one",
+		find: " && !accessCheck.inArchetypeLoop()) return;",
+		to: ") return;",
+		by: "frames:walks",
+		devOnly: true
+	},
+	{
+		id: "a-flush-that-lands-commands-of-others-unheard",
+		what: "a flush of a run never counts the commands of others that it lands",
+		find: "    if (this._deferred.waiting === 0) return null;",
+		to: "    return null;",
+		by: "frames:flush-rows"
+	},
+	{
+		id: "an-effect-after-the-last-flush-in-the-simulation",
+		by: "replays:effects",
+		what: "a command of a Solid effect counts as one of the simulation, in a world with observers",
+		find: `        this._store.simulating = false;
+      }
+      const publish = this._store.publishHooks;`,
+		to: `      }
+      const publish = this._store.publishHooks;`
+	},
+	{
+		id: "a-phase-cycle-that-nobody-refuses",
+		by: "frames:order",
+		what: "two phases that wait for each other are ordered in some way",
+		find: `      if (waiting.has(node)) {
+        const names`,
+		to: `      if (waiting.has(node)) return;
+      if (false) {
+        const names`
+	},
+	{
+		id: "a-refused-phase-that-stays",
+		by: "frames:order",
+		what: `a refused \`addPhase\` leaves its phase in the loop`,
+		find: `      this._phases.pop();
+      throw error;`,
+		to: "      throw error;"
+	},
+	{
+		id: "a-phase-that-comes-before-older-ones",
+		by: "frames:order",
+		what: "a phase that another one waits for goes in front of every phase",
+		find: `      waiting.delete(node);
+      sorted.add(node);`,
+		to: `      waiting.delete(node);
+      sorted.add(node);
+      if (node.insertionOrder > 6 && waiting.size > 0) { const rest = [...sorted].filter((one) => one !== node); sorted.clear(); for (const one of [node, ...rest]) sorted.add(one); }`
+	},
+	{
+		id: "a-new-phase-that-moves-the-others",
+		by: "frames:order",
+		what: "the phases run in the order in which they become free, so a new one moves others",
+		find: `    members.forEach(place);
+    const order = [...sorted];`,
+		to: `    members.forEach(place);
+    const order = [];
+    while (order.length < members.length) order.push(...members.filter((node) => !order.includes(node) && earlier.get(node).every((one) => order.includes(one))));`
+	},
+	{
+		id: "a-store-that-moves-and-says-no-rows",
+		by: "limits:moved",
+		what: "a store that moves tells a compiled module 0 rows for each archetype until the next change",
+		find: `  _handleBufferResized() {
+    this._rowCountsDirty = true;`,
+		to: "  _handleBufferResized() {"
+	},
+	{
+		id: "a-left-out-field-that-an-object-has",
+		by: "entities:names",
+		what: "a field that the caller leaves out gets the member that every object has under its name",
+		find: '  return typeof v === "number" ? v : oddValue(values, name, v);',
+		to: "  return v ?? 0;"
+	},
+	{
+		id: "a-copy-with-the-members-of-an-object",
+		by: "entities:names",
+		what: `the copy of the values is a plain object, so a field \`__proto__\` is lost`,
+		find: "PlainValues.prototype = /* @__PURE__ */ Object.create(null);",
+		to: ""
+	},
+	{
+		id: "a-copy-that-takes-inherited-members",
+		by: "entities:names",
+		what: "a template takes the member that every object has for a field that the caller leaves out",
+		find: 'if (typeof v === "number" || v !== void 0 && holdsField(values, names[i]))',
+		to: "if (v !== void 0)"
+	},
+	{
+		id: "a-sparse-cursor-that-starts-on-a-slot",
+		by: "surface",
+		what: "a sparse cursor that never moved reads and writes the first slot",
+		find: `  cursor.__cols = cols;
+  cursor.__row = NO_ROW;
+  const at = plane === null`,
+		to: `  cursor.__cols = cols;
+  cursor.__row = 0;
+  const at = plane === null`
+	},
+	{
+		id: "a-save-that-names-too-many-free-slots",
+		by: "surface",
+		what: "a restore makes room for the free slots before it knows that the save holds them",
+		find: `  need(freeCount * U322);
+`,
+		to: ""
+	},
+	{
+		id: "a-save-that-names-too-many-archetypes",
+		by: "surface",
+		what: "a restore makes room for the archetypes before it knows that the save holds them",
+		find: `  need(archCount * 3 * U322);
+`,
+		to: ""
+	},
+	{
+		id: "a-save-that-forgets-a-byte-order-mark",
+		by: "surface",
+		what: "a restore reads the name of a plugin store without its byte order mark",
+		find: 'var utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });',
+		to: 'var utf8Decoder = new TextDecoder("utf-8", { fatal: true });'
+	},
+	{
+		id: "a-store-name-that-utf8-cannot-hold",
+		by: "surface",
+		what: "a world refuses its own save when the name of a plugin store has half of a surrogate pair",
+		find: "      same = entries[i].name === wellFormed(live[i].name);",
+		to: "      same = entries[i].name === live[i].name;"
+	},
+	{
+		id: "a-save-of-events-that-forgets-a-byte-order-mark",
+		by: "events:saves",
+		what: "a restore reads the names of events, systems and observers without their byte order mark",
+		find: 'var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });',
+		to: 'var decoder = new TextDecoder("utf-8", { fatal: true });'
+	},
+	{
+		id: "an-event-name-that-utf8-cannot-hold",
+		by: "events:saves",
+		what: "a world loses the events of its own save when a name has half of a surrogate pair",
+		find: "JSON.stringify(names.map(wellFormed))",
+		to: "JSON.stringify(names)"
+	},
+	{
+		id: "a-row-that-stops-the-publish",
+		by: "views:throws",
+		solid: true,
+		what: "a projection that throws stops the other rows and views",
+		find: `      this._failed.push(eid);
+      this._owner._fail(error);`,
+		to: "      throw error;"
+	},
+	{
+		id: "a-failed-row-that-nobody-tries-again",
+		by: "views:throws",
+		solid: true,
+		what: "a row whose projection threw keeps its old value until the next write",
+		find: "    for (const eid of this._failed) this.pending.add(eid);",
+		to: ""
+	},
+	{
+		id: "a-view-that-nobody-got",
+		by: "views:throws",
+		solid: true,
+		what: "a view whose first projection threw stays installed",
+		find: `      view.dispose();
+      throw error;`,
+		to: "      throw error;"
+	},
+	{
+		id: "a-swallowed-projection-error",
+		by: "views:throws",
+		solid: true,
+		what: "the error of a projection never comes out",
+		find: "    if (fault !== null) throw fault.error;",
+		to: ""
 	}
 ];
 
@@ -5553,7 +6338,9 @@ const BATTERY = [
 	// a recorded session against its replay.
 	{ name: "replays", args: PROD ? ["--replays", "--prod"] : ["--replays"] },
 	// two worlds, their states and their hashes.
-	{ name: "hashes", args: PROD ? ["--hashes", "--prod"] : ["--hashes"] }
+	{ name: "hashes", args: PROD ? ["--hashes", "--prod"] : ["--hashes"] },
+	// what an update owes to its readers, observers, hooks and host.
+	{ name: "frames", args: PROD ? ["--frames", "--prod"] : ["--frames"] }
 ];
 
 function runOracle(libPath, args, solidPath = baseSolid) {
@@ -5641,7 +6428,7 @@ function smallCase({ by }) {
 	return { name: by, args: [`--${layer}`, `--family=${family}`, ...(PROD ? ["--prod"] : [])] };
 }
 // With `--only` and `--small` a case waits for the first mutant that needs it.
-if (ONLY === null && !SMALL) await inParallel(BATTERY, baseline);
+if (ONLY === null && !SMALL && !CHECK) await inParallel(BATTERY, baseline);
 
 // ── run every mutant ────────────────────────────────────────────────────────
 const selected = MUTANTS.filter(
@@ -5691,6 +6478,8 @@ async function runMutant(m) {
 		escaped.push({ ...m, why: "the bundle does not parse" });
 		return;
 	}
+
+	if (CHECK) return;
 
 	let caughtBy = null;
 	const catchers = [];
@@ -5744,6 +6533,10 @@ if (ONLY !== null) {
 	}
 }
 const ran = selected.length - skipped.length;
+if (CHECK) {
+	console.log(`${escaped.length} of ${ran} mutants no longer match the engine`);
+	process.exit(escaped.length > 0 ? 1 : 0);
+}
 console.log(
 	`${byMechanism.oracle.length}/${ran} caught by an ORACLE layer, ` +
 		`${byMechanism.engine.length}/${ran} caught by an ENGINE error, ` +

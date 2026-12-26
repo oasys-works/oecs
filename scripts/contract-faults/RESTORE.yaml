@@ -20,12 +20,6 @@ RESTORE-1:
     from: provider.validate(entries[i].bytes);
     to: void 0;
   - file: src/plugins/snapshots/snapshot_service.ts
-    from: |
-      		const events = sections.events === null ? null : parseSavedEvents(sections.events);
-    to: |
-      		this._host.restoreEvents(null);
-      		const events = sections.events === null ? null : parseSavedEvents(sections.events);
-  - file: src/plugins/snapshots/snapshot_service.ts
     from: |-
       		const order =
       			sections.order === null ? null
@@ -33,6 +27,14 @@ RESTORE-1:
       		this._host.setTick(host.tick + 1);
       		const order =
       			sections.order === null ? null
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |
+      		const events =
+      			sections.events === null ? null : parseSavedEvents(sections.events, sections.hasSteps);
+    to: |
+      		this._host.restoreEvents(null);
+      		const events =
+      			sections.events === null ? null : parseSavedEvents(sections.events, sections.hasSteps);
 RESTORE-2:
   - file: src/plugins/snapshots/visit_order.ts
     from: "\t\tif (off + words * 4 > bytes.byteLength)"
@@ -59,9 +61,6 @@ RESTORE-2:
     from: "\tif (total !== bytes.byteLength) {"
     to: "\tif (total < bytes.byteLength) {"
   - file: src/plugins/snapshots/resume.ts
-    from: 'const utf8Decoder = new TextDecoder("utf-8", { fatal: true });'
-    to: const utf8Decoder = new TextDecoder("utf-8");
-  - file: src/plugins/snapshots/resume.ts
     from: "\tif (at !== bytes.byteLength) {"
     to: "\tif (at > bytes.byteLength) {"
   - file: src/plugins/snapshots/snapshot_service.ts
@@ -70,6 +69,12 @@ RESTORE-2:
   - file: src/plugins/snapshots/snapshot_service.ts
     from: if (8 + sparseLen + relLen !== bytes.byteLength) {
     to: if (8 + sparseLen + relLen > bytes.byteLength) {
+  - file: src/plugins/snapshots/resume.ts
+    from: "{ fatal: true, ignoreBOM: true }"
+    to: "{ ignoreBOM: true }"
+  - file: src/plugins/snapshots/resume.ts
+    from: if (!Number.isSafeInteger(clock.nextStep) || clock.nextStep < 0) {
+    to: if (clock.nextStep < 0) {
 RESTORE-3:
   - file: src/plugins/snapshots/snapshot_service.ts
     from: if (entityArchetypes[i] !== UNASSIGNED) entityArchetypes[i] = ids[entityArchetypes[i]];
@@ -93,9 +98,6 @@ RESTORE-4:
     from: if (savedLimit !== limit || capacity > MAX_INDEX + 1) {
     to: if (capacity > MAX_INDEX + 1) {
   - file: src/plugins/snapshots/snapshot_service.ts
-    from: for (let i = 0; same && i < live.length; i++) same = entries[i].name === live[i].name;
-    to: ""
-  - file: src/plugins/snapshots/snapshot_service.ts
     from: if (sizes(saved) !== sizes(live)) {
     to: if (saved.length !== live.length) {
   - file: src/plugins/snapshots/snapshot_service.ts
@@ -108,6 +110,12 @@ RESTORE-4:
     to: |-
       		return [].concat(
       			`archetype ${desc.archetypeId} holds a component
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |-
+      for (let i = 0; same && i < live.length; i++)
+      			// contract: EVENT-21
+      			same = entries[i].name === wellFormed(live[i].name);
+    to: ""
 RESTORE-5:
   - file: src/plugins/snapshots/snapshot_service.ts
     from: |
@@ -137,11 +145,18 @@ RESTORE-7:
     to: "freeIndices: this._allocator.snapshotFreeIndices().sort((x, y) => x - y),"
 RESTORE-8:
   - file: src/plugins/snapshots/snapshot_service.ts
-    from: clock.accumulator = host.clock.accumulator;
-    to: ""
-  - file: src/plugins/snapshots/snapshot_service.ts
     from: "\t\t\tclock: this._host.frameClock()"
     to: "\t\t\tclock: { nextTick: this._host.frameClock().nextTick, accumulator: 0 }"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: Object.assign(this._host.frameClock(), host.clock);
+    to: |-
+      const { accumulator: _, ...rest } = host.clock;
+      		Object.assign(this._host.frameClock(), rest);
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: Object.assign(this._host.frameClock(), host.clock);
+    to: |-
+      const { nextStep: _, ...rest } = host.clock;
+      		Object.assign(this._host.frameClock(), rest);
 RESTORE-9:
   - file: src/plugins/snapshots/dense_rows.ts
     from: if (generation < 0 || generation > MAX_LIVE_GENERATION)
@@ -194,9 +209,6 @@ RESTORE-12:
     to: ""
 RESTORE-13:
   - file: src/plugins/snapshots/transaction.ts
-    from: Object.assign(host.frameClock(), { nextTick, accumulator });
-    to: ""
-  - file: src/plugins/snapshots/transaction.ts
     from: |
       			scheduling();
     to: ""
@@ -215,6 +227,9 @@ RESTORE-13:
   - file: src/plugins/snapshots/transaction.ts
     from: host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
     to: void regions;
+  - file: src/plugins/snapshots/transaction.ts
+    from: Object.assign(host.frameClock(), clock);
+    to: ""
 RESTORE-14:
   - file: src/plugins/snapshots/transaction.ts
     from: host.rowCapacities(this._rowCapacities);
@@ -244,3 +259,12 @@ RESTORE-16:
   - file: src/plugins/snapshots/transaction.ts
     from: "\t\t\tthis._active = false;"
     to: "\t\t\tthis._active = this._rows.length < 0 || this._active;"
+RESTORE-17:
+  - file: src/plugins/snapshots/resume.ts
+    from: |
+      	need(freeCount * U32);
+    to: ""
+  - file: src/plugins/snapshots/resume.ts
+    from: |
+      	need(archCount * 3 * U32);
+    to: ""

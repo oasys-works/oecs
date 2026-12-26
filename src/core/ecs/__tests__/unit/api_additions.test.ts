@@ -137,7 +137,7 @@ describe("host refRead", () => {
 });
 
 describe("run-condition combinators", () => {
-	const ctx = { ecsTick: 4 } as unknown as ConditionContext;
+	const ctx = { ecsTick: 4, loopTick: 4 } as unknown as ConditionContext;
 	it("runIfNot, runIfAll and runIfAny evaluate and merge declares", () => {
 		const every2 = runEveryNTicks(2); // true at tick 4
 		const every3 = runEveryNTicks(3); // false at tick 4

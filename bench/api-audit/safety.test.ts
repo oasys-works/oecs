@@ -1,6 +1,8 @@
 // Section 1 of docs/API_AUDIT.md. Each test asserts what API_DESIGN.md asks for,
 // so a red test confirms the finding and a green test refutes it.
 // "control" tests must be green: they show that the probe itself works.
+// A finding that the owner accepted is an expected failure. It goes red when the
+// engine no longer behaves that way, and then the audit needs a new status.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -23,6 +25,8 @@ import { typeErrors } from "./types";
 
 declare const __DEV__: boolean;
 const DEV = __DEV__;
+const accepted = it.fails;
+const acceptedInProd = DEV ? it : it.fails;
 
 function world() {
 	const w = ECS.create({
@@ -89,7 +93,7 @@ describe("SAFE-1 a changed query applies every filter or refuses", () => {
 		});
 		for (const walk of ["forEachArchetype", "forEachColumns"] as const) {
 			for (const disabled of [false, true]) {
-				it(`${walk} with ${filter}${disabled ? " and includeDisabled" : ""}`, () => {
+				acceptedInProd(`${walk} with ${filter}${disabled ? " and includeDisabled" : ""}`, () => {
 					const { q } = rows(filter, disabled);
 					const P = q.defs[0];
 					const got = orThrew(() => {
@@ -112,22 +116,22 @@ describe("SAFE-2 a dense walk applies a sparse term or refuses", () => {
 		w.addComponent(e, S, { s: 1 });
 		return { w, P, S, q: w.query(P, S) as any, e };
 	}
-	it("entityCount", () => {
+	acceptedInProd("entityCount", () => {
 		expect([1, THREW]).toContain(orThrew(() => setup().q.entityCount));
 	});
-	it("forEachColumns", () => {
+	acceptedInProd("forEachColumns", () => {
 		const { q } = setup();
 		let n = 0;
 		const got = orThrew(() => (q.forEachColumns((_: unknown, c: number) => (n += c)), n));
 		expect([1, THREW]).toContain(got);
 	});
-	it("forEachArchetype", () => {
+	acceptedInProd("forEachArchetype", () => {
 		const { q } = setup();
 		let n = 0;
 		const got = orThrew(() => (q.forEachArchetype((a: any) => (n += a.entityCount)), n));
 		expect([1, THREW]).toContain(got);
 	});
-	it("runIfAnyMatch does not run the system when nothing matches", () => {
+	acceptedInProd("runIfAnyMatch does not run the system when nothing matches", () => {
 		const { w, S, q, e } = setup();
 		w.removeComponent(e, S);
 		let runs = 0;
@@ -157,7 +161,7 @@ describe("SAFE-2 a dense walk applies a sparse term or refuses", () => {
 			"w.query(P).andRelation(R).forEachColumns(() => {});",
 			"w.query(P).not(S).changed(P).forEachArchetype(() => {});"
 		]) {
-			it(`the types refuse ${snippet}`, () => {
+			accepted(`the types refuse ${snippet}`, () => {
 				expect(typeErrors(snippet)).not.toEqual([]);
 			});
 		}
@@ -309,7 +313,7 @@ describe("SAFE-4 a malformed save is refused", () => {
 		console.log(`SAFE-4 ${DEV ? "dev" : "prod"}`, count, causes);
 		expect(count.broken).toBe(0);
 	});
-	it("a changed field value is noticed", () => {
+	accepted("a changed field value is noticed", () => {
 		const { w, save } = liveWorldAfterSave();
 		const other = savedWorld();
 		other.w.setField(other.es[0], other.P, "x", 77);
@@ -327,7 +331,7 @@ describe("SAFE-5 an old ref never touches another entity", () => {
 		inSystem(w, (ctx) => void (ctx.ref(P, e).x = 5));
 		expect(w.getField(e, P, "x")).toBe(5);
 	});
-	it("ctx.ref kept across a flush that moves its entity", () => {
+	acceptedInProd("ctx.ref kept across a flush that moves its entity", () => {
 		const { w, P, Q } = world();
 		const a = w.spawnBundle(P({ x: 1, y: 1 }));
 		const b = w.spawnBundle(P({ x: 2, y: 2 }));
@@ -342,7 +346,7 @@ describe("SAFE-5 an old ref never touches another entity", () => {
 		);
 		expect([w.getField(a, P, "x"), w.getField(c, P, "x")]).toEqual([1, 3]);
 	});
-	it("ecs.refRead kept after a despawn", () => {
+	acceptedInProd("ecs.refRead kept after a despawn", () => {
 		const { w, P } = world();
 		const a = w.spawnBundle(P({ x: 1, y: 1 }));
 		w.spawnBundle(P({ x: 2, y: 2 }));
@@ -410,36 +414,40 @@ describe("SAFE-8 cols.read arrays are read-only", () => {
 		});
 	}
 	for (const how of ["mut", "read"] as const) {
-		it(`${how === "mut" ? "control: " : ""}changed() sees a write through cols.${how}, or it is refused`, () => {
-			const { w, P } = world();
-			w.spawnBundle(P({ x: 1, y: 1 }));
-			let write = false;
-			let refused = false;
-			let seen = 0;
-			const writer = system(w, {
-				fn: () => {
-					if (!write) return;
-					refused =
-						orThrew(() => w.query(P).forEachColumns((c) => void (c[how](P).x[0] = 9))) === THREW;
-				}
-			});
-			const reader = system(w, {
-				fn: () => {
-					seen = 0;
-					w.query(P)
-						.changed(P)
-						.forEachArchetype(() => void seen++);
-				}
-			});
-			w.addSystems(SCHEDULE.UPDATE, writer, reader);
-			w.startup();
-			w.update(0);
-			w.update(0);
-			expect(seen).toBe(0);
-			write = true;
-			w.update(0);
-			expect(refused || seen === 1).toBe(true);
-		});
+		const run = how === "mut" ? it : accepted;
+		run(
+			`${how === "mut" ? "control: " : ""}changed() sees a write through cols.${how}, or it is refused`,
+			() => {
+				const { w, P } = world();
+				w.spawnBundle(P({ x: 1, y: 1 }));
+				let write = false;
+				let refused = false;
+				let seen = 0;
+				const writer = system(w, {
+					fn: () => {
+						if (!write) return;
+						refused =
+							orThrew(() => w.query(P).forEachColumns((c) => void (c[how](P).x[0] = 9))) === THREW;
+					}
+				});
+				const reader = system(w, {
+					fn: () => {
+						seen = 0;
+						w.query(P)
+							.changed(P)
+							.forEachArchetype(() => void seen++);
+					}
+				});
+				w.addSystems(SCHEDULE.UPDATE, writer, reader);
+				w.startup();
+				w.update(0);
+				w.update(0);
+				expect(seen).toBe(0);
+				write = true;
+				w.update(0);
+				expect(refused || seen === 1).toBe(true);
+			}
+		);
 	}
 });
 

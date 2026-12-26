@@ -9,6 +9,7 @@
  ***/
 
 import type { EntityID, StoredEntity } from "./entity";
+import type { Heard, ReaderPosition } from "./heard";
 import { Brand, unsafeCast } from "../../type_primitives";
 import { DEV } from "../../dev_flag";
 import { ECSError, ECS_ERROR } from "./utils/error";
@@ -98,6 +99,9 @@ export interface EventHooks {
 	endStep(): void;
 	endUpdate(whole: boolean): void;
 	dropAfter(tick: number): void;
+	flushBegan(heard: Heard): void;
+	flushEnded(): void;
+	runEnded(heard: Heard, end: number, reader: ReaderPosition): void;
 	clear(): void;
 	devBufferedCount(): number;
 	capture(systems: readonly EventPosition[], observers: readonly EventPosition[]): SavedEvents;
@@ -148,6 +152,12 @@ export interface SavedEvents {
 export interface SavedEventPosition {
 	readonly key: string;
 	readonly rank: number | null;
+	readonly unread: readonly SavedUnread[];
+}
+
+export interface SavedUnread {
+	readonly channel: number;
+	readonly spans: readonly number[];
 }
 
 declare const __eventKeySchema: unique symbol;

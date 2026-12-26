@@ -9,4 +9,5 @@ export interface WorldWatch {
 	updateEnded(ok: boolean): void;
 	captured(save: Uint8Array): void;
 	restored(save: Uint8Array): void;
+	restoredSparse(): void;
 }

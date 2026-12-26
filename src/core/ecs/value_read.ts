@@ -26,6 +26,37 @@ export function duringValues(read: () => void): void {
 	}
 }
 
+// contract: COMP-1, EVENT-11
+export function holdsField(values: object, name: string): boolean {
+	if (!(name in values)) return false;
+	if (!(name in Object.prototype)) return true;
+	for (let o: object | null = values; o !== null; o = Object.getPrototypeOf(o) as object | null) {
+		const member = Object.getOwnPropertyDescriptor(o, name);
+		if (member === undefined) continue;
+		if (o === Object.prototype) return false;
+		const value: unknown = member.value;
+		return !(name === "constructor" && typeof value === "function" && value.prototype === o);
+	}
+	return true;
+}
+
+export function fieldValue(
+	values: Readonly<Record<string, number | undefined>>,
+	name: string
+): number {
+	const v = values[name];
+	return typeof v === "number" ? v : oddValue(values, name, v);
+}
+
+// contract: COMP-1
+function oddValue(values: object, name: string, v: unknown): number {
+	return v === undefined || v === null || !holdsField(values, name) ? 0 : (v as number);
+}
+
+// contract: COMP-8
+export const PlainValues = function () {} as unknown as new () => Record<string, number>;
+(PlainValues as unknown as { prototype: object }).prototype = Object.create(null) as object;
+
 export function assertNoValueRead(op: string): void {
 	if (valueReadDepth > 0) throw changedByGetterError(op);
 }

@@ -76,6 +76,48 @@ function expectQuiet(w: ReturnType<typeof build>, v: { projected: number }) {
 	expect(v.projected).toBe(settled);
 }
 
+describe("an archetype view", () => {
+	// contract: SOLID-4
+	it("publishes what a command of onSet wrote one time", () => {
+		const w = build();
+		const v = w.view(w.P, "archetype");
+		w.ecs.observe(w.Q, {
+			granularity: "entity",
+			access: { reads: [w.Q], writes: [w.P] },
+			onSet: (id, ctx) => void ctx.commands.add(id, w.P, { x: 9 })
+		});
+		w.frames(2);
+		w.ecs.setField(w.e, w.Q, "x", 2);
+		w.frames(1);
+		expect(v.x()).toBe(9);
+		const { projected } = v;
+		w.frames(2);
+		expect(v.projected).toBe(projected);
+	});
+
+	// contract: PHASE-8
+	it("that a system makes brings no write of its own back to that system", () => {
+		const w = build();
+		const changed = w.ecs.query(w.P).changed(w.P);
+		const heard: boolean[] = [];
+		const run = (act: (ctx: SystemContext) => void) =>
+			w.run((ctx) => {
+				let seen = false;
+				changed.forEachArchetype(() => void (seen = true));
+				heard.push(seen);
+				act(ctx);
+			});
+		run((ctx) => {
+			w.view(w.P, "archetype");
+			ctx.setField(w.e, w.P, "x", 7);
+		});
+		run(() => {});
+		w.ecs.setField(w.e, w.P, "x", 8);
+		run(() => {});
+		expect(heard).toEqual([false, false, true]);
+	});
+});
+
 describe("SAFE-69 a view reports each write after its last publish", () => {
 	for (const granularity of ["entity", "archetype"] as const) {
 		describe(`${granularity} granularity`, () => {

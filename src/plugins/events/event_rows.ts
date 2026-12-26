@@ -18,6 +18,9 @@ export class EventRows {
 	public count = 0;
 	public firstTick = 0;
 	public lastTick = 0;
+	public held = false;
+	public spans: readonly number[] | null = null;
+	public floor = 0;
 	private readonly _markTicks: number[] = [];
 	private readonly _markRows: number[] = [];
 	private readonly _readerLen: { length: number };

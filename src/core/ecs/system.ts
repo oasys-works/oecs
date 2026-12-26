@@ -376,6 +376,7 @@ export interface SystemDescriptor extends Readonly<SystemConfig> {
 	readonly id: SystemID;
 	/** @internal */
 	readonly routePlan?: object;
+	readonly passQuery?: Query<any>;
 	/** @internal */
 	readonly self?: object;
 	readonly spawns: readonly (readonly ComponentDef[])[];
@@ -421,7 +422,12 @@ export function _normalizeAccess(config: SystemAccessConfig): SystemAccessDeclar
 		spawns,
 		removes,
 		despawns: config.despawns === true,
-		transitions: copyList(config.transitions) ?? FROZEN_EMPTY,
+		transitions:
+			config.transitions?.map(({ whenHas, add, remove }) => ({
+				whenHas: [...whenHas],
+				add: copyList(add),
+				remove: copyList(remove)
+			})) ?? FROZEN_EMPTY,
 		resourceReads: copyList(config.resourceReads) ?? FROZEN_EMPTY,
 		resourceWrites: copyList(config.resourceWrites) ?? FROZEN_EMPTY,
 		relationReads: copyList(config.relationReads),
@@ -533,6 +539,7 @@ export function _createSystemDescriptor(
 	config: SystemConfig,
 	self: object | undefined,
 	routePlan: object | undefined,
+	passQuery: Query<any> | undefined,
 	nextId: number
 ): SystemDescriptor {
 	return Object.freeze({
@@ -540,6 +547,7 @@ export function _createSystemDescriptor(
 		..._normalizeAccess(config),
 		self,
 		routePlan,
+		passQuery,
 		id: asSystemId(nextId)
 	});
 }

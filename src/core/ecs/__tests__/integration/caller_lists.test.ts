@@ -141,6 +141,32 @@ describe("SAFE-142 the access lists of a system and an observer", () => {
 		expect(got).toEqual([null, "ACCESS_UNDECLARED"]);
 	});
 
+	// contract: SYSTEM-11
+	it.runIf(DEV)("the transitions of a system keep what was declared", () => {
+		const { ecs, P, Q } = build();
+		const step = { whenHas: [P], add: [Q], remove: [P] };
+		const got: unknown[] = [];
+		const e = ecs.spawnBundle(P({ x: 1 }));
+		ecs.addSystems(
+			UPDATE,
+			ecs.registerSystem({
+				reads: [],
+				writes: [],
+				transitions: [step],
+				fn: (ctx) =>
+					void got.push(
+						refusal(() => void ctx.commands.add(e, Q, { x: 1 })),
+						refusal(() => void ctx.commands.remove(e, P))
+					)
+			})
+		);
+		for (const list of [step.whenHas, step.add, step.remove]) list.length = 0;
+		ecs.startup();
+		ecs.update(1);
+		expect(got).toEqual([null, null]);
+		expect(ecs.hasComponent(e, Q)).toBe(true);
+	});
+
 	it.runIf(DEV)("the archetypes that a system spawns keep what was declared", () => {
 		const { ecs, P, Q } = build();
 		const spawns: ComponentDef<any>[][] = [[P]];

@@ -86,6 +86,9 @@ async function alloc(c) {
  * doubling must grow there at least once. */
 const HALF = 12;
 const LEAK_BYTES = 4096;
+/** A leak grows each time that the cycles double. V8 also compiles late now and
+ * then, and that code can pass the line once. */
+const DOUBLINGS = 3;
 
 async function live() {
 	await settle();
@@ -98,27 +101,38 @@ async function live() {
 
 async function leak(c) {
 	const { cycle, cycles = 400, arena } = c;
-	const advance = async () => {
-		for (let k = 0; k < HALF; k++) {
+	const advance = async (rounds) => {
+		for (let k = 0; k < rounds; k++) {
 			for (let i = 0; i < cycles; i++) cycle();
 			await live();
 		}
 		return { bytes: await live(), arena: arena?.() ?? 0 };
 	};
-	await advance();
+	let from = await advance(HALF);
 	await session.post("HeapProfiler.startSampling", { samplingInterval: 256 });
-	const middle = await live();
-	const arena0 = arena?.() ?? 0;
-	const end = await advance();
-	const total = cycles * HALF;
+	from.bytes = await live();
+	let rounds = HALF;
+	let grown = 0;
+	let arenaGrown = 0;
+	let profiled = 0;
+	for (let n = 0; n < DOUBLINGS; n++) {
+		const to = await advance(rounds);
+		grown = to.bytes - from.bytes;
+		arenaGrown = to.arena - from.arena;
+		profiled += rounds;
+		if (grown <= LEAK_BYTES || arenaGrown > 0) break;
+		from = to;
+		if (n < DOUBLINGS - 1) rounds *= 2;
+	}
+	const total = cycles * rounds;
 	const rows = [...collect(await profile()).values()].map((r) => ({
 		...r,
-		bytes: r.bytes / total
+		bytes: r.bytes / (cycles * profiled)
 	}));
 	return {
-		bytes: (end.bytes - middle) / total,
-		grows: end.bytes - middle > LEAK_BYTES,
-		arena: (end.arena - arena0) / total,
+		bytes: grown / total,
+		grows: grown > LEAK_BYTES,
+		arena: arenaGrown / total,
 		cycles: total,
 		rows
 	};

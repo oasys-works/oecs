@@ -159,6 +159,7 @@ describe("a phase a plugin adds", () => {
 		world.addSystems(other, log("other"));
 		world.addSystems(SCHEDULE.STARTUP, log("startup"));
 		world.addSystems(SCHEDULE.POST_UPDATE, log("post"));
+		world.addSystems(SCHEDULE.FIXED_UPDATE, log("fixed"));
 		world.startup();
 		world.update(0);
 		expect(order).toEqual(["startup", "post", "other"]);

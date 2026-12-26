@@ -98,7 +98,7 @@ export class Transaction {
 		const regions = host.regionBytes().map((bytes) => bytes.slice());
 		const scheduling = host.saveScheduling();
 		const tick = host.tick();
-		const { nextTick, accumulator } = host.frameClock();
+		const clock = { ...host.frameClock() };
 		const storages = host.storages().map((s) => [s, s.capture!()] as const);
 		const hooks = host.savers().map((save) => save());
 
@@ -137,7 +137,7 @@ export class Transaction {
 			host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
 			scheduling();
 			host.setTick(tick);
-			Object.assign(host.frameClock(), { nextTick, accumulator });
+			Object.assign(host.frameClock(), clock);
 			host.invalidateCaches();
 
 			// contract: RESTORE-15

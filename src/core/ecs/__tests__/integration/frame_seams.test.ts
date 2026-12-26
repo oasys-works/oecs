@@ -334,18 +334,12 @@ describe("seam: capture and restore", () => {
 		const warm = world.spawn();
 		world.addComponent(warm, P, { x: 0, t: 0 });
 		world.addComponent(warm, Q, { y: 0 });
-		let once = true;
-		world.observe(P, {
-			granularity: "entity",
-			onSet: (id, ctx) => {
-				if (once) ctx.commands.add(id, Q, { y: 5 });
-				once = false;
-			},
-			access: { reads: [P], writes: [Q] }
-		});
-		system(world, SCHEDULE.UPDATE, (ctx) => ctx.setField(e, P, "x", 1));
+		let kept!: SystemContext;
+		system(world, SCHEDULE.UPDATE, (ctx) => void (kept = ctx));
 		world.startup();
 		world.update(STEP);
+		world.snapshots.capture();
+		kept.commands.add(e, Q, { y: 5 });
 		expect(() => world.snapshots.capture()).toThrow(/pending/);
 		world.flush();
 		const bytes = world.snapshots.capture();
@@ -585,23 +579,20 @@ describe("seam: command order inside one phase", () => {
 
 describe("seam: a restore over commands that wait", () => {
 	// contract: DEFER-19
-	it("drops a command that an observer queued after the last flush", () => {
-		const world = ECS.create({ deterministic: true, plugins: [snapshots(), observers()] });
+	it("drops the commands that wait", () => {
+		const world = makeWorld();
 		const P = world.registerComponent({ x: "i32" });
 		const Q = world.registerComponent({ y: "i32" });
-		const e = world.spawn(world.template(P({ x: 1 })));
-		world.observe(P, {
-			onSet: (id, ctx) => void ctx.commands.add(id, Q, { y: 5 }),
-			granularity: "entity",
-			access: { reads: [P], writes: [Q] }
-		});
+		const [e, other] = [1, 2].map((x) => world.spawn(world.template(P({ x }))));
+		let kept!: SystemContext;
+		system(world, SCHEDULE.UPDATE, (ctx) => void (kept = ctx));
 		world.startup();
 		world.update(STEP);
 		const save = world.snapshots.capture();
-		world.setField(e, P, "x", 2);
-		world.update(STEP);
+		kept.commands.add(e, Q, { y: 5 }).remove(e, P).disable(e).despawn(other);
 		world.snapshots.restore(save);
 		world.update(STEP);
-		expect([world.getField(e, P, "x"), world.hasComponent(e, Q)]).toEqual([1, false]);
+		expect([world.hasComponent(e, Q), world.hasComponent(e, P)]).toEqual([false, true]);
+		expect([world.isDisabled(e), world.isAlive(other)]).toEqual([false, true]);
 	});
 });

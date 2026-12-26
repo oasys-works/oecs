@@ -44,9 +44,9 @@ export interface Phase {
 }
 
 /** Where a new phase sits. `before` and `after` order it against other phases
- * of the same loop, and a target in another loop is dropped. A phase with
- * neither runs after every phase declared before it, so an unordered plugin
- * phase lands at the tail of its loop. */
+ * of the same loop, and a target in another loop is dropped. The phases of a
+ * loop run in the order of their declaration, and one that another phase waits
+ * for moves in front of it. So a phase with neither lands at the tail. */
 export interface PhaseConfig {
 	readonly loop: PhaseLoop;
 	readonly before?: readonly SchedulePhase[];

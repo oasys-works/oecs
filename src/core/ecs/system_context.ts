@@ -12,7 +12,7 @@ import { assertDenseDef } from "./query";
 import type { Store } from "./store";
 import type { FrameTraceSink } from "./frame_trace";
 import type { EntityID, StoredEntity } from "./entity";
-import { entityNotAliveError } from "./entity";
+import { entityNotAliveError, undefinedTargetError } from "./entity";
 import { componentLabel } from "./debug_names";
 import type {
 	ComponentDef,
@@ -303,6 +303,14 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		return this._store.tick;
 	}
 
+	public fixedStep: number = -1;
+
+	/** The number of the running step in the fixed loop, from 0, and `ecsTick`
+	 * elsewhere. */
+	public get loopTick(): number {
+		return this.fixedStep < 0 ? this._store.tick : this.fixedStep;
+	}
+
 	/** @internal */
 	public advanceChangeTick(): number {
 		return this._store.advanceChangeTick();
@@ -413,7 +421,7 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 
 	/** Read-modify-write one field: `updateField(e, Gold, "value", v => v - cost)`
 	 * is the one-line form of the `getField` → compute → `setField` round trip.
-	 * Returns the written value. Same access-check and observer semantics as the
+	 * Returns the stored value. Same access-check and observer semantics as the
 	 * two calls it composes (inlined here: the declared-access conditionals on
 	 * those methods only resolve per `A` instantiation, so a body where `A` is
 	 * still generic cannot call them without casts). */
@@ -432,7 +440,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 			if (DEV) accessCheck.assertWrite(def);
 			const value = fn(this._store.getSparseField(entityId, def, field));
 			this._store.setSparseField(entityId, def, field, value);
-			return value;
+			// contract: COMP-10
+			return this._store.getSparseField(entityId, def, field);
 		}
 		const arch = this._store.resolveLiveEntity("ctx.updateField", entityId);
 		const row = this._store.resolvedRow;
@@ -440,7 +449,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 		const col = arch.getColumnMut(def, field, this._store.changeTick);
 		col[row] = next;
 		if (this._store.anyDirtyTracked) this._store.noteSet(def.id as number, arch, row, entityId);
-		return next;
+		// contract: COMP-10
+		return col[row];
 	}
 
 	/**
@@ -631,6 +641,8 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	// contract: DEFER-5
 	public removeRelation(src: EntityID, def: RelationDef, tgt?: StoredEntity): this {
 		if (DEV) accessCheck.assertRelationWrite(def);
+		// contract: RELATION-22
+		if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("ctx.removeRelation");
 		this._store.requireRelations("ctx.removeRelation").removeRelation(src, def, tgt);
 		return this;
 	}
@@ -694,9 +706,15 @@ export class SystemContext<out A extends SystemAccess = SystemAccess> {
 	 *  on a dirty flag, so a read-only phase skips the walk entirely. */
 	// contract: DEFER-4, BACKEND-2
 	public flush(): void {
-		this._store.flushStructural();
-		this._store.flushDestroys();
-		this._store.publishRowCounts();
+		const store = this._store;
+		const heard = store.openQueuedFlush();
+		try {
+			store.flushStructural();
+			store.flushDestroys();
+		} finally {
+			if (heard !== null) store.closeHeardFlush(heard);
+		}
+		store.publishRowCounts();
 	}
 
 	/**

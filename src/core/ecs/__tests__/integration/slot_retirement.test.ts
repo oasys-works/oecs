@@ -234,8 +234,11 @@ describe("SAFE-25 the world stays whole when the slots grow", () => {
 			const run = (grow: boolean) => {
 				const w = build();
 				const { ecs, P, Q, S, One } = w;
+				const Z = ecs.registerTag();
 				const ids = Array.from({ length: 40 }, (_, i) => {
 					const e = ecs.spawnBundle(P({ x: i }));
+					// The callback changes the first two, so they are not where the walk is.
+					if (i >= 20 && i <= 22) ecs.addComponent(e, Z);
 					ecs.addComponent(e, S, { s: i });
 					return e;
 				});
@@ -484,6 +487,9 @@ describe("SAFE-25 the readers that hold on to the slots", () => {
 		const ids = Array.from({ length: 10 }, (_, i) =>
 			ecs.spawnBundle(P({ x: i }), S({ s: i }), T({ t: i }), U({ u: i }))
 		);
+		// A walk holds the rows of the archetype that it is on, so the one that moves needs another.
+		const Z = ecs.registerTag();
+		for (const e of [ids[5], ids[6]]) ecs.addComponent(e, Z);
 		retire(ecs, LIMIT - 10);
 		const { capacity } = indexOf(ecs);
 		const seen: EntityID[] = [];

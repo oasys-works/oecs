@@ -29,10 +29,6 @@ ERROR-3:
     to: |-
       throw Object.assign(new Error(), { name: "AssertionError" }) ?? new ECSError(
       			ECS_ERROR.INVALID_EVENT_ID,
-ERROR-4:
-  - file: src/core/ecs/utils/error.ts
-    from: OBSERVER_ONSET_EMIT = "OBSERVER_ONSET_EMIT",
-    to: ""
 ERROR-5:
   - file: src/type_primitives/assertions.ts
     from: |-

@@ -11,7 +11,8 @@
  *   - `stateHash` leaves events out,
  *   - a channel stores no more events than still wait, and none when none waits,
  *   - the calls of `observe()` for the entities that are there already are one round of that
- *     observer, on the host and in a system,
+ *     observer, on the host and in a system. A system that makes the observer in its run gets the
+ *     events of these calls, as it gets those of a flush,
  *   - dev warns about events that a skipped system or the host lost, once, and in no other case,
  *   - a refused `register` or `emit` changes nothing and leaves the key free,
  *   - a field has any name, but not `length`, which the reader needs for itself, and not
@@ -48,6 +49,8 @@ const SAW = {
 	round: "a round with several calls that get the same event",
 	rounds: "a second round of a flush that does not get the event again",
 	loop: "an observer in a step that gets an event that only waits for a step",
+	flushed: "an event of the flush of a run that the run gets",
+	owed: "an event of the flush of a run that the next run gets",
 	inside: "the host reads inside an update",
 	host: "the host gets an event of a system after the update",
 	hostLate: "the host gets an event of an update after the next one",
@@ -96,7 +99,8 @@ const SAW = {
 	yieldedRound: "a yieldExisting round with several calls that get the same event",
 	yieldedStep: "a yieldExisting call in a step that gets an event that only waits for a step",
 	yieldedIn: "a yieldExisting call inside the run of a system",
-	yieldedLater: "a round after a yieldExisting round, that does not get the event again"
+	yieldedLater: "a round after a yieldExisting round, that does not get the event again",
+	nested: "an event after a flush inside a yieldExisting call inside the run of a system"
 };
 const FREE = "a refused key that a register took later";
 const changed = (change) => `a list of field names that the caller changed: ${change}`;
@@ -133,8 +137,9 @@ const isKey = (key) => /^r\d+$/.test(key);
 class Values {}
 
 class EventWorld {
-	constructor(lib, { channels, systems, observers, script, last }, stats, rules, mute = false) {
-		Object.assign(this, { lib, systems, script, stats, rules, mute, wrong: null });
+	constructor(lib, made, stats, rules, mute = false) {
+		const { channels, systems, observers, script, last, mark } = made;
+		Object.assign(this, { lib, systems, script, stats, rules, mute, mark, wrong: null });
 		Object.assign(this, { observers, last, frame: null, thrown: null, started: false });
 		Object.assign(this, { runs: 0, frames: 0, steps: 0, ran: {}, awake: {}, clocks: 0 });
 		Object.assign(this, { held: null, looked: 0, calm: null, torn: null, yielding: null });
@@ -146,6 +151,7 @@ class EventWorld {
 		this.dying = new Set();
 		this.settling = [];
 		this.glowing = [];
+		this.flushes = 0;
 		const order = systems.map((_, key) => key).filter((key) => !systems[key].late);
 		const names = order.map((key) => `r${key}`);
 		if (order.some((key) => systems[key].phase === FIXED)) names.unshift(this.clockName());
@@ -154,13 +160,7 @@ class EventWorld {
 		for (const name of names) this.addModel(name);
 		for (const key of watchers) this.model.addReader(`o${key}`, "observer");
 		if (rules.hashes && !mute) {
-			this.twin = new EventWorld(
-				lib,
-				{ channels, systems, observers, script, last },
-				stats,
-				rules,
-				true
-			);
+			this.twin = new EventWorld(lib, made, stats, rules, true);
 		}
 	}
 
@@ -204,8 +204,8 @@ class EventWorld {
 			plugins
 		});
 		w.free = lib.eventKey("free");
-		w.Born = w.ecs.registerComponent({ n: "i32" }, { name: "Born" });
-		w.Pet = w.ecs.registerComponent({ v: "i32" }, { name: "Pet" });
+		w.Born = w.ecs.registerComponent({ n: "i32" }, { name: `${this.mark}Born` });
+		w.Pet = w.ecs.registerComponent({ v: "i32" }, { name: `${this.mark}Pet` });
 		w.pets = [0, 1].map(() => w.ecs.spawnBundle(w.Pet({ v: 0 })));
 		if (kind !== "plain") {
 			w.keys = this.specs.map((spec, i) => this.register(w, i, spec));
@@ -231,7 +231,7 @@ class EventWorld {
 
 	register(w, i, { fields, barred, change }) {
 		const { ecs } = w;
-		const key = this.lib.eventKey(`c${i}`);
+		const key = this.lib.eventKey(`${this.mark}c${i}`);
 		if (barred !== null) {
 			const { name, at } = barred;
 			const names = [...fields.slice(0, at), name, ...fields.slice(at)];
@@ -334,7 +334,7 @@ class EventWorld {
 			}
 		};
 		const config = {
-			name: w.renamed.has(name) ? `${name}x` : name,
+			name: `${this.mark}${name}${w.renamed.has(name) ? "x" : ""}`,
 			exclusive: true,
 			reads: [],
 			writes: [],
@@ -399,11 +399,15 @@ class EventWorld {
 		if (!fixed && clock !== undefined) this.remove(clock);
 	}
 
-	watch({ key }, ctx) {
+	watch({ key }, ctx, name) {
 		if (this.w.watchers.includes(key)) return;
 		this.model.addReader(`o${key}`, "observer");
-		this.yielding = this.observers[key].yields ? { key, calls: 0 } : null;
-		this.observe(this.w, key, this.yielding !== null);
+		const inside = name !== undefined;
+		this.yielding = this.observers[key].yields ? { key, calls: 0, inside } : null;
+		const observe = () => this.observe(this.w, key, this.yielding !== null);
+		// The first calls of the observer run inside the run of a system that makes it.
+		if (name === undefined) observe();
+		else this.model.flushing(name, observe);
 		if (this.yielding?.calls > 0 && ctx !== undefined) this.stats.saw(SAW.yieldedIn);
 		this.yielding = null;
 	}
@@ -495,6 +499,15 @@ class EventWorld {
 		}
 	}
 
+	/** The changes of the run land in it, with the calls of the observers. */
+	flush({ again }, ctx, name) {
+		this.flushes++;
+		this.model.flushing(name, () => ctx.flush());
+		this.flushes++;
+		if (again)
+			for (const ch of this.systems[name.slice(1)].reads) this.take(ch, name, ctx, "again");
+	}
+
 	glow({ ch }, ctx) {
 		this.glowing.push(ch);
 		this.write({ ch: null }, ctx);
@@ -580,7 +593,7 @@ class EventWorld {
 				if (spec.beside) for (const ch of spec.reads) this.take(ch, "host");
 			}
 			for (const { key, run, ops } of frame.acts) {
-				if (`r${key}` === name && run === this.ran[name]) this.act(ops, ctx);
+				if (`r${key}` === name && run === this.ran[name]) this.act(ops, ctx, name);
 			}
 			this.checkHeld();
 			if (this.wrong === null && frame.throws === name) this.raise();
@@ -606,7 +619,12 @@ class EventWorld {
 				this.fail("a reader that changes under a run", text);
 				return;
 			}
-			const later = this.model.living().filter((e) => e.ch === channel.ch && e.t > from);
+			// What others emit in a flush of the run comes with its next read, and not here.
+			const { heard = [] } = this.model.s.readers[key];
+			const waits = new Set(heard.map(([t]) => t));
+			const later = [...this.model.living()].filter(
+				(e) => e.ch === channel.ch && e.t > from && !waits.has(e.t)
+			);
 			if (now.length - rows.length > later.length) {
 				this.fail("a reader that changes under a run", `${who}, and the reader has rows of others`);
 				return;
@@ -621,23 +639,28 @@ class EventWorld {
 	heard(key, hook, id, ctx) {
 		const { model } = this;
 		const name = `o${key}`;
-		const { reads, chatty } = this.observers[key];
+		const { reads, chatty, flushes } = this.observers[key];
 		const { depth = 0 } = this.born.get(id) ?? {};
 		if (hook === "onSet") model.closeStep();
 		// The kills of a flush are one round, and the entities that an onAdd spawns wait for the next.
 		const round = hook === "onAdd" ? `adds ${depth}` : "kills";
-		const { yielding } = this;
+		const yielding = this.yielding?.key === key ? this.yielding : null;
 		if (yielding !== null) yielding.calls++;
 		const flush =
 			yielding !== null
 				? `observe ${this.runs}`
 				: hook === "onSet"
 					? `end ${this.frames}`
-					: `flush ${this.runs} ${round}`;
+					: `flush ${this.runs} ${this.flushes} ${round}`;
 		const first = model.s.readers[name].run !== flush;
 		model.begin(name, flush);
 		try {
 			for (const ch of reads) this.take(ch, name, ctx, first ? "first" : "round");
+			if (yielding !== null && flushes && first && this.wrong === null) {
+				this.birth({ ch: reads[0], end: null, child: null }, ctx);
+				this.flush({ again: false }, ctx, name);
+				if (chatty && yielding.inside) this.stats.saw(SAW.nested);
+			}
 			if (chatty && first) this.emit({ ch: reads[0], n: 1, how: "a literal" }, ctx, "an observer");
 			if (this.wrong === null && this.frame?.throws === name && first) this.raise();
 		} catch (error) {
@@ -860,6 +883,8 @@ class EventWorld {
 			saw("yielded", this.yielding !== null && e.t <= r.born && r.kind === "observer");
 			saw("yieldedRound", this.yielding !== null && how === "round" && r.seen[e.ch] >= e.t);
 			saw("yieldedStep", this.yielding !== null && inStep && r.kind === "observer" && e.gone);
+			saw("flushed", system && r.active && r.heard.some(([t]) => t === e.t));
+			saw("owed", system && r.active && r.owed.includes(e.t));
 			saw("inside", key === "host" && inUpdate);
 			const place = key === "host" ? r.places[e.ch] : null;
 			const again = place !== null && e.t <= place.at;
@@ -937,10 +962,11 @@ class EventWorld {
 	}
 
 	// ── the frames ──────────────────────────────────────────────────────────
-	act(ops, ctx) {
+	act(ops, ctx, name) {
 		for (const op of ops) {
 			if (this.wrong !== null) return;
-			this[op.op](op, ctx);
+			if (op.op === "flush" || op.op === "watch") this[op.op](op, ctx, name);
+			else this[op.op](op, ctx);
 			this.stats.ops++;
 		}
 	}
@@ -1190,13 +1216,16 @@ class EventWorld {
 		if (this.twin !== undefined) this.close(this.twin.w);
 	}
 
-	/** The arrays of numbers that `at` holds. */
+	/** The arrays of numbers that `at` holds, without `spans`, which holds ticks and no events. */
 	*stores(at, seen = new Set()) {
 		if (at === null || typeof at !== "object" || seen.has(at)) return;
 		seen.add(at);
 		const flat = ArrayBuffer.isView(at) || (Array.isArray(at) && typeof at[0] === "number");
 		if (flat) yield at;
-		else for (const value of Object.values(at)) yield* this.stores(value, seen);
+		else {
+			for (const [name, value] of Object.entries(at))
+				if (name !== "spans") yield* this.stores(value, seen);
+		}
 	}
 
 	/** A channel, and each array in it, is no longer than the list of the events that can still come. */
@@ -1362,6 +1391,27 @@ export const EVENT_FAMILIES = {
 		sets: true,
 		asks: true
 	}),
+	// runs that flush, with observers that emit there.
+	flushes: familyOf(300, saws("flushed", "owed", "round", "rounds"), {
+		phases: ["PRE_UPDATE", FIXED, "UPDATE", LAST],
+		emitters: ["PRE_UPDATE"],
+		dts: [0.5, 1, 2],
+		births: true,
+		watch: true,
+		asks: true,
+		flushes: true,
+		throws: 0.1
+	}),
+	// a save between two runs of a reader that flushes.
+	"flush-saves": familyOf(200, saws("flushed", "owed", "loadMust", "loadPast", "loadFound"), {
+		phases: ["PRE_UPDATE", FIXED, "UPDATE", LAST],
+		emitters: ["PRE_UPDATE"],
+		dts: [0.5, 1],
+		births: true,
+		watch: true,
+		flushes: true,
+		loads: ["same", "new"]
+	}),
 	// a Solid effect that emits at the end of an update.
 	effects: familyOf(150, saws("glowed", "glowedHost"), {
 		phases: ["PRE_UPDATE", LAST],
@@ -1384,7 +1434,17 @@ export const EVENT_FAMILIES = {
 	// observers that a host or a system makes, and that start with the entities that are there.
 	yields: familyOf(
 		300,
-		saws("yielded", "yieldedRound", "yieldedStep", "yieldedIn", "yieldedLater", "rounds"),
+		saws(
+			"yielded",
+			"yieldedRound",
+			"yieldedStep",
+			"yieldedIn",
+			"yieldedLater",
+			"nested",
+			"rounds",
+			"flushed",
+			"owed"
+		),
 		{
 			phases: ["UPDATE"],
 			emitters: [FIXED, "UPDATE", LAST],
@@ -1394,7 +1454,8 @@ export const EVENT_FAMILIES = {
 			sets: true,
 			watch: true,
 			late: true,
-			yields: true
+			yields: true,
+			flushes: true
 		}
 	),
 	// systems that come and go, also the first and the last one of the fixed loop.
@@ -1444,6 +1505,7 @@ export const EVENT_FAMILIES = {
 		200,
 		saws("loadMust", "loadPast", "loadStretch", "loadPause", "loadCalm", "loadTorn", "loadFound"),
 		{
+			marks: true,
 			phases: [FIXED, "UPDATE", LAST],
 			emitters: ["PRE_UPDATE"],
 			dts: [0, 0, 0.5, 1],
@@ -1568,6 +1630,7 @@ function* cutsOf({ channels, systems, observers, script }) {
 		if (typeof spec.hook === "number") yield () => (spec.hook = null);
 		if (spec.chatty) yield () => (spec.chatty = false);
 		if (spec.yields) yield () => (spec.yields = false);
+		if (spec.flushes) yield () => (spec.flushes = false);
 	}
 	for (const channel of channels) {
 		if (channel.fields.length > 1) yield* partsOf(channel.fields, 1);
@@ -1587,6 +1650,7 @@ const showBirth = ({ ch, end, child }) => {
 function showOp(op) {
 	const plain = {
 		kill: "despawn an entity",
+		flush: `flush${op.again ? ", and read again" : ""}`,
 		save: "save the world",
 		read: `the host reads c${op.ch}`,
 		join: `add r${op.key}`,
@@ -1626,7 +1690,7 @@ function showOp(op) {
 	return [call, ...parts].join("\n      ");
 }
 
-function show({ channels, systems, observers, script, last }) {
+function show({ channels, systems, observers, script, last, mark }) {
 	const busy = new Set(script.flatMap(({ acts = [] }) => acts.map(({ key }) => key)));
 	const listOf = (reads) => reads.map((ch) => `c${ch}`).join(", ");
 	const showSystem = (
@@ -1655,11 +1719,14 @@ function show({ channels, systems, observers, script, last }) {
 			return `channel c${i} ${list}${before}${later}`;
 		}),
 		...systems.flatMap(showSystem),
-		...observers.map(({ on, hooks, name, reads, late, chatty, yields }, key) => {
-			const more = `${chatty ? ", emits on the first one" : ""}${late ? ", made later" : ""}${yields ? ", with yieldExisting" : ""}`;
+		...observers.map(({ on, hooks, name, reads, late, chatty, yields, flushes }, key) => {
+			const more = `${chatty ? ", emits on the first one" : ""}${late ? ", made later" : ""}${yields ? ", with yieldExisting" : ""}${flushes ? ", flushes in the first of these calls" : ""}`;
 			return `observer o${key} (${name}) with ${hooks.join(", ")} of ${on} reads ${listOf(reads)}${more}`;
 		}),
 		...(last ? ["the observers that emit come last"] : []),
+		...(mark === ""
+			? []
+			: [`each name starts with ${JSON.stringify(mark)}, code ${mark.charCodeAt(0)}`]),
 		...script.map(showOp)
 	];
 }

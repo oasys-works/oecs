@@ -224,6 +224,8 @@ export interface CreateColumnStoreOptions {
 // contract: STORE-10
 export const STORE_BASE_ALIGNMENT = 16;
 
+const REGION_ALIGNMENT = 8;
+
 export function assertStoreBase(storeBase: number): void {
 	if (!Number.isInteger(storeBase) || storeBase < 0) {
 		throw new RangeError(`createColumnStore: storeBase must be an integer >= 0, got ${storeBase}`);
@@ -275,6 +277,7 @@ export function createColumnStore(
 	for (let i = 0; i < STORE_PREFIX_REGIONS.length; i++) {
 		const region = STORE_PREFIX_REGIONS[i];
 		const bytes = region.sizeFromOptions(options);
+		if (bytes > 0) cursor = alignUp(cursor, REGION_ALIGNMENT);
 		// contract: STORE-20
 		regionOffsets[region.headerOff] = bytes === 0 ? 0 : cursor;
 		cursor += bytes;
@@ -288,12 +291,14 @@ export function createColumnStore(
 	const regionEntries: RegionTableEntry[] = new Array(regionTableCount);
 	for (let i = 0; i < consumerRegions.length; i++) {
 		const spec = consumerRegions[i];
+		cursor = alignUp(cursor, REGION_ALIGNMENT);
 		regionEntries[i] = { regionId: spec.id, byteOffset: cursor, byteLength: spec.bytes };
 		cursor += spec.bytes;
 	}
 
 	// contract: STORE-19
 	const bindingsBytes = options.bindingsRegionBytes ?? 0;
+	if (bindingsBytes > 0) cursor = alignUp(cursor, REGION_ALIGNMENT);
 	const bindingsOff = bindingsBytes === 0 ? 0 : cursor;
 	cursor += bindingsBytes;
 

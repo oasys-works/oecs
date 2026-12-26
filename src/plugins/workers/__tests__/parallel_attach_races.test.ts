@@ -333,7 +333,7 @@ describe("a system registered while attach runs", () => {
 		expect([first.fn, second.fn]).toEqual([0, 0]);
 	});
 
-	// contract: WORKER-18, WORKER-19
+	// contract: WORKER-18
 	it("doesn't crash the process when attach fails", async () => {
 		const w = world();
 		const late = gate();

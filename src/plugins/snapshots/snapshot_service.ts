@@ -10,7 +10,6 @@
  * The sparse section is [u32 sparseLen][u32 relLen][sparse][relations]. The bytes of
  * `captureSparse` have a u32 generation for each member behind it.
  ***/
-
 import type { EntityID } from "../../core/ecs/entity";
 import { createEntityId } from "../../core/ecs/entity";
 import type { EntityAllocator } from "../../core/ecs/entity_allocator";
@@ -43,6 +42,7 @@ import {
 import { readSavedRows, type SavedRows } from "./dense_rows";
 import { parseSavedEvents, serializeSavedEvents } from "./saved_events";
 import { parseVisitOrder, serializeVisitOrder, type VisitOrder } from "./visit_order";
+import { wellFormed } from "../../core/ecs/utils/names";
 
 interface CheckedSparse {
 	readonly sparse: Uint8Array;
@@ -208,7 +208,9 @@ export class SnapshotService implements SnapshotHooks {
 			list.length === 0 ? "none" : list.map((e) => `'${e.name}'`).join(", ");
 		// contract: RESTORE-4
 		let same = entries.length === live.length;
-		for (let i = 0; same && i < live.length; i++) same = entries[i].name === live[i].name;
+		for (let i = 0; same && i < live.length; i++)
+			// contract: EVENT-21
+			same = entries[i].name === wellFormed(live[i].name);
 		if (!same) {
 			throw new ECSRestoreError(
 				`storage mismatch: the snapshot carries stores ${names(entries)}, ` +
@@ -261,13 +263,14 @@ export class SnapshotService implements SnapshotHooks {
 	// contract: RESTORE-1
 	public restore(bytes: Uint8Array): void {
 		const sections = unframeWorldSnapshot(bytes);
-		const host = parseHostState(sections.host, sections.hasClock);
+		const host = parseHostState(sections.host, sections.hasClock, sections.hasSteps);
 		const saved = readSavedRows(sections.dense, host, this._host.entityLimit(), this._host);
 		const regions = this._matchRegions(saved.regions);
 		const sparse = this._checkSparse(sections.sparse);
 		const order =
 			sections.order === null ? null : this._checkOrder(parseVisitOrder(sections.order), sparse);
-		const events = sections.events === null ? null : parseSavedEvents(sections.events);
+		const events =
+			sections.events === null ? null : parseSavedEvents(sections.events, sections.hasSteps);
 		const storageSections = this._matchStorageSections(sections.storage);
 
 		// contract: RESTORE-1, RESTORE-3
@@ -288,9 +291,7 @@ export class SnapshotService implements SnapshotHooks {
 		this._host.regionBytes().forEach((live, i) => live.set(regions[i]));
 		this._host.setTick(host.tick);
 		// contract: PHASE-10, RESTORE-8
-		const clock = this._host.frameClock();
-		clock.nextTick = host.clock.nextTick;
-		clock.accumulator = host.clock.accumulator;
+		Object.assign(this._host.frameClock(), host.clock);
 		this._host.invalidateCaches();
 
 		this._applySparse(sparse, order);

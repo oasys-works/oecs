@@ -137,7 +137,7 @@ interface InstalledView {
 	readonly pending: Set<EntityID>;
 	readonly ended: boolean;
 	publish(run: number): void;
-	resync(): void;
+	resync(baseline: number): void;
 	dispose(): void;
 }
 
@@ -209,6 +209,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	private readonly _cellGet = new Map<EntityID, Accessor<V | undefined>>();
 	private readonly _cellSet = new Map<EntityID, (value: V | undefined) => void>();
 	private readonly _equals: ((a: V | undefined, b: V | undefined) => boolean) | undefined;
+	private readonly _failed: EntityID[] = [];
 	private _keysDirty = false;
 	private _baseline: number;
 	public ended = false;
@@ -268,6 +269,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		const eids = this._changes.collectEnabledWith(this.cid);
 		// contract: SOLID-7
 		for (let i = 0; i < eids.length && !this.ended; i++) this._publishOne(eids[i]);
+		this._keepFailed();
 		this._flushKeys();
 	}
 
@@ -277,22 +279,25 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 			// contract: SOLID-4
 			this._baseline = this._store.advanceChangeTick() - 1;
 		} else {
-			const res = this._changes.drainSet(this.cid, run);
-			// contract: CHANGE-9, SOLID-7
-			const { scanned, listed } = res;
-			for (let i = 0; i < scanned.length && !this.ended; i++)
-				if (this._isPublishable(scanned[i])) this._publishOne(scanned[i]);
-			for (let i = 0; i < listed.length && !this.ended; i++)
-				if (this._isPublishable(listed[i])) this._publishOne(listed[i]);
+			// contract: CHANGE-9
+			this._baseline = this._store.forEachRecorded(
+				SOLID_CONSUMER,
+				this.cid,
+				run,
+				this._baseline,
+				this._onRecord
+			);
 		}
 		if (this.pending.size !== 0) {
 			this.pending.forEach(this._resolvePending);
 			this.pending.clear();
 		}
+		this._keepFailed();
 		this._flushKeys();
 	}
 
-	resync(): void {
+	resync(baseline: number): void {
+		this._baseline = baseline;
 		for (const eid of this._values.keys()) if (!this._isPublishable(eid)) this._deleteOne(eid);
 		this.pending.clear();
 		this.seed();
@@ -314,8 +319,13 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 			reader.row = i;
 			const eid = eids[i] as EntityID;
 			reader.eid = eid;
-			this._writeRow(eid, this._project(reader));
+			this._publishRow(eid, reader);
 		}
+	};
+
+	private readonly _onRecord = (eid: EntityID): void => {
+		// contract: SOLID-7
+		if (!this.ended) this._publishOne(eid);
 	};
 
 	private readonly _resolvePending = (eid: EntityID): void => {
@@ -334,7 +344,23 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		// contract: SOLID-5
 		if (this._hasFields) this._cursor.at(eid);
 		this._entityReader.eid = eid;
-		this._writeRow(eid, this._project(this._entityReader));
+		this._publishRow(eid, this._entityReader);
+	}
+
+	// contract: SOLID-13
+	private _publishRow(eid: EntityID, reader: RowReader<S>): void {
+		try {
+			this._writeRow(eid, this._project(reader));
+		} catch (error) {
+			this._failed.push(eid);
+			this._owner._fail(error);
+		}
+	}
+
+	// contract: SOLID-13
+	private _keepFailed(): void {
+		for (const eid of this._failed) this.pending.add(eid);
+		this._failed.length = 0;
 	}
 
 	private _writeRow(eid: EntityID, value: V): void {
@@ -378,6 +404,9 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	private readonly _hasFields: boolean;
 	private readonly _cols: Readonly<Record<string, number>>;
 	private readonly _write: (field: string, value: number) => void;
+	private readonly _store: PluginHost["store"];
+	private _baseline: number;
+	private _hit = false;
 	public ended = false;
 
 	constructor(
@@ -405,6 +434,8 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		const defaults: number[] = [];
 		for (let i = 0; i < fields.length; i++) defaults.push(initial[fields[i]]);
 		this._defaults = defaults;
+		this._store = host.store;
+		this._baseline = host.store.advanceChangeTick() - 1;
 	}
 
 	seed(): void {
@@ -412,12 +443,16 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	publish(run: number): void {
-		const { scanned, listed } = this._changes.drainSet(this.cid, run);
-		let hit = false;
-		for (let i = 0; i < scanned.length; i++) if (scanned[i] === this._eid) hit = true;
-		for (let i = 0; i < listed.length; i++) if (listed[i] === this._eid) hit = true;
+		this._hit = false;
 		// contract: CHANGE-9
-		if (hit && this._isPublishable()) this._publish();
+		this._baseline = this._store.forEachRecorded(
+			SOLID_CONSUMER,
+			this.cid,
+			run,
+			this._baseline,
+			this._onRecord
+		);
+		if (this._hit) this._publish();
 		if (this.pending.size !== 0) {
 			if (this.pending.has(this._eid)) {
 				if (this._isPublishable()) this._publish();
@@ -427,11 +462,16 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		}
 	}
 
-	resync(): void {
+	resync(baseline: number): void {
+		this._baseline = baseline;
 		this.pending.clear();
 		if (this._isPublishable()) this._publish();
 		else this._reset();
 	}
+
+	private readonly _onRecord = (eid: EntityID): void => {
+		if (eid === this._eid) this._hit = true;
+	};
 
 	dispose(): void {
 		if (this.ended) return;
@@ -464,26 +504,58 @@ class SolidViews implements ECSSolid {
 	private _views: readonly InstalledView[] = [];
 	private readonly _byCid = new Map<number, InstalledView[]>();
 	private _settled = false;
+	private _fault: { readonly error: unknown } | null = null;
+	private readonly _seeded = new Set<InstalledView>();
 
 	constructor(host: PluginHost) {
 		this._host = host;
 		host.changes.addStructuralHook(this._onStructural);
-		host.onSettle(this._onSettle);
+		// contract: SOLID-1
+		host.store.publishHooks.push(this._onPublish);
 		// contract: SOLID-8
 		host.store.onTransact(() => {
 			this._settled = false;
-			return () => {
-				if (this._settled) this._resync();
-			};
+			this._seeded.clear();
+			return () => this._resync(this._settled ? this._views : [...this._seeded]);
 		});
 		// contract: SOLID-8
-		host.store.onRestore(() => this._resync());
+		host.store.onRestore(() => this._resync(this._views));
 	}
 
-	private _resync(): void {
-		batch(() => {
-			for (const view of this._views) if (!view.ended) view.resync();
+	private _resync(views: readonly InstalledView[]): void {
+		const baseline = this._host.store.changeTick - 1;
+		this._batch(() => {
+			for (const view of views) if (!view.ended) view.resync(baseline);
 		});
+	}
+
+	// contract: SOLID-13
+	private _seed(view: InstalledView & { seed(): void }): void {
+		this._seeded.add(view);
+		try {
+			this._batch(() => view.seed());
+		} catch (error) {
+			view.dispose();
+			throw error;
+		}
+	}
+
+	_fail(error: unknown): void {
+		this._fault ??= { error };
+	}
+
+	// contract: SOLID-13
+	private _batch(run: () => void): void {
+		const outer = this._fault;
+		this._fault = null;
+		let fault: SolidViews["_fault"];
+		try {
+			batch(run);
+		} finally {
+			fault = this._fault as SolidViews["_fault"];
+			this._fault = outer;
+		}
+		if (fault !== null) throw fault.error;
 	}
 
 	component<S extends ComponentSchema, V>(
@@ -502,7 +574,7 @@ class SolidViews implements ECSSolid {
 			opts.eq
 		);
 		this._add(view);
-		if (opts.seedExisting ?? true) batch(() => view.seed());
+		if (opts.seedExisting ?? true) this._seed(view);
 		return view;
 	}
 
@@ -536,7 +608,7 @@ class SolidViews implements ECSSolid {
 			eq
 		);
 		this._add(view);
-		if (opts.seedExisting ?? true) batch(() => view.seed());
+		if (opts.seedExisting ?? true) this._seed(view);
 		return view;
 	}
 
@@ -550,7 +622,7 @@ class SolidViews implements ECSSolid {
 		const cid = denseCid(def, "solid.singleton");
 		const view = new SingletonView<S, V>(this, this._host, cid, def, eid, fields);
 		this._add(view);
-		if (opts.seedExisting ?? true) batch(() => view.seed());
+		if (opts.seedExisting ?? true) this._seed(view);
 		return view;
 	}
 
@@ -632,11 +704,12 @@ class SolidViews implements ECSSolid {
 	};
 
 	// contract: SOLID-1
-	private readonly _onSettle = (run: number): void => {
+	private readonly _onPublish = (run: number): void => {
+		this._seeded.clear();
 		if (this._views.length === 0) return;
 		this._run = run;
 		this._settled = true;
-		batch(this._publishAll);
+		this._batch(this._publishAll);
 	};
 }
 

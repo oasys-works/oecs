@@ -55,11 +55,6 @@ COMMAND-4:
     from: this._copyValues(added, values)
     to: values as any
   - file: src/core/ecs/host_commands.ts
-    from: |-
-      components: this._copyEntries(cmd.components),
-      				// contract: COMMAND-5
-    to: "components: cmd.components,"
-  - file: src/core/ecs/host_commands.ts
     from: "components: this._copyEntries(components), onSpawned"
     to: components, onSpawned
   - file: src/core/ecs/host_commands.ts
@@ -74,15 +69,40 @@ COMMAND-4:
   - file: src/plugins/editor/editor.ts
     from: "values: this._copyValues(def as ComponentDef, values)"
     to: "values: values as never"
+  - file: src/core/ecs/host_commands.ts
+    from: 'this._put(cmd.kind === "edit" ? cmd : this._copyCommand(cmd));'
+    to: 'this._put(cmd.kind === "edit" ? { ...cmd } : this._copyCommand(cmd));'
+  - file: src/core/ecs/host_commands.ts
+    from: "components: this._copyEntries(cmd.components),"
+    to: "components: cmd.components,"
+  - file: src/core/ecs/host_commands.ts
+    from: "values: this._copyValues(cmd.def, cmd.values)"
+    to: "values: cmd.values"
+  - file: src/core/ecs/host_commands.ts
+    from: 'this._put(cmd.kind === "edit" ? cmd : this._copyCommand(cmd));'
+    to: this._put(cmd);
 COMMAND-5:
   - file: src/core/ecs/host_commands.ts
     from: cmd.onSpawned?.bind(cmd)
     to: cmd.onSpawned
   - file: src/core/ecs/host_commands.ts
+    from: "return { ...cmd, kind: cmd.kind, eid: cmd.eid };"
+    to: "return { ...cmd, kind: cmd.kind } as HostCommand;"
+  - file: src/core/ecs/host_commands.ts
     from: |
-      				eid: cmd.eid,
-      				def: cmd.def,
-    to: ""
+      					kind: "add_component",
+      					eid: cmd.eid,
+      					def: cmd.def,
+    to: |
+      					kind: "add_component",
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      					kind: "set_field",
+      					eid: cmd.eid,
+      					def: cmd.def,
+      					field: cmd.field,
+    to: |
+      					kind: "set_field",
 COMMAND-6:
   - file: src/core/ecs/host_commands.ts
     from: |-
@@ -228,6 +248,9 @@ COMMAND-12:
     from: |
       for (const ref of this._byId.values()) ref.id = undefined;
     to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: this._cleared = cleared;
+    to: ""
 COMMAND-13:
   - file: src/core/ecs/host_commands.ts
     from: ecs.onRestore(() => queue.clear());
@@ -258,11 +281,11 @@ COMMAND-14:
     to: "eid: dv.getUint32(0) as EntityID,"
 COMMAND-15:
   - file: src/core/ecs/host_commands.ts
-    from: if (phaseLoopOf(phase) !== "fixed") continue;
-    to: if (phase !== SCHEDULE.FIXED_UPDATE) continue;
+    from: if (recorder === undefined || phaseLoopOf(phase) !== "fixed") continue;
+    to: if (recorder === undefined || phase !== SCHEDULE.FIXED_UPDATE) continue;
   - file: src/core/ecs/host_commands.ts
-    from: if (phaseLoopOf(phase) !== "fixed") continue;
-    to: continue;
+    from: if (recorder === undefined || phaseLoopOf(phase) !== "fixed") continue;
+    to: if (recorder !== null) continue;
 COMMAND-16:
   - file: src/core/ecs/host_commands.ts
     from: store.watches = store.watches.filter((watch) => watch !== recording);
@@ -291,11 +314,19 @@ COMMAND-17:
     to: if (false)
 COMMAND-18:
   - file: src/core/ecs/host_commands.ts
-    from: this._sink.openUpdate?.(tick, dt, loaded);
-    to: ""
+    from: |-
+      this._sink.openUpdate?.(
+      			tick,
+      			dt,
+    to: |-
+      this._sink.openUpdate?.(
+      			tick,
+      			1 / 60,
   - file: src/core/ecs/host_commands.ts
-    from: this._sink.openUpdate?.(tick, dt, loaded);
-    to: this._sink.openUpdate?.(tick, 1 / 60, loaded);
+    from: |
+      this._sink.openUpdate?.(
+    to: |
+      void (
 COMMAND-19:
   - file: src/core/ecs/host_commands.ts
     from: if (this._depth++ > 0) return;
@@ -330,11 +361,6 @@ COMMAND-21:
     from: |
       			feed.check(cmd);
     to: ""
-  - file: src/core/ecs/host_commands.ts
-    from: |-
-      store.simulating = false;
-      							recording.openDrain();
-    to: recording.openDrain();
   - file: src/core/ecs/command_log.ts
     from: if (this._next >= this._end || this._simulated.has(this._next)) return undefined;
     to: if (this._next >= this._end) return undefined;
@@ -344,45 +370,6 @@ COMMAND-21:
   - file: src/core/ecs/command_log.ts
     from: if (this._next < this._end)
     to: if (false)
-  - file: src/plugins/observers/observer_registry.ts
-    from: |-
-      		const { simulating } = this._store;
-      		// contract: COMMAND-21
-      		this._store.simulating = true;
-      		for (let oi = 0; oi < order.length; oi++) {
-      			const obs = order[oi];
-      			if (obs.disposed) continue;
-      			const callerTick
-    to: |-
-      		const { simulating } = this._store;
-      		for (let oi = 0; oi < order.length; oi++) {
-      			const obs = order[oi];
-      			if (obs.disposed) continue;
-      			const callerTick
-  - file: src/plugins/observers/observer_registry.ts
-    from: |-
-      		const { simulating } = this._store;
-      		// contract: COMMAND-21
-      		this._store.simulating = true;
-      		for (let oi = 0; oi < order.length; oi++) {
-      			const obs = order[oi];
-      			if (obs.disposed) continue;
-      			if (obs.onSetEntity
-    to: |-
-      		const { simulating } = this._store;
-      		for (let oi = 0; oi < order.length; oi++) {
-      			const obs = order[oi];
-      			if (obs.disposed) continue;
-      			if (obs.onSetEntity
-  - file: src/plugins/observers/observer_registry.ts
-    from: |-
-      		const { simulating } = this._store;
-      		// contract: COMMAND-21
-      		this._store.simulating = true;
-      		if (DEV) accessCheck.enter
-    to: |-
-      		const { simulating } = this._store;
-      		if (DEV) accessCheck.enter
   - file: src/core/ecs/ecs.ts
     from: |-
       		const { simulating } = this._store;
@@ -408,6 +395,35 @@ COMMAND-21:
   - file: src/core/ecs/store.ts
     from: this.simulating = false;
     to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      store.simulating = false;
+      								recording.openDrain();
+    to: recording.openDrain();
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._store.simulating = true;
+      		const outer = this._openFaults();
+      		this._flush = undefined;
+    to: |-
+      		const outer = this._openFaults();
+      		this._flush = undefined;
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._store.simulating = true;
+      		this._store.heard = null;
+      		const outer
+    to: |-
+      		this._store.heard = null;
+      		const outer
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._store.simulating = true;
+      		this._store.heard = null;
+      		if (DEV)
+    to: |-
+      		this._store.heard = null;
+      		if (DEV)
 COMMAND-22:
   - file: src/core/ecs/host_commands.ts
     from: if (!(entry instanceof SimulatedEntry)) throw feed.refuse(entry);
@@ -422,6 +438,11 @@ COMMAND-22:
   - file: src/core/ecs/command_log.ts
     from: if (foreign !== undefined) feed.refuse(foreign);
     to: ""
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      				refuseForeign(feed);
+      				reload(ecs, queue);
+    to: "\t\t\t\treload(ecs, queue);"
 COMMAND-23:
   - file: src/core/ecs/command_log.ts
     from: |-
@@ -440,24 +461,32 @@ COMMAND-23:
       		store.restore
     to: "\t\tstore.restore"
   - file: src/core/ecs/command_log.ts
-    from: if (tick.rewound) reload(ecs, queue);
-    to: ""
-  - file: src/core/ecs/command_log.ts
     from: if (ticks[count - 1] !== last) return false;
     to: ""
   - file: src/core/ecs/host_commands.ts
     from: "this._depth > 0 ? undefined : this._points.get(save)"
     to: undefined
+  - file: src/core/ecs/command_log.ts
+    from: if (tick.rewound) {
+    to: if (tick.rewound && index < 0) {
   - file: src/core/ecs/host_commands.ts
-    from: (point.loaded ?? "rewound")
-    to: '"rewound"'
+    from: "else this._loaded = point.loaded.whole ? point.loaded : { ...point.loaded, rewound: true };"
+    to: "else this._loaded = { ...NOT_LOADED, rewound: true };"
 COMMAND-24:
   - file: src/core/ecs/command_log.ts
     from: if (tick.restored && opts?.beforeTick === undefined) {
     to: if (false) {
   - file: src/core/ecs/host_commands.ts
-    from: ': "restored";'
-    to: ": undefined;"
+    from: "this._loaded = { rewound: false, restored: true, whole: true };"
+    to: "this._loaded = { rewound: false, restored: false, whole: true };"
+  - file: src/core/ecs/host_commands.ts
+    from: "this._loaded = { ...this._loaded, restored: true };"
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      if (!this._started || this._depth > 0) return;
+      		this._loaded =
+    to: this._loaded =
 COMMAND-25:
   - file: src/core/ecs/host_commands.ts
     from: if (!this._started) return;
@@ -532,3 +561,57 @@ COMMAND-32:
   - file: src/core/ecs/command_log.ts
     from: if (!deterministic && opts?.hash !== false && hashed) {
     to: if (false) {
+COMMAND-33:
+  - file: src/core/ecs/command_log.ts
+    from: |
+      				opts?.beforeRewind?.(tick, index);
+    to: ""
+  - file: src/core/ecs/command_log.ts
+    from: |-
+      				opts?.beforeRewind?.(tick, index);
+      				refuseForeign(feed);
+      				reload(ecs, queue);
+    to: |-
+      				reload(ecs, queue);
+      				opts?.beforeRewind?.(tick, index);
+      				refuseForeign(feed);
+COMMAND-34:
+  - file: src/core/ecs/command_log.ts
+    from: if (tick.cleared) queue.clear();
+    to: ""
+  - file: src/core/ecs/host_commands.ts
+    from: if (this._started && this._depth === 0) this._cleared = true;
+    to: this._cleared = false;
+  - file: src/core/ecs/host_commands.ts
+    from: "!this._tracked?.simulating && dropped.some((cmd) => cmd instanceof SimulatedEntry)"
+    to: "!this._tracked?.simulating"
+COMMAND-35:
+  - file: src/core/ecs/host_commands.ts
+    from: |
+      	for (const phase of schedules) {
+      		// contract: COMMAND-15
+    to: |
+      	ecs.addSystems(
+      		SCHEDULE.UPDATE,
+      		ecs.registerSystem({
+      			exclusive: true,
+      			reads: [],
+      			writes: [],
+      			fn: (ctx, dt) => recorder?.openTick(ctx.ecsTick, dt)
+      		})
+      	);
+      	for (const phase of schedules) {
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      		removeSeam(seam);
+      		throw error;
+    to: "\t\tthrow error;"
+  - file: src/core/ecs/host_commands.ts
+    from: |-
+      	for (const desc of systems) ecs.removeSystem(desc);
+      	off();
+    to: "\toff();"
+COMMAND-36:
+  - file: src/core/ecs/host_commands.ts
+    from: if (seam?.ecs !== ecs) return false;
+    to: if (seam === undefined) return false;

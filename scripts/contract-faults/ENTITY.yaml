@@ -345,13 +345,6 @@ ENTITY-14:
       		for (let i = 0; i < out.length; i++) {
   - file: src/core/ecs/store.ts
     from: |-
-      	private _handleBufferResized(): void {
-      		this._refreshEntityIndexViews();
-    to: "\tprivate _handleBufferResized(): void {
-
-      \t\t"
-  - file: src/core/ecs/store.ts
-    from: |-
       		// contract: ENTITY-14
       		this._refreshEntityIndexViews();
     to: "\t\t// contract: ENTITY-14\n\t\t"
@@ -569,6 +562,11 @@ ENTITY-14:
       			if (other !== null && !other.has(idx)) continue;
       			// contract: ENTITY-14
       			const archId = live[idx];
+  - file: src/core/ecs/store.ts
+    from: |-
+      		this._rowCountsDirty = true;
+      		this._refreshEntityIndexViews();
+    to: "\t\tthis._rowCountsDirty = true;"
 ENTITY-15:
   - file: src/core/ecs/store.ts
     from: if (this._storeBase + grownIndexSpan(this._columnStore, capacity) <= limit)
@@ -597,8 +595,8 @@ ENTITY-17:
     from: for (let i = 0; i < work.length; i++)
     to: for (let i = 0, n = work.length; i < n; i++)
   - file: src/core/ecs/store.ts
-    from: for (let i = 0; i < deferred.destroyLen; i++)
-    to: for (let i = 0, n = deferred.destroyLen; i < n; i++)
+    from: for (let i = 0; i < deferred.destroyLen; i++) {
+    to: for (let i = 0, n = deferred.destroyLen; i < n; i++) {
 ENTITY-18:
   - file: src/core/ecs/event.ts
     from: "type ReadField<V> = V extends EntityID ? StoredEntity : V;"

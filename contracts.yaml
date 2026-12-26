@@ -16,7 +16,7 @@
 # scripts/contract-faults/ holds the breaks of each contract. A new contract needs one there.
 #
 # An ID keeps its meaning. A deleted contract leaves its ID in RETIRED, and a new one takes a new ID.
-RETIRED: []
+RETIRED: [ERROR-4]
 
 # The layout and the growth of the shared store
 
@@ -109,13 +109,16 @@ STORE-9:
     - src/core/store/__tests__/extend.test.ts: keeps the used descriptor bytes correct across repeated in-place extends
 
 STORE-10:
-  rule: A column and the entity index start at a multiple of the size of their elements, counted from the start of the store. The store starts at a multiple of 16 bytes of the buffer, so they are aligned in the buffer too.
+  rule: A column and the entity index start at a multiple of the size of their elements, and every other part starts at a multiple of 8 bytes. Both count from the start of the store. The store starts at a multiple of 16 bytes of the buffer, so they are aligned in the buffer too.
   why: JavaScript refuses a typed array at an unaligned byte.
   tests:
     - src/core/store/__tests__/column_store.test.ts: f64 columns get 8-byte alignment
     - src/core/store/__tests__/extend.test.ts: keeps the used descriptor bytes correct across repeated in-place extends
     - src/core/store/__tests__/store_base.test.ts: rejects a base that is negative, fractional or misaligned
     - src/core/store/__tests__/grow.test.ts: puts the index at an aligned byte behind a column that ends at an odd one
+    - src/core/ecs/__tests__/integration/region_alignment.test.ts: in a new world
+    - src/core/ecs/__tests__/integration/region_alignment.test.ts: the bindings behind a region with an odd size
+    - src/core/ecs/__tests__/integration/region_alignment.test.ts: after the store moved, with the bytes of the region
 
 STORE-11:
   rule: The store uses the bytes from its start to the capacity in its header, and writes nowhere else. The buffer can be longer, so its length says nothing about the end of the store.
@@ -300,10 +303,13 @@ MEMORY-8:
     - src/core/ecs/__tests__/integration/memory_limit.test.ts: "SAFE-88 a limit too small for an empty world > is STORE_CAP_EXCEEDED: %s"
 
 MEMORY-9:
-  rule: In a world with memory.entities, the first archetypes that outgrow their rows get their whole share at once. Archetypes that grow in the same step count too.
+  rule: In a world with memory.entities, the first archetypes that outgrow their rows get their whole share at once. Archetypes that grow in the same step count too. When the memory cannot give a share, the archetype doubles its rows instead, and no error comes out.
   tests:
     - src/core/ecs/__tests__/integration/memory_limit.test.ts: the first ones that outgrow their rows get their whole share at once
     - src/core/ecs/__tests__/integration/memory_limit.test.ts: and so do the ones that outgrow them in one flush
+    - src/core/ecs/__tests__/integration/expected_entities_fit.test.ts: "a share that %i MiB can't hold costs no entity (%i expected in %i archetypes)"
+    - src/core/ecs/__tests__/integration/expected_entities_fit.test.ts: an allocator of the caller can refuse the share with its own error
+    - src/core/ecs/__tests__/integration/expected_entities_fit.test.ts: a move into a full archetype falls back too
 
 MEMORY-10:
   rule: A removed memory option throws in both builds, and the error names what replaced it.
@@ -441,6 +447,8 @@ SAVE-5:
     - src/plugins/snapshots/__tests__/restore_atomic.test.ts: "a save of frame version %i loads, without the parts it lacks"
     - src/plugins/snapshots/__tests__/restore_atomic.test.ts: a free slot with a plain generation loads, as an older version saved it
     - src/plugins/events/__tests__/event_saves.test.ts: with no events section loads, and has no events
+    - src/plugins/snapshots/__tests__/save_of_version_5.test.ts: loads with its rows, its clock and its events
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: a save of version 5 has a count of 0
 
 # The state hash
 
@@ -749,13 +757,18 @@ ROW-10:
     - src/core/ecs/__tests__/integration/sparse_ticks.test.ts: does not report an entity that joins again in the slot of a written one
 
 ROW-11:
-  rule: In a dev build, a direct change that moves rows of an archetype throws while a query walk visits that archetype. It throws before the first write, so the world stays as it was. A production build does not check.
+  rule: In a dev build, a direct change that moves rows of an archetype throws while a query walk visits that archetype, also when the walk gives single entities or runs of ids. A call for a whole batch throws too. It throws before the first write, so the world stays as it was. A production build does not check. A walk that settles its entities first, as RELATION-17 and RELATION-19 say, refuses nothing.
   why: The walk would skip or repeat the entities that moved.
   tests:
     - src/core/ecs/__tests__/breakage/host_iteration_guard.test.ts: despawning a walked entity inside a host forEachArchetype throws instead of skipping rows
     - src/core/ecs/__tests__/breakage/host_iteration_guard.test.ts: disable of a walked entity throws inside forEachColumns
     - src/core/ecs/__tests__/breakage/host_iteration_guard.test.ts: a refused move out of a walked archetype changes no archetype
     - src/core/ecs/__tests__/breakage/host_iteration_guard.test.ts: "every walk refuses a despawn inside it, includeDisabled %s"
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: "%s of a row it is on"
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: "%s and a flush"
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: lets the callback add, change others, and queue commands
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: holds nothing after a callback that throws
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: a batch call in forEachArchetype and forEachColumns is refused, and changes nothing
 
 # Archetypes, their graph and their order
 
@@ -821,7 +834,7 @@ ARCH-9:
 # Components, fields and their values
 
 COMP-1:
-  rule: A field that reads as undefined in the values becomes 0. A ref or a cursor that is passed as values leaves out the fields that its component lacks.
+  rule: A field that the values leave out, or hold as undefined, becomes 0. A member that every object has, such as toString, is no value for a field of that name. A ref or a cursor that is passed as values leaves out the fields that its component lacks.
   why: A float column would store NaN.
   tests:
     - src/core/ecs/__tests__/unit/ergonomics_surface.test.ts: accepts a callable-def bundle and zero-fills omitted fields
@@ -833,6 +846,8 @@ COMP-1:
     - src/core/ecs/__tests__/integration/values_from_another_component.test.ts: leaves out a field whose name was registered before those of the component
     - src/core/ecs/__tests__/unit/template.test.ts: fills each omitted field with 0
     - src/core/ecs/__tests__/unit/store.test.ts: a queued add fills them with 0
+    - src/core/ecs/__tests__/integration/inherited_field_names.test.ts: "is 0 when %s leaves it out"
+    - src/core/ecs/__tests__/integration/inherited_field_names.test.ts: comes along when a ref gives the values
 
 COMP-2:
   rule: A call reads all of its values before it moves a row or overwrites a field. When a value throws, the world is as it was.
@@ -882,16 +897,23 @@ COMP-7:
     - src/core/ecs/__tests__/unit/element_statements_guard.test.ts: a ref has its own getter and its own setter for each type
 
 COMP-8:
-  rule: A name that every object already has, such as toString, is a field only of a component that declares it. For any other component, a lookup by that name finds no field, and a ref or a cursor has no such property.
+  rule: A name that every object already has, such as toString, is a field only of a component that declares it, and there it keeps each value that it gets, also as __proto__. For any other component, a lookup by that name finds no field, and a ref or a cursor has no such property.
   tests:
     - src/core/ecs/__tests__/integration/element_kinds.test.ts: a name that every object has is a field only of the component that declares it
     - src/core/ecs/__tests__/integration/element_kinds.test.ts: has a field for each name in the list, also for __proto__
+    - src/core/ecs/__tests__/integration/inherited_field_names.test.ts: "keeps the value that %s gives"
 
 COMP-9:
   rule: A remove of several components looks up each sparse one before it removes anything.
   why: A component of another world then leaves the entity as it was.
   tests:
     - src/core/ecs/__tests__/unit/store.test.ts: leaves the entity as it was
+
+COMP-10:
+  rule: updateField returns the value that the column holds after the write. A narrow type cuts or rounds the number that the function gave.
+  tests:
+    - src/core/ecs/__tests__/integration/update_field_result.test.ts: on ecs
+    - src/core/ecs/__tests__/integration/update_field_result.test.ts: on ctx
 
 # Sparse components
 
@@ -985,10 +1007,13 @@ REF-6:
     - src/core/ecs/__tests__/integration/element_kinds.test.ts: a name that two components give different types reads correctly on both
 
 REF-7:
-  rule: A cursor over a dense component throws in both builds when a field is read before the first at.
+  rule: A cursor over a dense component throws in both builds when a field is read or written before the first at. A cursor over a sparse one throws in a dev build, and in production it gives undefined and writes nothing.
+  why: A sparse cursor that sets its columns in each at makes every read a third slower.
   tests:
     - src/core/ecs/__tests__/unit/cursor.test.ts: throws when a field is read or written before the first at()
     - src/core/ecs/__tests__/integration/caught_mistakes.test.ts: throws in production for a read and for a write
+    - src/core/ecs/__tests__/integration/caught_mistakes.test.ts: "of ecs.%s throws"
+    - src/core/ecs/__tests__/integration/caught_mistakes.test.ts: "of ecs.%s stands on no entity"
 
 # Change ticks and what counts as a change
 
@@ -1060,7 +1085,7 @@ CHANGE-8:
     - src/core/ecs/__tests__/integration/row_ticks.test.ts: "a stamped row that %s takes away is still heard when the component comes back"
 
 CHANGE-9:
-  rule: In a run of the observers, the written entities of a component are collected once, when its first onSet by entity has its turn. Each later reader of that run gets the same list, as the reader before it left it, and a write after the collection goes into the next report. A reader checks each entity again, because an observer before it can change the entity.
+  rule: In a run of the observers, the written entities of a component are collected once, when its first onSet by entity has its turn. Each later observer of that run gets the same list, as the one before it left it, and a write after the collection goes into the next report. A reader checks each entity again, because an observer before it can change the entity. A Solid view also gets what was written after the collection, and the observers still hear of it in the next report.
   tests:
     - src/core/ecs/__tests__/unit/change_feed.test.ts: gives the second dense consumer of one run the rows the first one got
     - src/core/ecs/__tests__/integration/entity_set_modes.test.ts: "skips an entity that an earlier callback took ${name} from, disabled or despawned"
@@ -1068,6 +1093,8 @@ CHANGE-9:
     - src/core/ecs/__tests__/unit/change_feed.test.ts: gives the second sparse consumer of one run the members the first one got
     - src/core/ecs/__tests__/integration/entity_set_modes.test.ts: leaves an entity that a callback on ${name} enables for the next frame
     - src/core/ecs/__tests__/unit/change_feed.test.ts: goes to the next drain, one time
+    - src/plugins/solid/__tests__/final_value.test.ts: "shows a %s of a later observer"
+    - src/plugins/solid/__tests__/final_value.test.ts: hears the same with and without views
 
 CHANGE-10:
   rule: A row tick that a chunk loop stores is in no list of written entities. Taking the row ticks for writing therefore makes the next report look at every row.
@@ -1143,6 +1170,14 @@ CHANGE-19:
     - src/core/ecs/__tests__/unit/change_feed.test.ts: goes to the next drain, one time
     - src/core/ecs/__tests__/integration/sparse_ticks.test.ts: fires one time when it is written before and after
     - src/core/ecs/__tests__/integration/sparse_ticks.test.ts: fires one time when it leaves twice
+
+CHANGE-20:
+  rule: The change tick has no end that a world can reach. Every place that stores one keeps it as a 64-bit float, so a change above 2^32 is still newer than the one before it.
+  why: Each run of a system moves the tick, so a busy world passes 2^32 after some days.
+  tests:
+    - src/core/ecs/__tests__/integration/change_clock_has_no_end.test.ts: "reaches each reader once at %s"
+    - src/core/ecs/__tests__/integration/change_clock_has_no_end.test.ts: "in a chunk loop reaches them from tick %s"
+    - src/core/ecs/__tests__/integration/change_clock_has_no_end.test.ts: "reaches them after the rows grew at tick %s"
 
 # Queries, their terms and their walks
 
@@ -1269,6 +1304,17 @@ QUERY-17:
   tests:
     - src/core/ecs/__tests__/integration/caught_mistakes.test.ts: a production build answers as if the sparse term were not there
 
+QUERY-18:
+  rule: In a dev build, a change throws when it takes a member out of a sparse component or a relation that a running walk goes over. This holds for a direct call, a flush and a despawn. It throws before the first write, so a refused flush of despawns ends none of them. A production build does not check.
+  why: The last member takes the place of the one that leaves, so the walk could skip it.
+  tests:
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: can't leave a sparse component, and can leave another one
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: can't leave by a command and a flush
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: can't leave a relation, and can lose one of its targets
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: can't lose its target to a despawn, and the refused despawn changes nothing
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: a refused flush of despawns ends none of them
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: "a refused despawn in %s ends nothing"
+
 # When a queued change is applied
 
 DEFER-1:
@@ -1337,11 +1383,11 @@ DEFER-10:
   rule: A frame that throws takes back the commands that it queued and the entities that it did not finish. Commands from before the frame stay, unless a flush of the frame already used them.
   tests:
     - src/core/ecs/__tests__/integration/after_error.test.ts: applies no command of the failed frame, and keeps none of its entities
-    - src/core/ecs/__tests__/integration/after_error.test.ts: keeps a command that an onSet observer queued in the frame before
     - src/core/ecs/__tests__/integration/after_error.test.ts: a retried startup() keeps what onAdded queued, when the first phase threw
     - src/core/ecs/__tests__/integration/after_error.test.ts: a retried startup() repeats no onAdded and no phase that ended
     - src/core/ecs/__tests__/integration/after_error.test.ts: applies only the commands from before the frame, one time
     - src/core/ecs/__tests__/integration/after_error.test.ts: keeps the commands from before it
+    - src/core/ecs/__tests__/integration/after_error.test.ts: keeps what a command of an onSet observer did in the frame before
 
 DEFER-11:
   rule: Adds of one entity that were queued one after the other land together or not at all.
@@ -1370,16 +1416,19 @@ DEFER-14:
 DEFER-15:
   rule: A frame that ecs.transact takes back puts the queue of commands back as it was before the frame.
   tests:
-    - src/core/ecs/__tests__/integration/transact.test.ts: "random faults in every frame, ${float ? \"float\" : \"integer\"} columns"
+    - src/core/ecs/__tests__/integration/transact.test.ts: the commands that waited before the frame go back
 
 DEFER-16:
-  rule: When a command or an observer throws in a round, the other observers still hear what landed in that round. The first error then comes out of the flush.
+  rule: When a command or an observer throws in a round, the other observers still hear what landed in that round. The first error then comes out of the flush. A flush in a callback throws only an error of its own round, and an observer that catches that error has not failed.
   tests:
     - src/core/ecs/__tests__/integration/after_error.test.ts: the memory cap throws once and leaves no half-made entity, %s
     - src/core/ecs/__tests__/integration/after_error.test.ts: each observer gets each entity once, when one callback throws
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: every committed add reaches the observer when one callback throws
     - src/plugins/observers/__tests__/observers.test.ts: the error of an observer comes out of the flush that ran it
     - src/core/ecs/__tests__/unit/change_feed.test.ts: every hook runs when each one throws, and the first error comes out
+    - src/plugins/observers/__tests__/observer_faults.test.ts: isn't thrown again by a flush inside another observer
+    - src/plugins/observers/__tests__/observer_faults.test.ts: "control: that flush throws an error of its own"
+    - src/plugins/observers/__tests__/observer_faults.test.ts: that catches the error of its own flush has not failed
 
 DEFER-17:
   rule: A queued despawn reports a remove of each component that the entity had. The observer hears it when the entity is already dead.
@@ -1397,7 +1446,7 @@ DEFER-19:
   rule: A save holds no queued add, remove, despawn, enable or disable. A capture throws while one of them waits, and a restore drops those that wait.
   tests:
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: capture throws while a command is pending, and works after flush
-    - src/core/ecs/__tests__/integration/frame_seams.test.ts: drops a command that an observer queued after the last flush
+    - src/core/ecs/__tests__/integration/frame_seams.test.ts: drops the commands that wait
 
 DEFER-20:
   rule: An observer of onAdd, onRemove, onDisable or onEnable hears only what a flush applies. A call on the world that takes effect at once tells no observer, and neither does the next flush.
@@ -1429,19 +1478,24 @@ COMMAND-3:
     - src/core/ecs/__tests__/unit/host_commands_gone.test.ts: a relation to a target that died first is dropped
 
 COMMAND-4:
-  rule: A spawn and an add keep the values that the caller's object had at the call. They read them by field name, so a getter of a class or a ref counts.
+  rule: The queue copies each command that the caller pushes, so a later change of the caller's object does nothing. A spawn and an add read their values by field name, so a getter of a class or a ref counts. An edit is not copied, because the caller asks its object about the undo.
   why: The caller can use its object again, and a ref reads a row that can move before the drain.
   tests:
     - src/core/ecs/__tests__/integration/host_queue_copies_values.test.ts: spawn
     - src/core/ecs/__tests__/integration/host_queue_copies_values.test.ts: add
     - src/core/ecs/__tests__/integration/host_queue_copies_values.test.ts: push of a spawn and of an add
     - src/plugins/editor/__tests__/undo_restores.test.ts: a spawn and an add keep the values from the call, also for a redo
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: "R7, push copies the command > %s"
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: one object for many commands
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: "control: an edit stays the object of the caller"
 
 COMMAND-5:
-  rule: A pushed spawn or add can be an object of a class. Members that it inherits count, and its onSpawned runs with that object as this.
+  rule: A pushed command can be an object of a class. Members that it inherits count, and the onSpawned of a spawn runs with that object as this.
   tests:
     - src/core/ecs/__tests__/integration/config_objects.test.ts: a spawn command keeps an inherited onSpawned and its this
     - src/core/ecs/__tests__/integration/config_objects.test.ts: an add command keeps inherited members
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: an instance whose fields sit on its class
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: "R7, push copies the command > %s, whose class holds every member"
 
 COMMAND-6:
   rule: A command that is queued while the queue drains waits for the next drain.
@@ -1490,7 +1544,7 @@ COMMAND-11:
     - src/plugins/editor/__tests__/undo_restores.test.ts: a recorded session with undo replays to the same world
 
 COMMAND-12:
-  rule: A frame that ecs.transact takes back puts back the queue of host commands, and each edit in it. The log keeps nothing of that frame, and the next frame still knows of a restore before it.
+  rule: A frame that ecs.transact takes back puts back the queue of host commands, and each edit in it. The log keeps nothing of that frame, and the next frame still knows of a restore or a clear before it.
   tests:
     - src/core/ecs/__tests__/integration/transact.test.ts: host commands stay queued, and the recorder logs the frame once
     - src/core/ecs/__tests__/integration/transact.test.ts: the recorder keeps what a plain update of the same tick logged
@@ -1499,6 +1553,7 @@ COMMAND-12:
     - src/plugins/editor/__tests__/undo_restores.test.ts: a rolled back frame leaves the edit to apply again, and to undo
     - src/plugins/editor/__tests__/undo_restores.test.ts: a rollback, for an edit made in the failed frame only
     - src/plugins/editor/__tests__/undo_restores.test.ts: an edit of an entity that a rollback took away reaches no later entity
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: keeps the mark when the update after it is rolled back
 
 COMMAND-13:
   rule: A restore drops every host command that waits in the queue. A refused restore keeps them.
@@ -1572,12 +1627,13 @@ COMMAND-21:
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: a hook of another plugin is outside
 
 COMMAND-22:
-  rule: During a replay the queue refuses every command from outside the simulation, and so does the command ring.
+  rule: During a replay the queue refuses every command from outside the simulation, also one from beforeRewind or beforeTick, and so does the command ring.
   why: The log already holds each command that came from outside.
   tests:
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: refuses a command that beforeTick queues for an update without a drain
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: refuses a command that a hook of another plugin queues between two drains
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: refuses a command that comes through the ring during a replay
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: refuses a command for the queue
 
 COMMAND-23:
   rule: A restore of a save that the recorder saw takes the log back to the moment of that save, and marks the next entry. The replay loads its own world again there.
@@ -1589,13 +1645,17 @@ COMMAND-23:
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: drops the commands of the simulation that waited at the save
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: gives changed() the same answer as after the restore
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: drops them also in a world that is not deterministic
-    - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: flushes the commands of an observer that wait when it loads
+    - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: flushes the commands that wait when it loads
 
 COMMAND-24:
-  rule: A restore of any other save marks the next entry too, but the log does not hold that save. The caller of the replay loads it in beforeTick, and a replay without beforeTick throws there.
+  rule: A restore of any other save marks the next entry too, and so does restoreSparse, but the log does not hold that save. The caller of the replay loads it in beforeTick, and a replay without beforeTick throws there. An entry has both marks when a restoreSparse came after a load that took the log back. A load that is refused, or that comes before startup(), leaves no mark.
   tests:
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: marks the entry after any other save, and needs beforeTick there
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: a restore of any other save needs beforeTick, also without hashes
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: marks the next entry, and a replay without beforeTick names it
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: after a load that took the log back, the entry says both
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: a save from after it brings the mark back
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: a refused buffer, and a load before startup(), leave no mark
 
 COMMAND-25:
   rule: The log begins at the startup. A save that is loaded before the startup ends is a part of the world that a replay gets, and a save that is made before then is no moment that the log can go back to.
@@ -1647,6 +1707,32 @@ COMMAND-32:
   tests:
     - src/core/ecs/__tests__/integration/replay_matches_or_throws.test.ts: refuses a world that is not deterministic, and has not touched it
 
+COMMAND-33:
+  rule: Where the log went back to a save, the replay calls beforeRewind, then loads its own world again, and then calls beforeTick. The caller repeats in beforeRewind what the host changed before that save.
+  tests:
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: repeats a write from before the load, and beforeTick runs after the reload
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: an error of it reaches the caller
+
+COMMAND-34:
+  rule: When the host clears the queue between two updates and commands of the simulation wait in it, the next entry is marked, and the replay drops them there too.
+  tests:
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: marks the next entry, and the replay drops them too
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: before the first update
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: before the host changes the world in beforeTick
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: needs no mark for a clear by a system, for commands of the host, or for an empty queue
+    - src/core/ecs/__tests__/integration/log_gaps.test.ts: needs no mark when a load dropped them
+
+COMMAND-35:
+  rule: An installHostCommands that throws leaves no system, no hook and no recording in the world.
+  tests:
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: "R5, an installHostCommands that throws changes nothing > %s"
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: the world records nothing for the recorder of that call
+
+COMMAND-36:
+  rule: uninstallHostCommands takes a queue out only of the world that it was installed in. For any other world it returns false and changes nothing.
+  tests:
+    - src/core/ecs/__tests__/integration/host_seam_install.test.ts: "R6, uninstallHostCommands with another world > %s"
+
 # Systems, their order and their conditions
 
 SYSTEM-1:
@@ -1656,11 +1742,12 @@ SYSTEM-1:
     - src/core/ecs/__tests__/integration/schedule.test.ts: insertion order is used as tiebreaker when no constraints
 
 SYSTEM-2:
-  rule: A before or after counts only inside one phase. A target in another phase has no effect, and a set stands for its members in this phase, without the system that names it.
+  rule: A before or after counts only inside one phase. A target in another phase has no effect, and a set stands for its members in this phase, without the system that names it. An order of a set against one of its own members throws and names both.
   tests:
     - src/core/ecs/__tests__/integration/schedule.test.ts: constraints referencing systems in different phases are ignored
     - src/core/ecs/__tests__/unit/schedule.test.ts: a self-referential single-member set is a no-op, not a cycle
     - src/core/ecs/__tests__/unit/schedule.test.ts: "configureSet before: every member of A runs before every member of B"
+    - src/core/ecs/__tests__/integration/set_against_its_member.test.ts: "%s its own member names both"
 
 SYSTEM-3:
   rule: A dev build names an order without effect only when it looks like a mistake. That is a target that no phase holds, or a removed target when a system came after the removal.
@@ -1678,12 +1765,15 @@ SYSTEM-4:
     - src/core/ecs/__tests__/integration/removal_takes_effect.test.ts: a system that is added in the phase waits for the next one
 
 SYSTEM-5:
-  rule: A new system starts with no previous run, also when it takes the place of a removed one. While phases run, no new system takes that place.
+  rule: A new system starts with no previous run, also when it takes the place of a removed one. A place that is freed while phases run is used again only after they have ended.
   why: A system that removes itself still writes its last run there when it ends.
   tests:
     - src/core/ecs/__tests__/unit/schedule.test.ts: does not recycle the slot of a system that removes itself mid-phase
     - src/core/ecs/__tests__/unit/schedule.test.ts: a system that takes the place of one that removed itself starts at tick 0
     - src/core/ecs/__tests__/unit/schedule.test.ts: a system that is added after clear() in the same phase starts at tick 0
+    - src/core/ecs/__tests__/integration/replaced_system.test.ts: "in every %s takes no more slots"
+    - src/core/ecs/__tests__/integration/replaced_system.test.ts: gives the new one a clock of its own
+    - src/core/ecs/__tests__/integration/replaced_system.test.ts: gives the new one a new clock when transact puts back the frame in which both ran
 
 SYSTEM-6:
   rule: A system that a run condition skips is as good as absent in that phase. It queues nothing and its last run stays, so its next run still sees each change since then.
@@ -1716,13 +1806,14 @@ SYSTEM-10:
     - src/core/ecs/__tests__/integration/caught_mistakes.test.ts: "%s applies"
 
 SYSTEM-11:
-  rule: A system keeps what its config held at registration. The engine reads each member by its name, one time, so a getter of a base class counts. A later change of the config, or of one of its own lists, does nothing.
+  rule: A system keeps what its config held at registration. The engine reads each member by its name, one time, so a getter of a base class counts. A later change of the config, or of a list in it at any depth, does nothing.
   tests:
     - src/core/ecs/__tests__/integration/config_objects.test.ts: reads each getter one time, at registration
     - src/core/ecs/__tests__/integration/config_objects.test.ts: the backend
     - src/core/ecs/__tests__/integration/caller_lists.test.ts: the access check of a system keeps what was declared
     - src/core/ecs/__tests__/integration/caller_lists.test.ts: a condition pushed to a list of %i later does nothing
     - src/plugins/workers/__tests__/parallel_caller_lists.test.ts: "are its own when the caller changes the list later (%s)"
+    - src/core/ecs/__tests__/integration/caller_lists.test.ts: the transitions of a system keep what was declared
 
 SYSTEM-12:
   rule: The function and the hooks of a config run with the config object of the caller as this. A function that is registered alone gets no this.
@@ -1738,9 +1829,10 @@ SYSTEM-13:
     - src/core/ecs/__tests__/integration/foreign_system.test.ts: "SAFE-131 addSystems refuses a system > %s"
 
 SYSTEM-14:
-  rule: A frame that ecs.transact takes back also takes back the last run of each system, and the last answer of each set that let a member run.
+  rule: A frame that ecs.transact takes back also takes back the last run of each system, the last answer of each set that let a member run, and each onAdded that ran in it.
   tests:
     - src/core/ecs/__tests__/integration/run_condition_clock.test.ts: goes back with a frame that is rolled back
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: runs again after a frame that transact put back
 
 SYSTEM-15:
   rule: A save holds how far each system has read the events, in the order in which the systems were added. A world with other names or another order of systems loads without the events.
@@ -1748,18 +1840,35 @@ SYSTEM-15:
     - src/plugins/events/__tests__/event_saves.test.ts: "drops the events with %s, and dev says so"
     - src/plugins/events/__tests__/event_saves.test.ts: gets the events of a world that has removed a system
 
+SYSTEM-16:
+  rule: "The onAdded of a system runs one time: in startup(), or right before its phase starts when the system comes later. A system that no phase holds waits. The commands of the hook land before the first system of the phase. A hook that throws ends the frame and runs again the next time."
+  tests:
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: "of a system that is added later runs right before %s starts"
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: lands its commands before the first system of the phase
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: doesn't run for a system that no phase holds, until one does
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: "runs also when %s holds the system back"
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: that throws ends the frame, and runs again next time
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: never runs for a system that was removed before
+    - src/core/ecs/__tests__/integration/on_added_moments.test.ts: runs for a system that a hook or a startup system adds
+
 # Phases, the update and its clocks
 
 PHASE-1:
-  rule: The phases of a loop run in the order of their before and after. Among the phases that can run next, the one that was added first runs first.
+  rule: The phases of a loop run in the order in which they were added. A phase that another one waits for, by before or after, moves in front of it.
   tests:
     - src/core/ecs/__tests__/integration/phase.test.ts: runs between the two built-ins it names, whatever order the app registers in
     - src/core/ecs/__tests__/integration/phase.test.ts: runs at the tail of its loop when it names no neighbour
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: stays at the tail when a later phase goes before UPDATE
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: stays behind every phase that was there before it
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: moves in front of a phase that names it
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: takes the phases that it waits for in the order of their addPhase
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: leaves the order of phases that it doesn't connect
 
 PHASE-2:
-  rule: The built-in phases of a loop keep their own order, also when a new phase must run before one of them.
+  rule: The built-in phases of a loop keep their own order, also when a new phase must run before one of them. An addPhase that would swap two of them throws.
   tests:
     - src/core/ecs/__tests__/integration/phase.test.ts: "keeps the built-in phases in order, whichever of them it must run before"
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: "of the %s loop refuse a phase before %s and after %s"
 
 PHASE-3:
   rule: A before or after that names a phase of another loop has no effect.
@@ -1792,10 +1901,21 @@ PHASE-7:
     - src/core/ecs/__tests__/integration/sparse_ticks.test.ts: a host write right after a sparse restore is heard
 
 PHASE-8:
-  rule: The last run of a system is the change tick at the end of its run. A system therefore does not see its own writes as changes, also after a flush in the middle of its run.
+  rule: "The last run of a system is the change tick at the end of its run, so a system does not see its own writes as changes. A flush in the run can let others act: observers, or commands that waited before the run. The last run then ends at the first such flush. What the others did is news for the next run, and an own write from after that flush can come back one time."
+  why: One change tick cannot say that the system saw its own writes and not those of the others.
   tests:
     - src/core/ecs/__tests__/integration/run_condition_clock.test.ts: does not hear the system's own write, and hears a write by a later system
-    - src/core/ecs/__tests__/integration/run_condition_clock.test.ts: does not hear the system's own write after a flush that ran an observer
+    - src/plugins/solid/__tests__/archetype_view_writes.test.ts: that a system makes brings no write of its own back to that system
+    - src/core/ecs/__tests__/integration/run_condition_clock.test.ts: hears the system's own write from after a flush that ran an observer
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: has the change of an observer in the next run, one time
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: has it after the second flush of a run too
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: never has an own write from before the flush
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: never has an own write when no observer ran in the flush
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: has an own write from after the flush at most one time
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: "%s of a reader whose flush lands the command of another > has it in the next run, one time"
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: never has its own command when nothing else waited
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: "%s of a system that registers an observer with yieldExisting > has what the observer wrote then"
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: never has its own write from before that
 
 PHASE-9:
   rule: On the host, changed() reports what came since the end of the update before the latest one. A run of the schedule gives that clock back when it ends, also when a system throws.
@@ -1804,9 +1924,12 @@ PHASE-9:
     - src/core/ecs/__tests__/integration/host_changed.test.ts: reports a write between two updates now and after the next update
 
 PHASE-10:
-  rule: The frame tick counts updates and is a part of a save. A condition counts by it and holds no counter of its own, so a replay skips the same frames.
+  rule: The frame tick counts updates, and the step number counts fixed steps. Both are a part of a save. A condition counts by them and holds no counter of its own, so a replay skips the same frames and the same steps.
   tests:
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: a replay runs a runEveryNTicks system on the same frames
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: "counts fixed steps on %s"
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: loopTick is the step in the fixed loop, and ecsTick elsewhere
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: a save holds the count
 
 PHASE-11:
   rule: A frame stepper runs one update for each frame of its current loop. A frame that was asked for before a pause runs nothing, also when it arrives after the next play.
@@ -1849,10 +1972,16 @@ PHASE-16:
     - src/core/ecs/__tests__/integration/host_changed.test.ts: "a ${hook} hook sees what the host sees after this update"
 
 PHASE-17:
-  rule: A fixed step that throws has used its time, so no later update runs it again. The frame tick counts only the updates that ended, so the next update has the tick of the one that threw.
+  rule: A fixed step that throws has used its time and its number, so no later update runs it again. The frame tick counts only the updates that ended, so the next update has the tick of the one that threw.
   tests:
     - src/core/ecs/__tests__/integration/after_error.test.ts: runs a failed fixed step once, and leaves fixedAlpha below 1
     - src/core/ecs/__tests__/integration/after_error.test.ts: gives the next update the tick that the failed one had
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: counts a step that threw, and transact puts the count back
+
+PHASE-18:
+  rule: An addPhase that throws leaves no phase behind.
+  tests:
+    - src/core/ecs/__tests__/integration/phase_order.test.ts: "for %s leaves no phase behind"
 
 # Declared access
 
@@ -1896,6 +2025,7 @@ ACCESS-6:
   rule: A condition that is made of others declares the reads of each of them.
   tests:
     - src/core/ecs/__tests__/integration/third_party_storage.test.ts: carries domainReads through a condition combinator
+    - src/core/ecs/__tests__/integration/condition_relation_reads.test.ts: "is carried over by %s"
 
 ACCESS-7:
   rule: Dense and sparse components share one range of ids. A relation has an id of its own range that can equal the id of a component, so the two are never in one list.
@@ -1948,6 +2078,12 @@ ACCESS-14:
     - src/core/ecs/__tests__/unit/cursor.test.ts: throws for a ctx cursor that escapes into another system
     - src/core/ecs/__tests__/unit/cursor.test.ts: checks a read-only cursor against reads, not writes
     - src/core/ecs/__tests__/unit/cursor.test.ts: needs the access that the system declared
+
+ACCESS-15:
+  rule: A run condition names the relations that it reads in relationReads. In a dev build, a read of any other relation throws.
+  tests:
+    - src/core/ecs/__tests__/integration/condition_relation_reads.test.ts: "lets it use %s"
+    - src/core/ecs/__tests__/integration/condition_relation_reads.test.ts: "without it, dev refuses %s"
 
 # Resources
 
@@ -2020,7 +2156,7 @@ BACKEND-1:
     - src/core/ecs/__tests__/integration/third_party_plugin.test.ts: lets a plugin outside this package claim a system body
 
 BACKEND-2:
-  rule: The row counts in the shared store are copies. The engine writes them before the first phase, after each flush, before each run of a backend or of the worker pool, and before a capture.
+  rule: The row counts in the shared store are copies. The engine writes them before the first phase, after each flush, before each run of a backend or of the worker pool, and before a capture. A store that moved starts with counts of 0, so the engine writes them again.
   why: A compiled module reads them, and a change outside a flush leaves them old.
   tests:
     - src/core/ecs/__tests__/integration/backend_dispatch.test.ts: publishes the rows a host spawned before startup, before a startup system runs
@@ -2032,21 +2168,29 @@ BACKEND-2:
     - src/core/ecs/__tests__/unit/store_publish_row_counts.test.ts: re-marks dirty after immediate destroyEntity, re-stamps on next publish
     - src/core/ecs/__tests__/unit/store_publish_row_counts.test.ts: writes the enabled count again after a disable and after an enable
     - src/core/ecs/__tests__/unit/store_publish_row_counts.test.ts: writes the counts again after a restore and after the columns leave their memory
+    - src/core/ecs/__tests__/integration/row_counts_after_move.test.ts: are right after an archetype without rows moved the store
+    - src/core/ecs/__tests__/integration/row_counts_after_move.test.ts: are right in the next run of a backend
 
 BACKEND-3:
-  rule: A run of a backend counts as a change of every component in the writes of the system, also when it throws.
+  rule: A run of a system with a backend handle counts as a change of every component in its writes. It counts the same when its own function ran instead of the backend, and when the run threw.
   why: The engine cannot see which rows the backend wrote.
   tests:
     - src/core/ecs/__tests__/integration/backend_writes_are_changes.test.ts: reports each enabled row of a dense write, one time
     - src/core/ecs/__tests__/integration/backend_writes_are_changes.test.ts: reports what a pass wrote before it threw
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: "reports the same with a backend %s"
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: an error of fn does not hide the rows
 
 BACKEND-4:
-  rule: A listener of the layout gets the start of the store when it subscribes, and again after each change of the layout. A backend is such a listener.
+  rule: A listener of the layout gets the start of the store when it subscribes, and again after each change of the layout. A listener can leave or take another one out in its own call, and each one that stays still hears that change. A backend is such a listener.
   why: A compiled module keeps offsets into the store, and a change of the layout moves them.
   tests:
     - src/core/ecs/__tests__/unit/store_base.test.ts: publishes the base to a layout listener, at seed and after a grow
     - src/core/ecs/__tests__/unit/compute_backend.test.ts: republishes the layout to the backend after a SAB grow
     - src/core/ecs/__tests__/unit/compute_backend.test.ts: attach seeds the layout immediately (setLayout(0))
+    - src/core/ecs/__tests__/integration/layout_listeners.test.ts: a listener that leaves in its own call
+    - src/core/ecs/__tests__/integration/layout_listeners.test.ts: a listener that removes the next one
+    - src/core/ecs/__tests__/integration/layout_listeners.test.ts: a listener that was removed hears nothing more, also in the same publication
+    - src/core/ecs/__tests__/integration/layout_listeners.test.ts: one listener that is subscribed twice leaves once for each call
 
 BACKEND-5:
   rule: The detach of a backend ends only its own attach. A second call does nothing to the backend that came after it.
@@ -2105,6 +2249,15 @@ WORLD-7:
   tests:
     - src/core/ecs/__tests__/unit/plugin_gates.test.ts: accepts plugins and still warns on an unknown key
     - src/core/ecs/__tests__/unit/plugin_gates.test.ts: knows every option that the type of the options has
+
+WORLD-8:
+  rule: A new fixedTimestep keeps the part of a step that waits, so fixedAlpha stays as it was.
+  why: The time that waits would otherwise count as another part of the new step, or as more than one step.
+  tests:
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: "keeps the part of a step that waits, with a step of %s"
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: leaves step() one fixed step, and fixedAlpha below 1
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: doesn't round a part up to a whole step
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: set by a fixed step keeps the steps that wait
 
 # How a plugin installs, and what it may use
 
@@ -2169,6 +2322,23 @@ PLUGIN-9:
   tests:
     - src/core/ecs/__tests__/typing_assertions.ts: pluginGateAssertions
 
+PLUGIN-10:
+  rule: The commands that an onSet observer or a settle hook queues land in the same update, in one more flush. They don't land when a settle hook throws. What they change is news for onSet in the next update.
+  why: A command that waits after an update can be in no save.
+  tests:
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: lands in the same update, so the world can be saved
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: runs the structural observers in that flush, and lands what they queue
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: makes news for onSet in the next update, one time
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: is news for a system in the next update, and for the host after this one
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: throws from the update, and the frame ends as when a phase throws
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: doesn't land when an onSet observer throws, as when a system throws
+    - src/plugins/observers/__tests__/commands_of_on_set.test.ts: a command of an onSet observer of a sparse component lands in the same update
+
+PLUGIN-11:
+  rule: A hook of onTransact can take itself out in its own call, and each other hook still runs.
+  tests:
+    - src/core/ecs/__tests__/integration/layout_listeners.test.ts: a hook that leaves in its own call
+
 # Events and their readers
 
 EVENT-1:
@@ -2222,10 +2392,12 @@ EVENT-6:
     - src/plugins/events/__tests__/event_rule.test.ts: is one reader inside an update too, whoever calls it
 
 EVENT-7:
-  rule: The object that a read gives also shows each event that is emitted after the read, so its length can grow during a loop over it. It is valid until the next update starts.
+  rule: The object that a read gives also shows each event that is emitted after the read, so its length can grow during a loop over it. It never shows an event that an observer emits in a flush of the same run. It is valid until the next update starts.
   tests:
     - src/plugins/events/__tests__/event_rule.test.ts: a reader object that is held over an own emit shows it
     - src/plugins/events/__tests__/event_rule.test.ts: a reader object of the events of the update before, held over two emits
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: shows no event of the flush in a reader object from before it
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: "keeps the reader object as it was when it %s"
 
 EVENT-8:
   rule: The events of a channel have numbers that count up without a gap, over the older ones, the ones of the update before and the ones of this update. A change of these groups numbers them again.
@@ -2274,6 +2446,7 @@ EVENT-15:
     - src/plugins/events/__tests__/event_saves.test.ts: a restored reader gets exactly what it would have got
     - src/plugins/events/__tests__/event_saves.test.ts: holds the place of the host in the stretch between two updates
     - src/plugins/events/__tests__/event_saves.test.ts: "holds the state of the pause: %s"
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: gets it after a save is loaded
 
 EVENT-16:
   rule: A save holds the order of the events and the readers, and no change tick of them. A load gives them new ticks, above every tick that the loading world has used.
@@ -2312,10 +2485,12 @@ EVENT-20:
     - src/plugins/events/__tests__/event_warning.test.ts: doesn't come for what went away before a load of a save that doesn't fit
 
 EVENT-21:
-  rule: The name of an event, a field, a system or an observer comes back from a save with every whole character, also a byte order mark at its start.
-  why: The text decoder of the platform drops that mark when nobody tells it to keep it.
+  rule: The name of an event, a field, a system, an observer or a plugin store comes back from a save with every whole character, also a byte order mark at its start. Half of a surrogate pair becomes a replacement character in the save, and a load compares each name in that form.
+  why: The text decoder of the platform drops that mark when nobody tells it to keep it, and the encoding of a save cannot hold half of a pair.
   tests:
     - src/plugins/events/__tests__/event_saves.test.ts: knows a system whose name starts with a byte order mark
+    - src/plugins/snapshots/__tests__/saved_names.test.ts: of a plugin store loads into its own world
+    - src/plugins/snapshots/__tests__/saved_names.test.ts: of a system, an event and a field keeps the events that wait
 
 EVENT-22:
   rule: No event has a field named length or __proto__. The type and each way to register refuse it, in both builds.
@@ -2342,6 +2517,18 @@ EVENT-25:
   why: A field without a column would lose its values at each emit.
   tests:
     - src/core/ecs/__tests__/typing_assertions.ts: registerEventAssertions
+
+EVENT-26:
+  rule: An event that an observer emits in a flush of a reader's own run reaches that reader one time. A read after the flush gets it, and otherwise the next run does. The reader never gets its own events from after its last read.
+  tests:
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: "gets the event in its next %s, one time"
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: gets it in this run when it reads after the flush, and not again
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: gets in the next run only what came after its last read
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: never gets an own event from after its last read
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: gets it with the events of the systems that ran after it, in order
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: gets an event of its own flush in its next run, one time
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: each reader gets each event of another one in exactly one run
+    - src/plugins/events/__tests__/events_in_own_flush.test.ts: "gets the events of an observer that %s, one time"
 
 # Relations between entities
 
@@ -2480,6 +2667,7 @@ RELATION-17:
   rule: A hierarchy query settles its entities and their order before the first callback. A callback can change links, despawn an entity or walk again, and the outer walk stays as it was. It can therefore give an entity that a callback despawned.
   tests:
     - src/plugins/relations/__tests__/hierarchy_memory.test.ts: keeps the order of a walk while its callback walks again, links and despawns
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: a hierarchy gives the entities and the order from its start
 
 RELATION-18:
   rule: Each hierarchy walk stores depths above every number that the walks before it stored, so an old number means that the depth is not known. The stored numbers go back to 0 before they pass 32 bits.
@@ -2490,10 +2678,13 @@ RELATION-18:
     - src/plugins/relations/__tests__/hierarchy_memory.test.ts: still orders the tree when the stored depths have used up 32 bits
 
 RELATION-19:
-  rule: forEachRelatedTo gives each source one time, also when several relations link it to the target, and goes by rising id.
+  rule: forEachRelatedTo gives each source one time, also when several relations link it to the target, and goes by rising id. It collects the sources before the first callback, so a callback can change links, despawn an entity or move it. A source that died or left the query before its turn is left out.
   tests:
     - src/plugins/relations/__tests__/relations_wildcard_query.test.ts: collects every source related to T across relation kinds, dedup'd
     - src/plugins/relations/__tests__/relations_wildcard_query.test.ts: yields the sources by rising id, whatever the relation and the order of the links
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: forEachRelatedTo can despawn or unlink each source that it gives
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: forEachRelatedTo leaves out a source that left the query before its turn
+    - src/core/ecs/__tests__/breakage/walk_guard.test.ts: forEachRelatedTo never gives a dead id, also when a new entity has its slot
 
 RELATION-20:
   rule: doomedWith gives an entity and every other one that its despawn would take with it. It follows the same links as the despawn, and changes nothing.
@@ -2509,6 +2700,13 @@ RELATION-21:
     - src/core/ecs/__tests__/typing_assertions.ts: relationCardinalityAssertions
     - src/plugins/relations/__tests__/builtin_relations.test.ts: "default policy ('clear'): destroying an exemplar drops the link but keeps instances"
     - src/plugins/relations/__tests__/builtin_relations.test.ts: "default policy ('delete'): destroying a parent cascade-destroys the subtree"
+
+RELATION-22:
+  rule: In both builds, a removal whose target is given as undefined throws and removes nothing. Only a call without a target removes every link.
+  why: A variable that is undefined by mistake would remove every link.
+  tests:
+    - src/plugins/relations/__tests__/undefined_target.test.ts: throws for a target that is undefined, and removes nothing
+    - src/plugins/relations/__tests__/undefined_target.test.ts: "control: a call without the target removes every link"
 
 # Observers and their rounds
 
@@ -2551,13 +2749,15 @@ OBSERVER-5:
     - src/plugins/observers/__tests__/dispose_in_a_round.test.ts: an observer that disposes itself and throws takes nothing from the others
 
 OBSERVER-6:
-  rule: In a callback, changed() reports what came since the previous run of that observer. A run is each round that had something for it, and also its yieldExisting. A run that threw does not count, and neither does one in a frame that ecs.transact takes back.
+  rule: In a callback, changed() reports what came since the previous run of that observer. A run is each round that had something for it, and also its yieldExisting. When a flush in a callback lets others act, the run ends at that flush, as it does for a system. A run that threw does not count, and neither does one in a frame that ecs.transact takes back.
   tests:
     - src/plugins/observers/__tests__/observer_clock.test.ts: "${name}: compares with its own previous run, with ${extra} beside it"
     - src/plugins/observers/__tests__/observer_clock.test.ts: yieldExisting is a run, on the host and in a system
     - src/plugins/observers/__tests__/observer_clock.test.ts: a host write right after yieldExisting is seen by the next run
     - src/plugins/observers/__tests__/observer_clock.test.ts: keeps the change when the callback threw
     - src/plugins/observers/__tests__/observer_clock.test.ts: goes back with a frame that is rolled back
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: "at the grain %s hears in its next run"
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: "at the grain %s has it in its next run"
 
 OBSERVER-7:
   rule: An observer that runs inside a system gives the system its own clock back, so changed() answers the system as before.
@@ -2571,11 +2771,12 @@ OBSERVER-8:
     - src/plugins/observers/__tests__/observer_clock.test.ts: by archetype, a new observer first hears of every archetype, whenever it was written
 
 OBSERVER-9:
-  rule: An onSet by archetype does not hear what it writes itself, and an onSet by entity hears it in the next update. Both hear in the next update what an observer after them writes.
+  rule: An onSet by archetype does not hear what it writes itself, and an onSet by entity hears it in the next update. Both hear in the next update what an observer after them writes. After a flush in its callback that let others act, an onSet by archetype can hear its own write one time.
   tests:
     - src/plugins/observers/__tests__/observer_clock.test.ts: "control: an observer that writes what it watches, by archetype, does not hear itself"
     - src/plugins/observers/__tests__/observer_clock.test.ts: by entity, it hears itself in the next update
     - src/plugins/observers/__tests__/observer_clock.test.ts: "by ${granularity}: from an observer that runs later in the same dispatch"
+    - src/core/ecs/__tests__/integration/own_flush_is_news.test.ts: gets its own archetype again, one time
 
 OBSERVER-10:
   rule: An observer of a sparse component has an onSet by entity and nothing else. Every other callback is refused.
@@ -2607,10 +2808,12 @@ OBSERVER-13:
     - src/plugins/observers/__tests__/observe_throws.test.ts: "%s: the refused observer hears nothing when the id is taken"
 
 OBSERVER-14:
-  rule: yieldExisting gives a new observer each enabled entity that already has the component, before observe() returns. A disabled entity is left out, as it is in a query.
+  rule: yieldExisting gives a new observer each enabled entity that already has the component, before observe() returns. A disabled entity is left out, as it is in a query, and so is one that an earlier callback despawned, disabled or took the component from.
   tests:
     - src/plugins/observers/__tests__/observer_disable_enable.test.ts: yieldExisting seeds enabled members only, a disabled entity is absent
     - src/plugins/observers/__tests__/observers.test.ts: replays onAdd over current matches on registration, in entity-id order
+    - src/plugins/observers/__tests__/observer_faults.test.ts: "skips an entity that an earlier callback %s"
+    - src/plugins/observers/__tests__/observer_faults.test.ts: "skips one that a flush in a callback took, and control: gives the rest"
 
 OBSERVER-15:
   rule: A save holds how far each observer has read the events. A load finds the observer by its component and its name, and by its place among those that share both.
@@ -2626,6 +2829,12 @@ OBSERVER-16:
   tests:
     - src/core/ecs/__tests__/unit/api_additions.test.ts: answers to Symbol.for in an engine without Symbol.dispose
     - src/core/ecs/__tests__/unit/api_additions.test.ts: using-disposal unregisters the observer (parity with dispose())
+
+OBSERVER-17:
+  rule: An onSet by archetype gets only an archetype that has an enabled entity at that moment. The engine reports a skipped one when an entity in it is enabled again.
+  tests:
+    - src/plugins/observers/__tests__/observer_faults.test.ts: skips one with no enabled entity, until one is enabled again
+    - src/plugins/observers/__tests__/observer_faults.test.ts: skips one that an earlier callback emptied
 
 # Restore and ecs.transact
 
@@ -2651,6 +2860,7 @@ RESTORE-2:
     - src/plugins/events/__tests__/event_saves.test.ts: is refused when it is cut, and the world stays as it was
     - src/plugins/snapshots/__tests__/restore_atomic.test.ts: "bytes behind the last value of a part are refused: %s"
     - src/plugins/snapshots/__tests__/restore_atomic.test.ts: "%s"
+    - src/plugins/snapshots/__tests__/world_resume.test.ts: refuses a number of fixed steps that is not a count
 
 RESTORE-3:
   rule: A restore copies the saved rows and the bytes of the memory regions into the living store, and does not use the saved bytes as the store. It finds each archetype by its components, so the save can come from a world with other archetypes, another order of them and other capacities.
@@ -2689,10 +2899,11 @@ RESTORE-7:
     - src/plugins/snapshots/__tests__/restore_live_world.test.ts: the next entities get the ids of the free slots in the same order after %s
 
 RESTORE-8:
-  rule: A save holds the time that waits for the fixed loop, so a replay takes its fixed steps in the same updates.
+  rule: A save holds the time that waits for the fixed loop and the number of the next fixed step, so a replay takes its fixed steps in the same updates.
   tests:
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: a replay takes its fixed steps on the same frames
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: restore returns fixedAlpha to its captured value
+    - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: a save holds the count
 
 RESTORE-9:
   rule: A restore refuses a save whose parts contradict each other. Each row belongs to one living entity, each free slot is in the free list at most once and holds no entity, each generation is one that an entity can have, and the counts agree.
@@ -2749,6 +2960,12 @@ RESTORE-16:
   tests:
     - src/core/ecs/__tests__/integration/transact.test.ts: a transaction inside a transaction of the same world
     - src/core/ecs/__tests__/integration/transact.test.ts: a fixed step that throws and is retried counts once
+
+RESTORE-17:
+  rule: A count in a save is compared with the bytes that follow it before the engine makes room for what it counts.
+  why: A damaged count could ask for more memory than the machine has.
+  tests:
+    - src/plugins/snapshots/__tests__/saved_names.test.ts: "of %s refuses before it takes memory for them"
 
 # The worker pool
 
@@ -2868,12 +3085,14 @@ WORKER-18:
     - src/plugins/workers/__tests__/parallel_attach_races.test.ts: at every step after the last "${reply}" reply
     - src/plugins/workers/__tests__/parallel_attach_races.test.ts: during an attach
     - src/plugins/workers/__tests__/parallel_attach_races.test.ts: doesn't crash the process when attach fails
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: a pool that workers.dispose() ended is not a world that is disposed
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: workers.dispose() during the start is no dispose of the world
 
 WORKER-19:
-  rule: After a detach, a kernel that failed to load is no unhandled rejection.
+  rule: A kernel that failed to load is no unhandled rejection, also when nobody waits for settled() and after a detach.
   why: Node ends a process that has one.
   tests:
-    - src/plugins/workers/__tests__/parallel_attach_races.test.ts: doesn't crash the process when attach fails
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: dev warns, and a rejection that nobody waits for does not end the process
 
 WORKER-20:
   rule: An attach resolves when every worker has the kernel of every parallel system, also of one that was added while it ran. Each worker loads each kernel one time.
@@ -2904,12 +3123,16 @@ WORKER-23:
     - src/plugins/workers/__tests__/parallel_removed_system.test.ts: during the next attach leaves the slots of the other kernels alone
 
 WORKER-24:
-  rule: A pass counts as a write to every enabled row of each component in the writes of the system, also when a kernel throws or a worker misses the join.
+  rule: A run of a parallel system counts as a write to each component in its writes, for every enabled row that its query matches. It counts the same with and without the pool, and also when a kernel throws or a worker misses the join.
   why: The host cannot see which rows a kernel wrote.
   tests:
     - src/plugins/workers/__tests__/parallel_join.test.ts: fires an entity-level onSet for the rows the kernel wrote
     - src/plugins/workers/__tests__/parallel_pass.test.ts: counts as a write, and keeps what a kernel wrote before it threw
     - src/plugins/workers/__tests__/parallel_pass.test.ts: counts as a write when a worker misses the join
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: reports each enabled row that its query matches, one time
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: leaves the tick of a disabled row
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: "takes the first entry of queries, plugin %s"
+    - src/plugins/workers/__tests__/parallel_reports.test.ts: never lowers the tick of a row
 
 WORKER-25:
   rule: A worker whose kernel throws still finishes the pass. The host then throws an error with the number of that worker and the name of the export, and the pool stays in use. What the kernel wrote before it threw stays written.
@@ -2961,10 +3184,14 @@ WORKER-32:
     - src/__tests__/dist_artifact.test.ts: sends the development plugin at the development worker
 
 WORKER-33:
-  rule: When the script of a worker does not load or throws, each answer that the pool waits for comes back as an error. The attach then names the script.
+  rule: "When the script of a worker does not load or throws, or its thread ends, each answer that the pool waits for comes back as an error. The attach then names the script. A script that runs on without an answer is no error: a dev build warns after joinTimeoutMs, and the attach goes on waiting."
   tests:
     - src/plugins/workers/__tests__/parallel_pass.test.ts: refuses the attach with the error of its script
     - src/plugins/workers/__tests__/browser_worker.test.ts: names the script that did not load
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "P2, a thread that does not answer > %s: attach() rejects"
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "a kernel module that ends its thread: attach() rejects"
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "a script that runs on: dev warns once, and attach() waits"
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "a thread that is slow: attach() resolves after the warning"
 
 WORKER-34:
   rule: The delta time has eight bytes of the control buffer for itself, behind the last word and at a multiple of 8.
@@ -2976,13 +3203,35 @@ WORKER-35:
   tests:
     - src/plugins/workers/__tests__/parallel_pass.test.ts: have the type of the component
 
+WORKER-36:
+  rule: A dev build warns when a js kernel has another number of parameters than its columns, the first row, the row after the last one and the optional delta time need.
+  tests:
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "dev warns for %s"
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "control: %s runs and stays silent"
+
+WORKER-37:
+  rule: A kernel that does not load on a running pool stops only its own system, which then runs its own function. settled() waits for every kernel, and then rejects with the first one that failed, as long as its system is there. An attach rejects with it.
+  tests:
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: stops only its own system
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: settled() waits for every kernel, and then rejects with the first that failed
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: a kernel that no message can carry
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "control: attach() rejects, and does not wait for the kernels after it"
+
+WORKER-38:
+  rule: A pass throws when a kernel answers with a promise.
+  why: The pass ends when the kernel returns, so nothing would wait for the rest.
+  tests:
+    - src/plugins/workers/__tests__/parallel_answers.test.ts: "P4, a kernel that answers with a promise > %s: the pass throws and says why"
+
 # Solid views
 
 SOLID-1:
-  rule: A view publishes only at the end of an update, and all views of the world publish in one batch of Solid. An entity that comes and goes within one update never reaches a view.
+  rule: A view publishes only at the end of an update, and all views of the world publish in one batch of Solid. The end comes after every observer and after the flush of their commands, also when one of them threw. An entity that comes and goes within one update never reaches a view.
   tests:
     - src/plugins/solid/__tests__/solid.test.ts: batches once per update whatever the number of views, and never without one
     - src/plugins/solid/__tests__/solid.test.ts: adds a deferred spawn, drops a despawn, and skips an entity that did both
+    - src/plugins/solid/__tests__/final_value.test.ts: "the %s view shows an update that an observer ended with an error"
+    - src/plugins/solid/__tests__/final_value.test.ts: "the %s view shows the value"
 
 SOLID-2:
   rule: An entity has one signal in a view, from the first call of cell() on. It gives undefined while the view does not hold the entity, and works again when the entity comes back.
@@ -3002,6 +3251,7 @@ SOLID-4:
     - src/plugins/solid/__tests__/solid.test.ts: projects nobody on the first quiet tick, whatever the plane already holds
     - src/plugins/solid/__tests__/archetype_view_writes.test.ts: a host write right after the view is made
     - src/plugins/solid/__tests__/archetype_view_writes.test.ts: a write in an effect to the component that woke it
+    - src/plugins/solid/__tests__/archetype_view_writes.test.ts: publishes what a command of onSet wrote one time
 
 SOLID-5:
   rule: A view of a component with no field lists its entities, and projects each one with its id. It never moves its cursor to a row.
@@ -3027,10 +3277,12 @@ SOLID-7:
     - src/plugins/solid/__tests__/view_owner.test.ts: a singleton that a projection ends publishes nothing
 
 SOLID-8:
-  rule: After a restore, and after a rollback of a frame that the views had published, each view shows the entities and the values of the world again.
+  rule: After a restore, and after a rollback of a frame that the views had published, each view shows the entities and the values of the world again. This holds for a view that was made in that frame too.
   tests:
     - src/plugins/solid/__tests__/transact.test.ts: "${granularity} granularity: a view that already published goes back with the world"
     - src/plugins/solid/__tests__/transact.test.ts: "${granularity} granularity: a restore reaches every view"
+    - src/plugins/solid/__tests__/final_value.test.ts: "follows the world, the component tracked before: %s"
+    - src/plugins/solid/__tests__/final_value.test.ts: "a %s view without a seed stays empty"
 
 SOLID-9:
   rule: A singleton view shows 0 in each field while its entity is dead, disabled or without the component.
@@ -3056,6 +3308,15 @@ SOLID-12:
   why: Its signal would give undefined for ever.
   tests:
     - src/plugins/solid/__tests__/solid.test.ts: refuses a value that is no id
+
+SOLID-13:
+  rule: A projection or an eq that throws costs only its own row. Every other row and view publishes, and then the first error comes out of the update. Each later update tries the row again, until it works or the entity is gone. A view whose first projection throws does not exist.
+  tests:
+    - src/plugins/solid/__tests__/projection_errors.test.ts: "shows the other rows when one %s throws"
+    - src/plugins/solid/__tests__/projection_errors.test.ts: runs the projection of a failed row once in each update
+    - src/plugins/solid/__tests__/projection_errors.test.ts: forgets a failed row whose entity is gone
+    - src/plugins/solid/__tests__/projection_errors.test.ts: does not exist when its first projection throws
+    - src/plugins/solid/__tests__/projection_errors.test.ts: shows the other rows of a restored world
 
 # The editor
 
@@ -3304,12 +3565,6 @@ ERROR-3:
   why: The base class of an AssertionError would reach the plugin as a second copy.
   tests:
     - src/__tests__/dist_artifact.test.ts: carries no second error base in any plugin bundle
-
-ERROR-4:
-  rule: An error category stays in the list when the engine no longer throws it.
-  why: The code of a caller can still name it.
-  tests:
-    - src/plugins/events/__tests__/event_rule.test.ts: "onSet: the host gets it after that update, and the systems in the next"
 
 ERROR-5:
   rule: The last arm of a switch over a closed list of kinds throws for an unknown kind, in production too. It throws an AssertionError, which is not an ECSError.

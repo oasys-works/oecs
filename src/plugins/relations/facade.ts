@@ -14,6 +14,7 @@ import type {
 	TargetOf,
 	TargetUnder
 } from "../../core/ecs/relation";
+import { undefinedTargetError } from "../../core/ecs/entity";
 import type { RelationService } from "./relation_service";
 
 /** Relations, sparse `(relation, target)` pairs and hierarchy traversal.
@@ -72,6 +73,8 @@ export class ECSRelations {
 	public remove(src: EntityID, def: RelationDef): this;
 	public remove(src: EntityID, def: RelationDef, tgt: StoredEntity): this;
 	public remove(src: EntityID, def: RelationDef, tgt?: StoredEntity): this {
+		// contract: RELATION-22
+		if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("relations.remove");
 		this._service.removeRelation(src, def, tgt);
 		return this;
 	}

@@ -22,12 +22,23 @@ REF-1:
       const cursor = Object.create(ACCESSOR_PROTO) as Accessor;
       	cursor.__cols = cols;
       	cursor.__row = 0;
-      	const at
     to: |-
       const cursor = Object.create(Object.create(ACCESSOR_PROTO)) as Accessor;
       	cursor.__cols = cols;
       	cursor.__row = 0;
-      	const at
+  - file: src/core/ecs/ref.ts
+    from: |-
+      const cursor = Object.create(ACCESSOR_PROTO) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = NO_ROW;
+      	const at =
+      		plane === null
+    to: |-
+      const cursor = Object.create(Object.create(ACCESSOR_PROTO)) as Accessor;
+      	cursor.__cols = cols;
+      	cursor.__row = NO_ROW;
+      	const at =
+      		plane === null
 REF-2:
   - file: src/core/ecs/archetype.ts
     from: let acc = this.accessorColumns[cid];
@@ -128,8 +139,15 @@ REF-7:
     to: "const EMPTY_COLS: AccessorColumns = Array.from({ length: 99 }, () => new Float64Array(1));"
   - file: src/core/ecs/ref.ts
     from: |-
-      if (cols === EMPTY_COLS) {
+      	if (isUnpointed(accessor)) {
       		throw unpointedError(name);
     to: |-
-      if (cols === EMPTY_COLS) {
+      	if (isUnpointed(accessor)) {
       		return new Float64Array(1);
+  - file: src/core/ecs/ref.ts
+    from: "\tcursor.__row = NO_ROW;"
+    to: "\tcursor.__row = 0;"
+  - file: src/core/ecs/ref.ts
+    from: "\tcursor.__row = NO_ROW;"
+    to: "\tcursor.__row = 0;"
+    build: production

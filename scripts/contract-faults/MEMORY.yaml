@@ -69,8 +69,8 @@ MEMORY-5:
     from: "cause.capBytes !== null ? `the ${cause.capBytes}-byte cap.` : `the backing's ceiling.`"
     to: "`the ${cause.capBytes}-byte cap.`"
   - file: src/core/ecs/store.ts
-    from: "\t\treturn cause instanceof StoreCapExceededError || "
-    to: "\t\treturn cause === null || "
+    from: "return isRefusal(cause) ? this._capExceededError(cause) : cause;"
+    to: "return cause instanceof StoreLayoutOverflowError ? this._capExceededError(cause) : cause;"
 MEMORY-6:
   - file: src/core/store/allocator.ts
     from: if (bytes > limitBytes) {
@@ -148,8 +148,15 @@ MEMORY-9:
     from: "return given < share.archetypes ? share.rows : doubled;"
     to: return doubled;
   - file: src/core/ecs/store.ts
-    from: arch.length + rows, grown)
-    to: arch.length + rows)
+    from: arch.length + rows, share, grown)
+    to: arch.length + rows, share)
+  - file: src/core/ecs/store.ts
+    from: |-
+      		} catch {
+      			return grow(null);
+    to: |-
+      		} catch (error) {
+      			throw error;
 MEMORY-10:
   - file: src/core/ecs/ecs_memory.ts
     from: if (hasOwn.call(opts, "bytesPerEntity")) {

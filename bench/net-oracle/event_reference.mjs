@@ -12,6 +12,8 @@
 /** Each broken rule: its place on the page, the family that sees it, and what the family says. */
 export const FAULTS = {
 	"an-end-at-the-start": [1, "before", /from before the end of its previous run/],
+	"a-flush-that-owes-nothing": [1, "flushes", /(misses|wait for it)/],
+	"a-flush-that-owes-too-much": [1, "flushes", /previous run|wait for it/],
 	"each-call-is-a-run": [1, "watchers", /observer .* misses|wait for it/],
 	"everything-stays": [6, "frames", /which is gone, because \d+ whole updates|no warning says/],
 	"gone-too-early": [6, "frames", /misses event|wait for it/],
@@ -41,7 +43,8 @@ export const FAULTS = {
 	"a-load-without-events-that-keeps-the-pause": [17, "worlds", /(misses|wait for it)/],
 	"a-warning-without-a-skip": [19, "skips", /lost events of c\d, and it did not/],
 	"a-yield-that-gets-no-old-event": [4, "yields", /observer .*(misses|wait for it)/],
-	"a-yield-that-is-no-run": [4, "yields", /observer .*(previous run|wait for it)/]
+	"a-yield-that-is-no-run": [4, "yields", /observer .*(previous run|wait for it)/],
+	"a-yield-that-its-system-does-not-hear": [1, "yields", /reader r.*(misses|wait for it)/]
 };
 
 const HOST = "the host";
@@ -51,7 +54,7 @@ class Rule {
 	constructor(faults, onWarn) {
 		Object.assign(this, { faults, onWarn, fields: new Map(), channels: [], said: new Set() });
 		Object.assign(this, { systems: [], observers: [], now: null, inUpdate: false, inStep: false });
-		Object.assign(this, { fixedCount: 0, rounds: 0, phases: 0 });
+		Object.assign(this, { fixedCount: 0, round: 0, rounds: 0, phases: 0, flushing: [] });
 		this.s = {
 			clock: 0,
 			updates: 0,
@@ -63,6 +66,7 @@ class Rule {
 			fixed: [],
 			lost: { all: [], fixed: [] },
 			ends: new Map(),
+			owed: new Map(),
 			skipped: new Set(),
 			reads: new Map()
 		};
@@ -76,6 +80,7 @@ class Rule {
 	push(channel, row) {
 		const { s } = this;
 		const e = { n: ++s.clock, channel, row };
+		for (const run of this.flushing) run.heard.push(e);
 		s.all.push({ ...e, stamp: s.updates + (this.inUpdate ? 1 : 0) });
 		const paused = this.inUpdate && s.dt === 0;
 		if (paused || (!this.inUpdate && s.dt === 0)) s.paused.push(e.n);
@@ -145,8 +150,8 @@ class Rule {
 	}
 
 	// ── the reads ───────────────────────────────────────────────────────────
-	list(channel, log, from) {
-		return this.s[log].filter((e) => e.channel === channel && e.n > from);
+	list(channel, log, from, owed = []) {
+		return this.s[log].filter((e) => e.channel === channel && (e.n > from || owed.includes(e.n)));
 	}
 
 	read(channel) {
@@ -158,7 +163,8 @@ class Rule {
 		const quiet = now.asks && !this.breaks("a-warning-from-a-condition");
 		const skipped = s.skipped.has(reader) || this.breaks("a-warning-without-a-skip");
 		if (kind === "system" && lost && skipped && !quiet) this.warn(reader, channel);
-		return this.shape(channel, this.list(channel, log, from));
+		now.reads?.set(channel, s.clock);
+		return this.shape(channel, this.list(channel, log, from, now.owed));
 	}
 
 	hostRead(channel) {
@@ -196,7 +202,16 @@ class Rule {
 		const { s } = this;
 		const before = this.now;
 		const from = s.ends.get(reader) ?? 0;
-		this.now = { reader, kind, fixed, from };
+		const now = {
+			reader,
+			kind,
+			fixed,
+			from,
+			owed: s.owed.get(reader),
+			heard: [],
+			reads: new Map()
+		};
+		this.now = now;
 		let ok = false;
 		try {
 			call();
@@ -206,18 +221,51 @@ class Rule {
 			if (ok || this.breaks("a-broken-run-that-counts")) {
 				s.ends.set(reader, this.breaks("an-end-at-the-start") ? this.startOf : s.clock);
 				s.skipped.delete(reader);
+				this.owe(reader, now);
 			}
 		}
+	}
+
+	/** The next run of `reader` gets what others sent in this one and it did not read. */
+	owe(reader, { heard, reads }) {
+		const all = this.breaks("a-flush-that-owes-too-much");
+		const late = (e) => all || e.n > (reads.get(e.channel) ?? 0);
+		const owed = this.breaks("a-flush-that-owes-nothing") ? [] : heard.filter(late);
+		this.s.owed.set(
+			reader,
+			owed.map((e) => e.n)
+		);
+	}
+
+	/** The running reader flushes, or it makes an observer that starts with calls. Others then send
+	 * events that it did not send. */
+	flush(call) {
+		const { now, round } = this;
+		if (now?.heard === undefined) return call();
+		this.flushing.push(now);
+		try {
+			return call();
+		} finally {
+			this.flushing.pop();
+			// The round that called it goes on.
+			this.round = round;
+		}
+	}
+
+	nextRound() {
+		this.round = ++this.rounds;
 	}
 
 	/** One round of an observer has several calls, and a call that throws spoils it. */
 	call(entry, fn) {
 		const { s } = this;
 		const before = this.now;
-		if (entry.round !== this.rounds || this.breaks("each-call-is-a-run")) {
-			Object.assign(entry, { round: this.rounds, from: s.ends.get(entry) ?? 0, broken: false });
+		if (entry.round !== this.round || this.breaks("each-call-is-a-run")) {
+			Object.assign(entry, { round: this.round, from: s.ends.get(entry) ?? 0, broken: false });
+			Object.assign(entry, { owed: s.owed.get(entry), heard: [], reads: new Map() });
 		}
-		this.now = { reader: entry, kind: "observer", from: entry.from };
+		const { from, owed, heard, reads } = entry;
+		this.now = { reader: entry, kind: "observer", from, owed, heard, reads };
 		try {
 			fn();
 		} catch (error) {
@@ -227,13 +275,16 @@ class Rule {
 		} finally {
 			this.now = before;
 		}
-		if (!entry.broken) s.ends.set(entry, s.clock);
+		if (entry.broken) return;
+		s.ends.set(entry, s.clock);
+		this.owe(entry, entry);
 	}
 
 	/** Ask a condition as the system `reader`. */
 	as(reader, fixed, test) {
 		const before = this.now;
 		this.now = { reader, kind: "system", asks: true, fixed, from: this.s.ends.get(reader) ?? 0 };
+		this.now.owed = this.s.owed.get(reader);
 		try {
 			return test();
 		} finally {
@@ -254,7 +305,13 @@ class Rule {
 		const lost = { all: [...s.lost.all], fixed: [...s.lost.fixed] };
 		const reads = new Map([...s.reads].map(([channel, spot]) => [channel, { ...spot }]));
 		const lists = { all: [...s.all], fixed: [...s.fixed], paused: [...s.paused], lost, reads };
-		return { ...s, ...lists, ends: new Map(s.ends), skipped: new Set(s.skipped) };
+		return {
+			...s,
+			...lists,
+			ends: new Map(s.ends),
+			owed: new Map(s.owed),
+			skipped: new Set(s.skipped)
+		};
 	}
 
 	back(copy) {
@@ -294,17 +351,22 @@ class Rule {
 		}
 		const from = save.copy.ends;
 		const clock = Math.max(save.copy.clock, this.s.clock);
-		const ends = new Map([...from].filter(([key]) => typeof key === "string"));
+		const systems = (map) => new Map([...map].filter(([key]) => typeof key === "string"));
+		const [ends, owed] = [systems(from), systems(save.copy.owed)];
 		for (const [group, here] of this.groups()) {
 			const there = save.groups.get(group) ?? [];
 			const any = this.breaks("an-observer-that-takes-any-place");
 			if (there.length !== here.length && !any) continue;
-			here.forEach((entry, i) => from.has(there[i]) && ends.set(entry, from.get(there[i])));
+			here.forEach((entry, i) => {
+				if (!from.has(there[i])) return;
+				ends.set(entry, from.get(there[i]));
+				owed.set(entry, save.copy.owed.get(there[i]));
+			});
 		}
 		const keep = new Rule([], null);
 		keep.s = save.copy;
 		const { all } = this.s;
-		this.s = Object.assign(keep.copy(), { clock, ends });
+		this.s = Object.assign(keep.copy(), { clock, ends, owed });
 		if (!this.breaks("a-warning-from-before-the-load")) this.s.lost = { all: [], fixed: [] };
 		if (this.breaks("a-load-that-keeps-the-old-events")) this.s.all.push(...all);
 		if (this.breaks("a-load-that-forgets-the-pause"))
@@ -320,9 +382,9 @@ function plugin(lib, rule) {
 		install(host) {
 			const made = real.install(host);
 			// These come before the observers, because the events plugin is the first one.
-			host.changes.addStructuralHook(() => rule.rounds++);
+			host.changes.addStructuralHook(() => rule.nextRound());
 			host.onSettle(() => {
-				rule.rounds++;
+				rule.nextRound();
 				rule.endSteps();
 			});
 			return made;
@@ -375,6 +437,8 @@ function attach(lib, ecs, rule) {
 	};
 	events.emit = emit;
 	ctx.emit = emit;
+	const flush = ctx.flush.bind(ctx);
+	ctx.flush = () => rule.flush(flush);
 	events.read = (key) => (names.has(key) ? rule.hostRead(names.get(key)) : real.read(key));
 	ctx.readEvents = (key) => {
 		if (!names.has(key)) return real.read(key);
@@ -488,6 +552,7 @@ function attach(lib, ecs, rule) {
 		rule.systems.splice(rule.systems.indexOf(name), 1);
 		if (fixed) rule.fixedCount--;
 		rule.s.ends.delete(name);
+		rule.s.owed.delete(name);
 		rule.s.skipped.delete(name);
 		for (const once of rule.said) if (once.startsWith(`${name}/`)) rule.said.delete(once);
 		return ecs;
@@ -500,11 +565,14 @@ function attach(lib, ecs, rule) {
 			own[hook] = (...args) => rule.call(entry, () => config[hook].apply(config, args));
 		}
 		// The calls of yieldExisting are a round of their own, also in the round of another observer.
-		rule.rounds += 0.5;
+		const { round } = rule;
+		rule.nextRound();
 		if (rule.breaks("a-yield-that-gets-no-old-event")) rule.s.ends.set(entry, rule.s.clock);
-		const handle = real.observe(def, own);
+		const make = () => real.observe(def, own);
+		const alone = rule.breaks("a-yield-that-its-system-does-not-hear");
+		const handle = alone ? make() : rule.flush(make);
 		if (rule.breaks("a-yield-that-is-no-run")) rule.s.ends.delete(entry);
-		rule.rounds -= 0.5;
+		rule.round = round;
 		rule.observers.push(entry);
 		return {
 			dispose() {

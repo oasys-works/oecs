@@ -9,6 +9,7 @@
 import type { ComponentDef } from "./component";
 import type { EventKey, EventReader, EventShape } from "./event";
 import type { ResourceKey } from "./resource";
+import type { RelationDef } from "./relation";
 import type { AccessDomain } from "./access_domain_types";
 import type { Query } from "./query";
 import { DEV } from "../../dev_flag";
@@ -24,6 +25,8 @@ import { ECSError, ECS_ERROR } from "./utils/error";
 export interface ConditionContext {
 	/** Current ECS tick, the deterministic clock built-ins key off. */
 	readonly ecsTick: number;
+	/** The number of the fixed step in the fixed loop, from 0, and `ecsTick` elsewhere. */
+	readonly loopTick: number;
 	/** Read a resource value (checked against `resourceReads` in `DEV`). */
 	getResource<T>(key: ResourceKey<T>): T;
 	/** Membership probe for a resource, unchecked, mirrors `hasComponent`. */
@@ -52,6 +55,8 @@ export interface RunCondition {
 	/** Resources the predicate reads. Validated at runtime in `DEV` when the
 	 *  condition evaluates inside `accessCheck.enterCondition`. */
 	readonly resourceReads?: readonly ResourceKey<any>[];
+	/** Relations the predicate reads, as a system declares them. Checked in `DEV`. */
+	readonly relationReads?: readonly RelationDef[];
 	/** Plugin access domains the predicate reads. Checked in `DEV`. */
 	readonly domainReads?: readonly AccessDomain[];
 }
@@ -76,18 +81,19 @@ export function runIfResourceEq<T>(key: ResourceKey<T>, expected: T): RunConditi
 
 /**
  * Run the gated system(s) once every `n` ticks, on ticks congruent to `offset`
- * mod `n`. Keyed off the deterministic ECS tick, so it carries no private
+ * mod `n`. In the fixed loop a tick is a fixed step, and elsewhere an update.
+ * Keyed off the clocks of the world, so it carries no private
  * state and replays bit-identically. `offset` is a **phase shift taken mod `n`**
  * (default `0` ⇒ fires on tick 0, n, 2n, …, `offset` and `offset + n` are the
  * same phase, and a negative offset wraps), normalized once here into `[0, n)`.
  * `n` must be a positive integer and `offset` an integer.
  *
- * The normalization isn't cosmetic: `(ecsTick - offset) % n` with a raw
+ * The normalization isn't cosmetic: `(loopTick - offset) % n` with a raw
  * `offset ≥ n` (or negative) leans on JS's signed `%` yielding `-0` for a
  * negative multiple (and `-0 === 0`) to stay congruent, correct, but load-
  * bearing on a quirk. Folding `offset` into `[0, n)` up front makes the folded offset
- * explicit: the per-tick dividend `ecsTick - phase` may still be negative
- * (when `ecsTick < phase`), but with `phase ∈ [0, n)` it is never a *negative
+ * explicit: the per-tick dividend `loopTick - phase` may still be negative
+ * (when `loopTick < phase`), but with `phase ∈ [0, n)` it is never a *negative
  * multiple* of `n`. It lands in `[-(n-1), -1]`, which holds no multiple of `n`,
  * so `%` never produces `-0` and the check needs no signed-zero reliance.
  */
@@ -108,7 +114,8 @@ export function runEveryNTicks(n: number, offset = 0): RunCondition {
 	const phase = ((offset % n) + n) % n;
 	return {
 		name: `runEveryNTicks(${n}${phase !== 0 ? `, +${phase}` : ""})`,
-		evaluate: (ctx) => (ctx.ecsTick - phase) % n === 0
+		// contract: PHASE-10
+		evaluate: (ctx) => (ctx.loopTick - phase) % n === 0
 	};
 }
 
@@ -135,19 +142,23 @@ export function runIfAnyMatch(query: Query<readonly ComponentDef[]>): RunConditi
 function mergeDeclares(conds: readonly RunCondition[]): {
 	reads?: readonly ComponentDef[];
 	resourceReads?: readonly ResourceKey<any>[];
+	relationReads?: readonly RelationDef[];
 	domainReads?: readonly AccessDomain[];
 } {
 	const reads: ComponentDef[] = [];
 	const resourceReads: ResourceKey<any>[] = [];
+	const relationReads: RelationDef[] = [];
 	const domainReads: AccessDomain[] = [];
 	for (const c of conds) {
 		if (c.reads) reads.push(...c.reads);
 		if (c.resourceReads) resourceReads.push(...c.resourceReads);
+		if (c.relationReads) relationReads.push(...c.relationReads);
 		if (c.domainReads) domainReads.push(...c.domainReads);
 	}
 	return {
 		...(reads.length > 0 ? { reads } : {}),
 		...(resourceReads.length > 0 ? { resourceReads } : {}),
+		...(relationReads.length > 0 ? { relationReads } : {}),
 		...(domainReads.length > 0 ? { domainReads } : {})
 	};
 }

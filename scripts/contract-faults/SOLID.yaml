@@ -9,9 +9,17 @@ SOLID-1:
     to: for (const view of this._views) batch(() => view.publish(run));
   - file: src/plugins/solid/solid.ts
     from: |-
-      private readonly _onSettle = (run: number): void => {
+      		this._seeded.clear();
       		if (this._views.length === 0) return;
-    to: "private readonly _onSettle = (run: number): void => {"
+    to: "\t\tthis._seeded.clear();"
+  - file: src/plugins/solid/solid.ts
+    from: host.store.publishHooks.push(this._onPublish);
+    to: host.changes.addSettleHook(this._onPublish);
+  - file: src/core/ecs/ecs.ts
+    from: |
+      					publish[i](setTick);
+    to: |
+      					if (fault === null) publish[i](setTick);
 SOLID-2:
   - file: src/plugins/solid/solid.ts
     from: if (set !== undefined) set(undefined);
@@ -33,14 +41,21 @@ SOLID-3:
     to: createSignal
 SOLID-4:
   - file: src/plugins/solid/solid.ts
-    from: this._baseline = host.store.advanceChangeTick() - 1;
-    to: this._baseline = 0;
-  - file: src/plugins/solid/solid.ts
-    from: this._baseline = host.store.advanceChangeTick() - 1;
-    to: this._baseline = host.store.advanceChangeTick();
-  - file: src/plugins/solid/solid.ts
     from: this._baseline = this._store.advanceChangeTick() - 1;
     to: this._baseline = run;
+  - file: src/plugins/solid/solid.ts
+    from: this._baseline = this._store.advanceChangeTick() - 1;
+    to: this._baseline = this._store.advanceChangeTick();
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      // contract: SOLID-4
+      		this._baseline = host.store.advanceChangeTick() - 1;
+    to: this._baseline = 0;
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      // contract: SOLID-4
+      		this._baseline = host.store.advanceChangeTick() - 1;
+    to: this._baseline = host.store.advanceChangeTick();
 SOLID-5:
   - file: src/plugins/solid/solid.ts
     from: if (this._hasFields) this._cursor.at(eid);
@@ -60,16 +75,6 @@ SOLID-7:
     from: i < eids.length && !this.ended;
     to: i < eids.length;
   - file: src/plugins/solid/solid.ts
-    from: |-
-      i < scanned.length && !this.ended; i++)
-      				if
-    to: |-
-      i < scanned.length; i++)
-      				if
-  - file: src/plugins/solid/solid.ts
-    from: i < listed.length && !this.ended; i++)
-    to: i < listed.length; i++)
-  - file: src/plugins/solid/solid.ts
     from: i < n && !this.ended;
     to: i < n;
   - file: src/plugins/solid/solid.ts
@@ -84,12 +89,24 @@ SOLID-7:
   - file: src/plugins/solid/solid.ts
     from: if (!views[i].ended) views[i].publish(run);
     to: views[i].publish(run);
+  - file: src/plugins/solid/solid.ts
+    from: i < eids.length && !this.ended; i++) this._publishOne(eids[i]);
+    to: i < eids.length; i++) this._publishOne(eids[i]);
+  - file: src/plugins/solid/solid.ts
+    from: if (!this.ended) this._publishOne(eid);
+    to: this._publishOne(eid);
 SOLID-8:
   - file: src/plugins/solid/solid.ts
-    from: if (this._settled) this._resync();
-    to: ""
+    from: "this._settled ? this._views : [...this._seeded]"
+    to: this._views
   - file: src/plugins/solid/solid.ts
-    from: host.store.onRestore(() => this._resync());
+    from: "return () => this._resync(this._settled ? this._views : [...this._seeded]);"
+    to: return () => {};
+  - file: src/plugins/solid/solid.ts
+    from: "this._settled ? this._views : [...this._seeded]"
+    to: "this._settled ? this._views : []"
+  - file: src/plugins/solid/solid.ts
+    from: host.store.onRestore(() => this._resync(this._views));
     to: ""
 SOLID-9:
   - file: src/plugins/solid/solid.ts
@@ -120,4 +137,20 @@ SOLID-11:
 SOLID-12:
   - file: src/plugins/solid/solid.ts
     from: if (DEV) this._changes.hasComponent(id, this._def);
+    to: ""
+SOLID-13:
+  - file: src/plugins/solid/solid.ts
+    from: |
+      			this._failed.push(eid);
+    to: ""
+  - file: src/plugins/solid/solid.ts
+    from: this._owner._fail(error);
+    to: throw error;
+  - file: src/plugins/solid/solid.ts
+    from: |-
+      			view.dispose();
+      			throw error;
+    to: "\t\t\tthrow error;"
+  - file: src/plugins/solid/solid.ts
+    from: if (fault !== null) throw fault.error;
     to: ""

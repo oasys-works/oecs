@@ -102,8 +102,9 @@ describe("ECS system registration", () => {
 		const onAddedB = vi.fn();
 
 		const world = new ECS();
-		world.registerSystem(makeConfig({ onAdded: onAddedA }));
-		world.registerSystem(makeConfig({ onAdded: onAddedB }));
+		const a = world.registerSystem(makeConfig({ onAdded: onAddedA }));
+		const b = world.registerSystem(makeConfig({ onAdded: onAddedB }));
+		world.addSystems(SCHEDULE.UPDATE, a, b);
 
 		world.startup();
 

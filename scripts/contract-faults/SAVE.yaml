@@ -44,9 +44,6 @@ SAVE-4:
     from: return new Uint8Array(store.buffer, store.storeBase, capacity);
     to: return new Uint8Array(store.buffer, store.storeBase, capacity).slice();
 SAVE-5:
-  - file: src/core/ecs/snapshot.ts
-    from: export const ECS_SNAPSHOT_VERSION = 5;
-    to: export const ECS_SNAPSHOT_VERSION = 4;
   - file: src/plugins/snapshots/resume.ts
     from: |2-
        &&
@@ -71,9 +68,21 @@ SAVE-5:
   - file: src/plugins/snapshots/resume.ts
     from: "const storageLen = legacy ? 0 : view.getUint32(20, true);"
     to: const storageLen = view.getUint32(20, true);
+  - file: src/plugins/snapshots/resume.ts
+    from: "U32 * (hasEvents ? 8 : ordered ? 7 : 6)"
+    to: "U32 * (hasEvents ? 9 : ordered ? 7 : 6)"
+  - file: src/core/ecs/snapshot.ts
+    from: export const ECS_SNAPSHOT_VERSION = 6;
+    to: export const ECS_SNAPSHOT_VERSION = 5;
   - file: src/plugins/snapshots/snapshot_service.ts
-    from: parseHostState(sections.host, sections.hasClock)
+    from: parseHostState(sections.host, sections.hasClock, sections.hasSteps)
     to: parseHostState(sections.host)
   - file: src/plugins/snapshots/snapshot_service.ts
-    from: "sections.events === null ? null : parseSavedEvents(sections.events)"
-    to: parseSavedEvents(sections.events ?? new Uint8Array(0))
+    from: parseHostState(sections.host, sections.hasClock, sections.hasSteps)
+    to: parseHostState(sections.host, sections.hasClock)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "sections.events === null ? null : parseSavedEvents(sections.events, sections.hasSteps)"
+    to: parseSavedEvents(sections.events ?? new Uint8Array(0), sections.hasSteps)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: parseSavedEvents(sections.events, sections.hasSteps)
+    to: parseSavedEvents(sections.events)

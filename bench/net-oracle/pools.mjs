@@ -32,6 +32,7 @@ import { INDEX_MOVED, liveBytes } from "./moving.mjs";
 import { Crew, Guard, PATIENCE_MS, settles, stalled, watchThreads, wrote } from "./threads.mjs";
 import { AT, IDLE, LATCH_BYTES, LATE_VALUE, LOOKED, MARK, STALL, THROW } from "./late_kernels.mjs";
 import { HEAP_BASE, LATCH_AT, kernelModule } from "./wasm_kernel.mjs";
+import { CREW_FAMILIES } from "./crews.mjs";
 
 /** The error of an `attach()` that a `detach()` stopped. */
 export const STOPPED_BY_DETACH = "WORKERS_DETACHED";
@@ -1486,7 +1487,13 @@ export const POOL_FAMILIES = {
 		(rand) => lateCase(rand, { wasm: rand() < 0.5, tight: true }),
 		TIGHT_NEEDS
 	),
-	"late-crowd": late(4, crowdCase, [AFTER_LOOK, "a worker that outlived its pool"])
+	"late-crowd": late(4, crowdCase, [AFTER_LOOK, "a worker that outlived its pool"]),
+	...Object.fromEntries(
+		Object.entries(CREW_FAMILIES).map(([name, { attempt, ...family }]) => [
+			name,
+			{ ...family, run: attempt }
+		])
+	)
 };
 
 // ── a smaller case ──────────────────────────────────────────────────────────
@@ -1506,7 +1513,7 @@ function* poolCuts(made) {
 	for (const op of made.script) if (op.count > 1) yield () => (op.count = 1);
 }
 
-async function smallerCase(made, first, again, shrinkMs) {
+async function smallerCase(made, first, again, shrinkMs, cutsOf) {
 	let best = made;
 	let error = first;
 	const end = performance.now() + shrinkMs;
@@ -1514,7 +1521,7 @@ async function smallerCase(made, first, again, shrinkMs) {
 		progress = false;
 		for (let i = 0; performance.now() < end;) {
 			const copy = clone(best);
-			const cut = [...poolCuts(copy)][i];
+			const cut = [...cutsOf(copy)][i];
 			if (cut === undefined) break;
 			cut();
 			const found = await again(copy);
@@ -1691,7 +1698,8 @@ export async function poolArms(lib, options = {}) {
 	};
 	try {
 		for (const family of families) {
-			const { seeds, make } = POOL_FAMILIES[family];
+			const { seeds, make, plain, cutsOf = poolCuts, show = print } = POOL_FAMILIES[family];
+			const caseOf = (s) => make(plain ? s : randomOf(family, s));
 			const count = Math.ceil(seeds * (soak ? 10 : scale));
 			const list = seed === null ? Array.from({ length: count }, (_, i) => i + 1) : [seed];
 			const stats = newStats(dev);
@@ -1699,22 +1707,15 @@ export async function poolArms(lib, options = {}) {
 			let failure = null;
 			for (let i = 0; i < list.length && failure === null; i += ABREAST) {
 				const batch = list.slice(i, i + ABREAST);
-				const errors = await Promise.all(
-					batch.map((s) => attempt(family, make(randomOf(family, s)), stats, s))
-				);
+				const errors = await Promise.all(batch.map((s) => attempt(family, caseOf(s), stats, s)));
 				stats.cases += batch.length;
 				const at = errors.findIndex((error) => error !== null);
 				if (at < 0) continue;
 				failure = { family, seed: batch[at], error: errors[at], small: null };
 				if (quick) continue;
 				const again = (copy) => attempt(family, copy, newStats(dev), batch[at]);
-				const small = await smallerCase(
-					make(randomOf(family, batch[at])),
-					errors[at],
-					again,
-					shrinkMs
-				);
-				failure.small = print(small.made);
+				const small = await smallerCase(caseOf(batch[at]), errors[at], again, shrinkMs, cutsOf);
+				failure.small = show(small.made);
 				failure.smallError = small.error;
 			}
 			cases += stats.cases;

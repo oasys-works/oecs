@@ -412,6 +412,15 @@ RELATION-17:
   - file: src/plugins/relations/relation_service.ts
     from: "\t\t\tfor (let i = 0; i < bucket.length; i++) cb(bucket[i] as EntityID);"
     to: "\t\t\tfor (let i = 0; i < bucket.length; i++) if (this._host.isAlive(bucket[i] as EntityID)) cb(bucket[i] as EntityID);"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			maxDepth,
+      			cb
+      		);
+    to: |-
+      			maxDepth,
+      			(id) => this._walkGuard!.walk([], () => this._walkGuard!.each(cb)(id))
+      		);
 RELATION-18:
   - file: src/plugins/relations/relation_service.ts
     from: |
@@ -434,6 +443,21 @@ RELATION-19:
   - file: src/plugins/relations/relation_service.ts
     from: "\t\tconst out = Array.from(seen).sort((a, b) => a - b);"
     to: "\t\tconst out = rels.flatMap((rs) => rs.sourcesOf(target)).sort((a, b) => a - b);"
+  - file: src/plugins/relations/relation_service.ts
+    from: if (!this._host.isAlive(id)) continue;
+    to: if (archId === UNASSIGNED) continue;
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      if (!this._host.isAlive(id)) continue;
+      			const arch = archetypes[archId];
+      			// contract: QUERY-16
+      			if (!filter.admits(arch)) continue;
+    to: |-
+      if (!this._host.isAlive(id)) continue;
+      			const arch = archetypes[archId];
+  - file: src/core/ecs/store.ts
+    from: .forEachTargetMatch(target, filter, cb);
+    to: .forEachTargetMatch(target, filter, (id) => this._walkGuard!.walk([], () => this._walkGuard!.each(cb)(id)));
 RELATION-20:
   - file: src/plugins/relations/relation_service.ts
     from: |
@@ -472,3 +496,13 @@ RELATION-21:
   - file: src/core/ecs/relation.ts
     from: extends ["clear" | "delete"]
     to: extends ["delete"]
+RELATION-22:
+  - file: src/plugins/relations/facade.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("relations.remove");
+    to: if (tgt === undefined) throw undefinedTargetError("relations.remove");
+  - file: src/plugins/relations/facade.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("relations.remove");
+    to: ""
+  - file: src/core/ecs/system_context.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("ctx.removeRelation");
+    to: ""

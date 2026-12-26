@@ -8,8 +8,10 @@
  *   [ranks][flags][lastStep][floor][pausedAfter]
  *   [n] n x channel: [name][n] n x [field] 3 x rows [hostRead][hostStart]
  *         rows: [count][n] n x ([rank][start]) then a column per field
- *   [n] n x system: [key][rank]
- *   [n] n x observer: [key][rank]
+ *   [n] n x system: position
+ *   [n] n x observer: position
+ *         position: [key][rank][n] n x ([channel][n] n x ([after][upTo]))
+ * A frame before version 6 has positions of [key][rank].
  ***/
 
 import { ECSRestoreError } from "../../core/ecs/utils/error";
@@ -17,7 +19,8 @@ import type {
 	SavedEventChannel,
 	SavedEventPosition,
 	SavedEventRows,
-	SavedEvents
+	SavedEvents,
+	SavedUnread
 } from "../../core/ecs/event";
 
 const NONE = 0xffffffff;
@@ -56,9 +59,10 @@ export function serializeSavedEvents(saved: SavedEvents): Uint8Array {
 	};
 	const positions = (list: readonly SavedEventPosition[]): void => {
 		put(list.length);
-		for (const { key, rank } of list) {
+		for (const { key, rank, unread } of list) {
 			text(key);
-			put(rank ?? NONE);
+			put(rank ?? NONE, unread.length);
+			for (const { channel, spans } of unread) put(channel, spans.length / 2, ...spans);
 		}
 	};
 
@@ -90,7 +94,7 @@ export function serializeSavedEvents(saved: SavedEvents): Uint8Array {
 }
 
 // contract: RESTORE-1, RESTORE-2
-export function parseSavedEvents(bytes: Uint8Array): SavedEvents {
+export function parseSavedEvents(bytes: Uint8Array, hasUnread = true): SavedEvents {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	let at = 0;
 	const check = (ok: boolean, what: string): void => {
@@ -176,14 +180,33 @@ export function parseSavedEvents(bytes: Uint8Array): SavedEvents {
 		const hostStart = optional("the stretch of the host", held);
 		return { name, fields, rows, hostRead, hostStart };
 	};
-	const position = (what: string) => (): SavedEventPosition => ({
-		key: text(`the name of ${what}`),
-		rank: optional(`the position of ${what}`, ranks)
-	});
+	const unread = (what: string, rank: number): SavedUnread[] => {
+		let below = channels.length;
+		return list(`the unread events of ${what}`, 2 * U32, (i) => {
+			const channel = place(`a channel of ${what}`, channels.length - 1);
+			check(i === 0 || channel > below, `the channels of ${what} are out of order`);
+			below = channel;
+			let newest = 0;
+			const spans = list(`the spans of ${what}`, 2 * U32, () => {
+				const after = place(`a span of ${what}`, rank);
+				const upTo = place(`a span of ${what}`, rank);
+				check(newest <= after && after < upTo, `the spans of ${what} are out of order`);
+				newest = upTo;
+				return [after, upTo];
+			}).flat();
+			check(spans.length > 0, `a channel of ${what} has no span`);
+			return { channel, spans };
+		});
+	};
+	const position = (what: string) => (): SavedEventPosition => {
+		const key = text(`the name of ${what}`);
+		const rank = optional(`the position of ${what}`, ranks);
+		return { key, rank, unread: hasUnread ? unread(what, rank ?? 0) : [] };
+	};
 
 	const channels = list("the channels", U32, channel);
-	const systems = list("the systems", 2 * U32, position("a system"));
-	const observers = list("the observers", 2 * U32, position("an observer"));
+	const systems = list("the systems", (hasUnread ? 3 : 2) * U32, position("a system"));
+	const observers = list("the observers", (hasUnread ? 3 : 2) * U32, position("an observer"));
 	check(used.size === ranks, `${ranks} ranks, and the events use ${used.size}`);
 	check(at === bytes.byteLength, `${bytes.byteLength - at} bytes after its last field`);
 	return {

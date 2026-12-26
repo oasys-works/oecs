@@ -272,7 +272,7 @@ describe("SAFE-49 the frame after an error", () => {
 	});
 
 	// contract: DEFER-10
-	it("keeps a command that an onSet observer queued in the frame before", () => {
+	it("keeps what a command of an onSet observer did in the frame before", () => {
 		const { ecs, P, Q, on } = build();
 		const e = ecs.spawn(ecs.template(P({ x: 1 })));
 		ecs.observe(P, {
@@ -290,7 +290,7 @@ describe("SAFE-49 the frame after an error", () => {
 		ecs.startup();
 		ecs.setField(e, P, "x", 2);
 		ecs.update(STEP);
-		expect(ecs.hasComponent(e, Q)).toBe(false);
+		expect(ecs.hasComponent(e, Q)).toBe(true);
 		bad = true;
 		expect(() => ecs.update(STEP)).toThrow("boom");
 		ecs.update(STEP);
@@ -342,7 +342,7 @@ describe("SAFE-49 the frame after an error", () => {
 		const { ecs, P, on, all } = build();
 		let added = 0;
 		let bad = true;
-		ecs.registerSystem({
+		const hooked = ecs.registerSystem({
 			exclusive: true,
 			reads: [],
 			writes: [],
@@ -352,6 +352,7 @@ describe("SAFE-49 the frame after an error", () => {
 			},
 			fn: () => {}
 		});
+		ecs.addSystems(SCHEDULE.UPDATE, hooked);
 		on(SCHEDULE.PRE_STARTUP, (ctx) => void ctx.commands.spawn(P({ x: 2 })));
 		on(SCHEDULE.STARTUP, (ctx) => {
 			ctx.commands.spawn(P({ x: 3 }));
@@ -369,14 +370,14 @@ describe("SAFE-49 the frame after an error", () => {
 	it("a retried startup() keeps what onAdded queued, when the first phase threw", () => {
 		const { ecs, P, on, all } = build();
 		let bad = true;
-		ecs.registerSystem({
+		const first = ecs.registerSystem({
 			exclusive: true,
 			reads: [],
 			writes: [],
 			onAdded: (ctx) => void ctx.commands.spawn(P({ x: 1 })),
 			fn: () => {}
 		});
-		ecs.registerSystem({
+		const second = ecs.registerSystem({
 			exclusive: true,
 			reads: [],
 			writes: [],
@@ -386,6 +387,7 @@ describe("SAFE-49 the frame after an error", () => {
 			},
 			fn: () => {}
 		});
+		ecs.addSystems(SCHEDULE.UPDATE, first, second);
 		on(SCHEDULE.PRE_STARTUP, () => {});
 		expect(() => ecs.startup()).toThrow("boom");
 		bad = false;
@@ -666,7 +668,7 @@ describe("a startup that throws", () => {
 		const P = ecs.registerComponent({ x: "i32" }, { name: "P" });
 		const body = { exclusive: true, reads: [], writes: [] } as const;
 		let bad = true;
-		ecs.registerSystem({
+		const late = ecs.registerSystem({
 			...body,
 			fn() {},
 			onAdded(own) {
@@ -674,6 +676,7 @@ describe("a startup that throws", () => {
 				if (bad) boom();
 			}
 		});
+		ecs.addSystems(SCHEDULE.UPDATE, late);
 		ctx!.commands.spawn(P({ x: 1 }));
 		expect(() => ecs.startup()).toThrow("boom");
 		bad = false;
@@ -725,26 +728,21 @@ describe("SAFE-49 the commands of an observer and a frame that throws in its fir
 		const { ecs, P, Q, on } = build();
 		const e = ecs.spawn(ecs.template(P({ x: 1 })));
 		const other = ecs.spawn(ecs.template(P({ x: 1 })));
-		let heard = 0;
-		ecs.observe(P, {
-			onSet: (id, ctx) => {
-				if (heard++ === 0) ctx.commands.add(id, Q, { y: 5 });
-			},
-			granularity: "entity",
-			access: { reads: [P], writes: [Q] }
-		});
+		let kept: SystemContext | undefined;
 		let bad = false;
 		on(SCHEDULE.PRE_UPDATE, (ctx) => {
+			kept = ctx;
 			if (!bad) return;
 			bad = false;
 			ctx.commands.add(other, Q, { y: 7 }).despawn(other);
 			boom();
 		});
 		ecs.startup();
-		ecs.setField(e, P, "x", 2);
 		ecs.update(STEP);
+		kept!.commands.add(e, Q, { y: 5 });
 		bad = true;
 		expect(() => ecs.update(STEP)).toThrow("boom");
+		expect(ecs.hasComponent(e, Q)).toBe(false);
 		ecs.update(STEP);
 		expect([ecs.isAlive(other), ecs.hasComponent(other, Q), ecs.getField(e, Q, "y")]).toEqual([
 			true,

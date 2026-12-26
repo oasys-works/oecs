@@ -14,6 +14,8 @@
  *   - a history with the memory that it took without a limit is not refused,
  *   - a history takes the same bytes on WASM memory as on the heap,
  *   - a world that names no limit gets what the runtime gives, up to 2 GiB,
+ *   - a world for a number of entities holds them under a limit that has room for their rows,
+ *   - and under a smaller limit one archetype of it holds as many as in a world without a number,
  *   - a limit that no store can use is refused when the world is made.
  */
 import { rng } from "./spec.mjs";
@@ -315,7 +317,8 @@ export class Limited extends World {
 			const { times } = this.fill;
 			const fill = () => fillTable(this.ecs, this.fill, op.left);
 			if (!this.spec.still && this.guarded("template", fill)) this.story.push({ ...op, times });
-			this.layout = layoutOf(this.ecs);
+			this.moved("a template");
+			check(this);
 			this.inside();
 			return true;
 		}
@@ -763,6 +766,8 @@ function movedCase(seed) {
 	}
 	for (const { op, ops } of script) if (op === "away") fillBefore(rand, ops, 0.15);
 	fillBefore(rand, script, 0.15);
+	// The table is too small for some of these archetypes, so the store moves and no row changes.
+	for (const op of script) if (op.op === "fill" && rand() < 0.3) op.left = -1 - op.left;
 	return { world, script };
 }
 
@@ -1498,6 +1503,114 @@ function runCounted(lib, { shape, memory, widths, kinds, how }, stats) {
 	}
 }
 
+const HOLDS = "a world for a number of entities that took them under a tight limit";
+const SPARES = "a world for more entities than its limit can hold";
+
+/** `holds` gets a limit with room for its rows, for the first rows that it outgrew and for a
+ * little more. `spares` gets one that its rows can't fit in, and fills one archetype up to its
+ * share. More archetypes can hold less there, because the first shares take the room. */
+function tightCase(seed) {
+	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ 0x1b56c4e9) >>> 0);
+	const shape = pick(rand, ["holds", "spares"]);
+	const how = pick(rand, ["spawn", "spawn", "adds in a flush"]);
+	return {
+		shape,
+		how,
+		entities: Math.floor(2 ** (12 + rand() * 5)),
+		archetypes: pick(rand, [1, 1, 2, 3]),
+		fields: 1 + Math.floor(rand() * 8),
+		backing: pick(rand, ["heap", "shared"]),
+		part: 0.1 + rand() * 0.8,
+		step: pick(rand, how === "spawn" ? [1, 1, 700, 4999] : [300, 700, 4999])
+	};
+}
+
+function runTight(lib, made, stats) {
+	const { shape, entities, archetypes, fields, backing, part, step, how } = made;
+	stats.checks++;
+	const kind = "a world for a number of entities under a tight limit";
+	const rowBytes = fields * 8;
+	const slots = (memory) => {
+		const { entityIndexCapacity } = lib.ECS.create({ memory }).memoryPlan;
+		return entityIndexCapacity * SLOT_BYTES;
+	};
+	/** How many entities a world takes, `step` at a time and in turn to each archetype. Each one
+	 * gets no more than its share, because a column that outgrows that doubles. */
+	const reach = (memory, total) => {
+		const plain = memory.entities === undefined;
+		let ecs = null;
+		let P = null;
+		let refusal = null;
+		try {
+			ecs = lib.ECS.create({ memory: { backing, ...memory } });
+			P = ecs.registerComponent(
+				Object.fromEntries(Array.from({ length: fields }, (_, f) => [`f${f}`, "f64"])),
+				{ name: "P" }
+			);
+			const tags = [0, 1].map((i) => ecs.registerTag({ name: `T${i}` }));
+			const bundles = Array.from({ length: used }, (_, k) => [
+				P({ f0: k }),
+				...tags.filter((_tag, i) => (k & (1 << i)) !== 0)
+			]);
+			const templates = bundles.map((bundle) => ecs.template(...bundle));
+			let waiting = [];
+			const fn = (ctx) => {
+				for (const [id, bundle] of waiting) ctx.commands.add(id, ...bundle);
+			};
+			ecs.addSystems(
+				lib.SCHEDULE.UPDATE,
+				ecs.registerSystem({ exclusive: true, reads: [], writes: [], fn })
+			);
+			ecs.startup();
+			const held = templates.map(() => 0);
+			// The first archetype comes last, because an add in a flush passes through it.
+			for (let left = total, k = used - 1; left > 0; k = (k + used - 1) % used) {
+				const count = Math.min(step, left, share - held[k]);
+				held[k] += count;
+				if (how !== "spawn") {
+					waiting = Array.from({ length: count }, () => [ecs.spawn(), bundles[k]]);
+					ecs.update(0);
+				} else if (count === 1) ecs.spawn(templates[k]);
+				else if (count > 0) ecs.spawnMany(templates[k], count);
+				left -= count;
+			}
+		} catch (error) {
+			// A world that names no number can have too few slots, or no room for its first rows.
+			const small = plain && (P === null || error.category === "EID_MAX_INDEX_OVERFLOW");
+			if (error.category !== REFUSED && !small) differ(kind, `a spawn ${said(error)}`);
+			refusal = error;
+		}
+		const got = P === null ? 0 : ecs.query(P).entityCount;
+		ecs?.dispose();
+		return { got, refusal };
+	};
+	const expects = { entities, archetypes };
+	const share = Math.ceil(entities / archetypes);
+	const used = shape === "holds" ? archetypes : 1;
+	const what = `${entities} entities of ${rowBytes} bytes in ${archetypes} archetypes, ${step} at a time by ${how},`;
+	const least = slots(expects) + archetypes * (share + 2 * FIRST_ROWS) * rowBytes;
+	if (shape === "holds") {
+		// The rings and the header of a store take more than one page.
+		const maxBytes = upTo(least, PAGE) + 2 * PAGE;
+		const { got, refusal } = reach({ ...expects, maxBytes }, entities);
+		if (got !== entities) differ(kind, `${what} under ${maxBytes} bytes: ${got}, ${said(refusal)}`);
+		stats.met[HOLDS]++;
+		return;
+	}
+	const first = archetypes * FIRST_ROWS;
+	const limit = upTo(slots(expects) + (first + share * part) * rowBytes, PAGE) + PAGE;
+	// The number also makes the slot index larger, so the other world gets a lower limit.
+	const room = limit - slots(expects);
+	let without = { maxBytes: limit };
+	while (without.maxBytes - slots(without) > room) without = { maxBytes: without.maxBytes - PAGE };
+	const plain = reach(without, share).got;
+	const named = reach({ ...expects, maxBytes: limit }, share).got;
+	if (named < plain) {
+		differ(kind, `${what} under ${limit} bytes: ${named}, and ${plain} in a world with no number`);
+	}
+	if (named < share) stats.met[SPARES]++;
+}
+
 function brinkCase(seed) {
 	const rand = rng(Math.imul(seed, 0x9e3779b1) >>> 0);
 	return {
@@ -1939,6 +2052,12 @@ export const LIMIT_FAMILIES = {
 		make: countedCase,
 		run: runCounted
 	},
+	tight: {
+		seeds: 80,
+		needs: [HOLDS, SPARES],
+		make: tightCase,
+		run: runTight
+	},
 	defaults: {
 		seeds: 160,
 		needs: [FULL_LIMIT, LOWER_LIMIT, KEPT_LIMIT, NO_WORLD, STARVED],
@@ -1981,6 +2100,7 @@ export const LIMIT_FAMILIES = {
 		needs: [
 			"a store that moved in a flush",
 			"a store that moved in an immediate call",
+			"a store that moved in a template",
 			"a store that moved in a load",
 			"a store that moved in a frame that threw",
 			INDEX_MOVED,

@@ -137,6 +137,9 @@ EVENT-7:
     to: |-
       private _showLast(): void {
       		if (this._open.length > 0) return;
+  - file: src/plugins/events/event_registry.ts
+    from: if (this._flush === null) return;
+    to: if (this._flush !== undefined) return;
 EVENT-8:
   - file: src/plugins/events/event_channel.ts
     from: this._now.first = before.first + before.count;
@@ -165,20 +168,20 @@ EVENT-10:
     to: ""
 EVENT-11:
   - file: src/plugins/events/event_channel.ts
-    from: if (!(name in Object.prototype)) return true;
-    to: if (name in values) return true;
-  - file: src/plugins/events/event_channel.ts
-    from: return !(name === "constructor" && typeof value === "function" && value.prototype === o);
-    to: return value !== null;
-  - file: src/plugins/events/event_channel.ts
-    from: if (o === Object.prototype) return false;
-    to: return false;
-  - file: src/plugins/events/event_channel.ts
     from: if (!holdsField(values, names[i])) throw missingFieldError(names[i]);
     to: if (!(names[i] in values)) throw missingFieldError(names[i]);
   - file: src/plugins/events/event_channel.ts
     from: if (DEV && this.fieldNames.length > 0) throw missingFieldError(this.fieldNames[0]);
     to: ""
+  - file: src/core/ecs/value_read.ts
+    from: if (!(name in Object.prototype)) return true;
+    to: if (name in values) return true;
+  - file: src/core/ecs/value_read.ts
+    from: return !(name === "constructor" && typeof value === "function" && value.prototype === o);
+    to: return value !== null;
+  - file: src/core/ecs/value_read.ts
+    from: if (o === Object.prototype) return false;
+    to: return false;
 EVENT-12:
   - file: src/plugins/events/event_channel.ts
     from: if (this._emitting) throw changedByGetterError("emit");
@@ -211,6 +214,9 @@ EVENT-15:
   - file: src/plugins/events/event_channel.ts
     from: "this._hostRun = saved.hostStart === null ? run - 1 : run;"
     to: this._hostRun = run - 1;
+  - file: src/plugins/events/event_registry.ts
+    from: "if (kept.length > 0) unread.push({ channel, spans: kept });"
+    to: ""
 EVENT-16:
   - file: src/plugins/events/event_registry.ts
     from: "const tick = (rank: number): number => base + rank;"
@@ -219,8 +225,8 @@ EVENT-16:
     from: for (let i = 0; i < saved.ranks; i++) this._host.advanceChangeTick();
     to: ""
   - file: src/plugins/events/event_registry.ts
-    from: "rank: tick === 0 ? null : rank(tick)"
-    to: "rank: tick === 0 ? null : Math.min(tick, ticks.length)"
+    from: "rank: tick === 0 ? null : rank(held?.end ?? tick)"
+    to: "rank: tick === 0 ? null : Math.min(held?.end ?? tick, ticks.length)"
 EVENT-17:
   - file: src/plugins/events/event_registry.ts
     from: |-
@@ -238,10 +244,10 @@ EVENT-17:
   - file: src/plugins/events/event_registry.ts
     from: |-
       		this.clear();
-      		const base = this._host.changeTick;
+      		let base = this._host.changeTick;
     to: |-
       		if (saved !== null) this.clear();
-      		const base = this._host.changeTick;
+      		let base = this._host.changeTick;
 EVENT-18:
   - file: src/plugins/events/event_registry.ts
     from: for (const id of this._listed) this._channels[id].endOlder(this._floor);
@@ -290,6 +296,15 @@ EVENT-21:
   - file: src/plugins/snapshots/saved_events.ts
     from: "{ fatal: true, ignoreBOM: true }"
     to: "{ fatal: true }"
+  - file: src/core/ecs/utils/names.ts
+    from: name.replace(/\p{Surrogate}/gu, "\uFFFD")
+    to: name
+  - file: src/plugins/snapshots/resume.ts
+    from: "{ fatal: true, ignoreBOM: true }"
+    to: "{ fatal: true }"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: wellFormed(live[i].name)
+    to: live[i].name
 EVENT-22:
   - file: src/core/ecs/event.ts
     from: '["length", "__proto__"] as const'
@@ -333,3 +348,13 @@ EVENT-25:
       		? unknown
       		: readonly [`ERROR, missing event field: ${Exclude<keyof S & string, F[number]>}`];
     to: ": unknown;"
+EVENT-26:
+  - file: src/plugins/events/event_registry.ts
+    from: if (unread.length > 0) spans.set(id, unread);
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: heard.reads.set(id, this._host.changeTick);
+    to: void 0;
+  - file: src/plugins/events/event_registry.ts
+    from: since = unread?.end ?? since;
+    to: ""

@@ -58,7 +58,9 @@ export class Ledger {
 		this.value = 100;
 		// Who acts now. An archetype observer never hears of what it wrote itself.
 		this.by = "the host";
-		// The writes of one settle, while a view can still hold an older value.
+		// Who queued the command that lands now.
+		this.from = null;
+		// The writes of an effect, while a view can still hold an older value.
 		this.trail = null;
 		this.live = new Map();
 		this.stamps = new Map();
@@ -88,18 +90,18 @@ export class Ledger {
 		if (isSparse(name)) return;
 		const spot = `${group} ${name}`;
 		if (!this.stamps.has(spot)) this.stamps.set(spot, []);
-		this.stamps.get(spot).push({ t: this.clock, why, by: this.by });
+		this.stamps.get(spot).push({ t: this.clock, why, by: this.by, from: this.from });
 	}
 
 	change(e, name, why) {
-		(e.changes[name] ??= []).push({ t: this.clock, why, by: this.by });
+		(e.changes[name] ??= []).push({ t: this.clock, why, by: this.by, from: this.from });
 		this.trail?.push([e, name, e.values[name]]);
 		this.stamp(this.group(e), name, why);
 	}
 
 	record(e, name, why) {
 		if (this.tracked.has(name)) {
-			(e.records[name] ??= []).push({ t: this.clock, why, by: this.by });
+			(e.records[name] ??= []).push({ t: this.clock, why, by: this.by, from: this.from });
 		}
 	}
 
@@ -145,7 +147,7 @@ export class Ledger {
 	_join(e, name, value) {
 		e.held.add(name);
 		e.values[name] = value;
-		e.changes[name] = [{ t: this.clock, why: "a new component", by: this.by }];
+		e.changes[name] = [{ t: this.clock, why: "a new component", by: this.by, from: this.from }];
 		e.records[name] = [];
 	}
 
@@ -283,10 +285,19 @@ export class Ledger {
 		);
 	}
 
-	/** The baseline of a reader that looked just now. */
-	base(queries) {
+	/** The baseline of a reader that looked just now. `heard` is the time of its first own flush
+	 * that did the work of others, and `by` is its own name. */
+	base(queries, { heard = null, by = null } = {}) {
 		const t = this.clock;
-		return { t, seen: this.seen(queries) };
+		return { t, seen: this.seen(queries), heard, by };
+	}
+
+	/** Whether a reader must hear of a change. In its own flush it hears of the observers, and
+	 * of the commands that others queued. */
+	news({ t, by, from }, base) {
+		if (t > base.t) return true;
+		if (base.heard == null || t <= base.heard) return false;
+		return by === "a command" ? from !== base.by : by.startsWith("observer") && by !== base.by;
 	}
 
 	stamped(group, names, from, counts = () => true) {
@@ -306,12 +317,13 @@ export class Ledger {
 			if (!members.has(group)) members.set(group, []);
 			members.get(group).push(key);
 			const whys = names.flatMap((n) =>
-				(e.changes[n] ?? []).filter(({ t }) => t > base.t).map(({ why }) => why)
+				(e.changes[n] ?? []).filter((c) => this.news(c, base)).map(({ why }) => why)
 			);
 			if (whys.length === 0 && base.seen !== null && !base.seen[at].has(key)) whys.push("a move");
 			if (whys.length > 0) must.set(group, [...(must.get(group) ?? []), { key, whys }]);
 		}
-		const may = new Set([...members.keys()].filter((g) => this.stamped(g, names, base.t)));
+		const from = base.heard ?? base.t;
+		const may = new Set([...members.keys()].filter((g) => this.stamped(g, names, from)));
 		return { members, must, may };
 	}
 
@@ -321,11 +333,13 @@ export class Ledger {
 		const may = new Set();
 		for (const [key, e] of this.live) {
 			if (!matches(query, e) || !e.held.has(name)) continue;
-			const whys = (e.records[name] ?? []).filter(({ t }) => t > base.t).map(({ why }) => why);
+			const records = e.records[name] ?? [];
+			const whys = records.filter((c) => this.news(c, base)).map(({ why }) => why);
 			if (whys.length > 0) must.set(key, whys);
 			// No rule says whether the row tick of a component that left and came back
 			// still holds a write from before.
-			if (whys.length > 0 || e.ghosts?.[name]?.t > base.t) may.add(key);
+			const from = base.heard ?? base.t;
+			if (records.some(({ t }) => t > from) || e.ghosts?.[name]?.t > from) may.add(key);
 		}
 		return { must, may };
 	}

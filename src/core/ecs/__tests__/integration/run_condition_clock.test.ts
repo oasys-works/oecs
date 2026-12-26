@@ -110,7 +110,7 @@ describe("SAFE-34 changed() in a system's own run condition", () => {
 	});
 
 	// contract: PHASE-8
-	it("does not hear the system's own write after a flush that ran an observer", () => {
+	it("hears the system's own write from after a flush that ran an observer", () => {
 		const w = build();
 		const own = w.log();
 		w.ecs.observe(w.Q, { access: {}, onAdd: () => {} });
@@ -126,7 +126,7 @@ describe("SAFE-34 changed() in a system's own run condition", () => {
 		);
 		w.ecs.startup();
 		w.frames(4);
-		expect(own.at).toEqual([0]);
+		expect(own.at).toEqual([0, 1, 2, 3]);
 	});
 
 	it("counts each fixed step as a run", () => {

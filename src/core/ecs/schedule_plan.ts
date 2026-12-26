@@ -19,6 +19,7 @@ export interface PhasePlan {
 	readonly sorted: (SystemDescriptor | undefined)[];
 	readonly slots: Int32Array;
 	readonly setMembers: ReadonlyMap<SystemSet, SetMembers>;
+	readonly routed: boolean;
 }
 
 export interface SystemNode {
@@ -30,6 +31,7 @@ export interface SystemNode {
 	sets: readonly SystemSet[];
 	seen: number[];
 	looks: number[];
+	hookWaits: boolean;
 }
 
 export interface SetMembers {
@@ -126,6 +128,9 @@ export function sortSystems(
 		for (let s = 0; s < node.sets.length; s++) {
 			const ord = orderingBySet.get(node.sets[s]);
 			if (ord === undefined) continue;
+			// contract: SYSTEM-2
+			if (ord.before.has(node.descriptor)) throw ownMemberError(node, s, "before", phase);
+			if (ord.after.has(node.descriptor)) throw ownMemberError(node, s, "after", phase);
 			resolveEdges(
 				node.descriptor,
 				ord.before,
@@ -209,6 +214,21 @@ function resolveEdges(
 		}
 		addDirectedEdge(source, target, direction, edges);
 	}
+}
+
+function ownMemberError(
+	{ descriptor, sets }: SystemNode,
+	s: number,
+	direction: "before" | "after",
+	phase: string
+): ECSError {
+	const [set, member] = [sets[s].name, nameOf(descriptor)];
+	return new ECSError(
+		ECS_ERROR.CIRCULAR_SYSTEM_DEPENDENCY,
+		`Circular system dependency detected in ${phase}: set \`${set}\` runs ${direction} \`${member}\`, ` +
+			`and \`${member}\` is in that set. Order the set against a system outside of it. To order ` +
+			`systems inside a set, use \`ordering\` of addSystems.`
+	);
 }
 
 const nameOf = (d: SystemDescriptor): string => d.name ?? `system_${d.id}`;

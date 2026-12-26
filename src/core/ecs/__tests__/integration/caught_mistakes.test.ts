@@ -228,7 +228,8 @@ describe("life cycle", () => {
 		"update() that would skip %s throws",
 		(work) => {
 			const { ecs, system } = build();
-			if (work === "onAdded") system({ fn: () => {}, onAdded: () => {} });
+			if (work === "onAdded")
+				ecs.addSystems(SCHEDULE.UPDATE, system({ fn: () => {}, onAdded: () => {} }));
 			else ecs.addSystems(SCHEDULE.POST_STARTUP, system({ fn: () => {} }));
 			expect(category(() => ecs.update(0))).toBe(ECS_ERROR.STARTUP_SKIPPED);
 			ecs.startup();
@@ -286,6 +287,33 @@ describe("a cursor over a dense component before the first at()", () => {
 		expect(() => {
 			cursor.early = 1;
 		}).toThrow();
+	});
+});
+
+describe("a sparse cursor before its first at()", () => {
+	const early = (how: "cursor" | "cursorRead") => {
+		const ecs = new ECS();
+		const Held = ecs.registerComponent({ v: "f64" }, { storage: "sparse" });
+		const first = ecs.spawn();
+		ecs.addComponent(first, Held, { v: 7 });
+		return { cursor: ecs[how](Held) as { v: number }, held: () => ecs.getField(first, Held, "v") };
+	};
+
+	// contract: REF-7
+	it.runIf(DEV).each(["cursor", "cursorRead"] as const)("of ecs.%s throws", (how) => {
+		const { cursor, held } = early(how);
+		expect(() => cursor.v).toThrow("before its first at(entity)");
+		expect(() => void (cursor.v = 9)).toThrow("before its first at(entity)");
+		expect(() => ({ ...cursor, v: cursor.v })).toThrow("before its first at(entity)");
+		expect(held()).toBe(7);
+	});
+
+	// contract: REF-7
+	it.runIf(!DEV).each(["cursor", "cursorRead"] as const)("of ecs.%s stands on no entity", (how) => {
+		const { cursor, held } = early(how);
+		expect(cursor.v).toBeUndefined();
+		cursor.v = 9;
+		expect(held()).toBe(7);
 	});
 });
 

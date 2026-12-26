@@ -93,12 +93,6 @@ PLUGIN-6:
     to: return buffer as SharedArrayBuffer;
 PLUGIN-7:
   - file: src/core/ecs/ecs.ts
-    from: "\t\t\t\t\tfault ??= { error };"
-    to: "\t\t\t\t\tthrow error;"
-  - file: src/core/ecs/ecs.ts
-    from: "\t\t\t\t\tfault ??= { error };"
-    to: "\t\t\t\t\tfault = { error };"
-  - file: src/core/ecs/ecs.ts
     from: settle[i](setTick);
     to: settle[i](this._store.advanceChangeTick());
   - file: src/core/ecs/ecs.ts
@@ -109,6 +103,24 @@ PLUGIN-7:
       			for (const hook of this._settleHooks) hook(this._store.changeTick);
       			this._schedule.runUpdate(this._ctx, dt);
       			this._store.simulating = false;
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      settle[i](setTick);
+      				} catch (error) {
+      					fault ??= { error };
+    to: |-
+      settle[i](setTick);
+      				} catch (error) {
+      					throw error;
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      settle[i](setTick);
+      				} catch (error) {
+      					fault ??= { error };
+    to: |-
+      settle[i](setTick);
+      				} catch (error) {
+      					fault = { error };
 PLUGIN-8:
   - file: src/core/ecs/plugin.ts
     from: '			throw worldOnly("a dispose hook");'
@@ -134,3 +146,29 @@ PLUGIN-9:
       UnionToIntersection<SurfaceOf<P[number]>> &
       	object;
     to: any;
+PLUGIN-10:
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      					this._ctx.flush();
+      				} catch (error) {
+      					fault = { error };
+    to: |-
+      					this._ctx.flush();
+      					for (const hook of settle) hook(this._store.advanceChangeTick());
+      				} catch (error) {
+      					fault = { error };
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      					this._ctx.flush();
+      				} catch (error) {
+      					fault = { error };
+    to: |-
+      				} catch (error) {
+      					fault = { error };
+  - file: src/core/ecs/ecs.ts
+    from: if (fault === null && settle.length !== 0) {
+    to: if (settle.length !== 0) {
+PLUGIN-11:
+  - file: src/core/ecs/store.ts
+    from: if (i >= 0) this._savers = this._savers.filter((_, at) => at !== i);
+    to: if (i >= 0) (this._savers as unknown[]).splice(i, 1);

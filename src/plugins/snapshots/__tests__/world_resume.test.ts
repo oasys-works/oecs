@@ -141,15 +141,19 @@ describe("resume framing + host-state serialization", () => {
 				{ archetypeId: 0, length: 0, enabledCount: 0 },
 				{ archetypeId: 2, length: 5, enabledCount: 4 }
 			],
-			clock: { nextTick: 43, accumulator: 1 / 3 }
+			clock: { nextTick: 43, accumulator: 1 / 3, nextStep: 7 }
 		};
 		const bytes = serializeHostState(hs);
 		expect(parseHostState(bytes)).toEqual(hs);
 
-		const old = parseHostState(bytes.slice(0, bytes.length - 12), false);
-		expect(old).toEqual({ ...hs, clock: { nextTick: 43, accumulator: 0 } });
+		const old = parseHostState(bytes.slice(0, bytes.length - 20), false);
+		expect(old).toEqual({ ...hs, clock: { nextTick: 43, accumulator: 0, nextStep: 0 } });
 		expect(() => parseHostState(bytes, false)).toThrow(ECSRestoreError);
-		expect(() => parseHostState(bytes.slice(0, bytes.length - 12))).toThrow(ECSRestoreError);
+		expect(() => parseHostState(bytes.slice(0, bytes.length - 20))).toThrow(ECSRestoreError);
+
+		const version5 = parseHostState(bytes.slice(0, bytes.length - 8), true, false);
+		expect(version5).toEqual({ ...hs, clock: { ...hs.clock, nextStep: 0 } });
+		expect(() => parseHostState(bytes.slice(0, bytes.length - 8))).toThrow(ECSRestoreError);
 	});
 
 	// contract: RESTORE-2
@@ -161,9 +165,24 @@ describe("resume framing + host-state serialization", () => {
 				entityAliveCount: 0,
 				freeIndices: [],
 				archetypeRows: [],
-				clock: { nextTick: 0, accumulator }
+				clock: { nextTick: 0, accumulator, nextStep: 0 }
 			});
 			expect(() => parseHostState(bytes)).toThrow(/not a time/);
+		}
+	});
+
+	// contract: RESTORE-2
+	it("refuses a number of fixed steps that is not a count", () => {
+		for (const nextStep of [NaN, -1, 0.5, Infinity, 2 ** 53]) {
+			const bytes = serializeHostState({
+				tick: 0,
+				entityHighWater: 0,
+				entityAliveCount: 0,
+				freeIndices: [],
+				archetypeRows: [],
+				clock: { nextTick: 0, accumulator: 0, nextStep }
+			});
+			expect(() => parseHostState(bytes)).toThrow(/not a count/);
 		}
 	});
 

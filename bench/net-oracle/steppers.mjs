@@ -38,6 +38,8 @@ const WITHIN = ["fixed", "update", "settle"];
 const BACK = "a pause and a play in one frame";
 const PART = "a step while a part of a step waits";
 const RETIMED = "a step after a change of the fixed timestep";
+const RESIZED = "a new step size while a part of a step waits";
+const SMALLER = "a new step size below the part that waits";
 const FIRST = "a first frame that takes the fixed timestep";
 const LIMITED = "a frame that maxDt limits";
 const LONG = "a step that is longer than maxDt";
@@ -244,12 +246,28 @@ class StepperRun {
 				stepper.maxDt = this.limit = op.dt;
 				return;
 			case "retime":
-				this.ecs.fixedTimestep = op.dt;
-				this.retimed = true;
+				this.retime(op.dt);
 				return;
 			default:
 				throw new Error(`no call ${op.op}`);
 		}
+	}
+
+	/** A new step size keeps the part of a step that waits. */
+	retime(size) {
+		const { ecs, stats } = this;
+		const alpha = this.part / ecs.fixedTimestep;
+		if (alpha > 0 && size !== ecs.fixedTimestep) stats.saw(size < this.part ? SMALLER : RESIZED);
+		ecs.fixedTimestep = size;
+		this.retimed = true;
+		stats.checks++;
+		if (Math.abs(ecs.fixedAlpha - alpha) > 1e-9)
+			differ(
+				"the part of a step after a new step size",
+				`fixedTimestep = ${size} made fixedAlpha ${ecs.fixedAlpha}, want ${alpha}`
+			);
+		// The rule does not fix the rounding, so the model takes what the engine has.
+		this.part = ecs._store.frameClock.accumulator;
 	}
 
 	step(count, dt, run) {
@@ -274,6 +292,8 @@ class StepperRun {
 		this.sizes();
 		stats.checks++;
 		const ran = this.fixedRuns - before;
+		if (ecs.fixedAlpha < 0 || ecs.fixedAlpha >= 1)
+			differ("fixedAlpha after an update", `it is ${ecs.fixedAlpha}`);
 		if (whole && ran !== count) {
 			differ("a step of another size", `${count} steps ran ${ran} fixed steps of ${fixedTimestep}`);
 		}
@@ -533,7 +553,7 @@ export const STEPPER_FAMILIES = {
 	sizes: {
 		seeds: 500,
 		make: lives({ sizes: true }),
-		needs: [PART, RETIMED, FIRST, LIMITED, LONG]
+		needs: [PART, RETIMED, RESIZED, SMALLER, FIRST, LIMITED, LONG]
 	},
 	brinks: { seeds: 200, make: lives({ sizes: true, brink: true }), needs: [NEARLY] },
 	faults: { seeds: 300, make: lives({ faults: true }), needs: [THROWN, REFUSED, STUCK, AGAIN] },

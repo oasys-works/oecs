@@ -54,7 +54,8 @@ export class ReplayWorld {
 		Object.assign(this, { pending: [], ring: [], drain: null, started: false });
 		Object.assign(this, { mood: false, whim: 0, boom: null, startup: [], turn: 0 });
 		const { deterministic } = made;
-		const plugins = [lib.relations(), lib.events(), lib.observers(), lib.snapshots()];
+		const plugins = [lib.relations(), lib.events(), lib.snapshots()];
+		if (!made.bare) plugins.push(lib.observers());
 		if (made.solid) plugins.push(lib.solid());
 		this.ecs = lib.ECS.create({
 			memory: { maxBytes: 4 << 20 },
@@ -208,6 +209,7 @@ export class ReplayWorld {
 		// Nothing writes Q in each update, so these two see a restore, which reports each value.
 		const changed = ecs.query(Q).changed(Q);
 		const access = { exclusive: true };
+		if (made.bare) return;
 		ecs.observe(P, { access, onAdd: () => this.at("add") });
 		ecs.observe(P, { access, granularity: "entity", onSet: () => this.at("set") });
 		ecs.observe(Q, { access, granularity: "entity", onSet: (_id, ctx) => count(ctx, "c", 1) });

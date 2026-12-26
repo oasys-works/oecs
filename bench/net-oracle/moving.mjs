@@ -44,6 +44,34 @@ export function layoutOf({ columnStore, _store: store }) {
 	return { table, out: index > columnStore.storeBase + columnStore.header.layoutDescriptorOff };
 }
 
+/** Where a compiled module finds the table and the counts in it, as the header of the ABI says. */
+const ABI = {
+	archetypes: 16,
+	table: 20,
+	rows: 20,
+	columns: 28,
+	enabled: 32,
+	first: 40,
+	column: 16
+};
+
+/** The rows and the enabled rows of each archetype with a column, as a compiled module reads
+ * them. An archetype without rows is left out. */
+export function countsOf({ columnStore }) {
+	const { buffer, storeBase, archetypes } = columnStore;
+	const view = new DataView(buffer, storeBase);
+	const read = (at) => view.getUint32(at, true);
+	const out = [];
+	let at = read(ABI.table);
+	for (let i = 0; i < archetypes.size; i++) {
+		const columns = read(at + ABI.columns);
+		const counts = [read(at + ABI.rows), read(at + ABI.enabled)];
+		if (columns > 0 && counts.some((n) => n > 0)) out.push(counts.join(" "));
+		at += ABI.first + columns * ABI.column;
+	}
+	return out;
+}
+
 /** The bytes of each part that the store uses: its header, the archetypes in the table, the slot
  * index, and every column. The room between them is free, and it can hold old columns. */
 export function liveBytes({ columnStore, _store: store }) {

@@ -136,6 +136,7 @@ interface ConditionAccess {
 	readonly name: string;
 	readonly reads?: readonly ComponentDef[];
 	readonly resourceReads?: readonly ResourceKey<any>[];
+	readonly relationReads?: readonly RelationDef[];
 	readonly domainReads?: readonly AccessDomain[];
 }
 
@@ -145,7 +146,12 @@ const conditionSetsCache = new WeakMap<ConditionAccess, AccessSets>();
 function computeConditionSets(cond: ConditionAccess): AccessSets {
 	const reads = new Set<number>();
 	const resourceReads = new Set<symbol>();
+	const relationReads = new Set<number>();
 	const domainReads = new Set<AccessDomain>();
+	// contract: ACCESS-15
+	if (cond.relationReads !== undefined) {
+		for (const relation of cond.relationReads) relationReads.add(relation as unknown as number);
+	}
 	if (cond.domainReads !== undefined) {
 		for (let i = 0; i < cond.domainReads.length; i++) domainReads.add(cond.domainReads[i]);
 	}
@@ -165,7 +171,7 @@ function computeConditionSets(cond: ConditionAccess): AccessSets {
 		canDespawn: false,
 		resourceReads,
 		resourceWrites: new Set<symbol>(),
-		relationReads: new Set<number>(),
+		relationReads,
 		relationWrites: new Set<number>(),
 		domainReads,
 		domainWrites: new Set<AccessDomain>()
@@ -320,6 +326,10 @@ class AccessCheck {
 
 	leaveOptionalScope(): void {
 		this._optionalScopes.pop();
+	}
+
+	inArchetypeLoop(): boolean {
+		return this._optionalScopes.length > 0;
 	}
 
 	// contract: ACCESS-11

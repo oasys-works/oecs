@@ -174,16 +174,6 @@ ROW-6:
     from: if (arch.isBufferBacked) arch.refreshViews(shrunk);
     to: void arch;
   - file: src/core/ecs/store.ts
-    from: |-
-      			const archs = this._archGraph.archetypes;
-      			for (let i = 0; i < archs.length; i++) {
-      				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
-    to: "\t\t\tconst archs = this._archGraph.archetypes;
-
-      \t\t\tfor (let i = 0; i < archs.length; i++) {
-
-      \t\t\t\t"
-  - file: src/core/ecs/store.ts
     from: for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
     to: ""
   - file: src/core/ecs/store.ts
@@ -193,19 +183,27 @@ ROW-6:
     to: |-
       const moved = resized
       			?
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (!extendResult.viewsPreserved) {
+      			const archs = this._archGraph.archetypes;
+      			for (let i = 0; i < archs.length; i++) {
+      				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
+    to: "if (!extendResult.viewsPreserved) {
+
+      \t\t\tconst archs = this._archGraph.archetypes;
+
+      \t\t\tfor (let i = 0; i < archs.length; i++) {
+
+      \t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |
+      		for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
+    to: ""
 ROW-7:
   - file: src/core/ecs/archetype.ts
     from: if (need <= this._colCap) {
     to: if (false) {
-  - file: src/core/ecs/store.ts
-    from: |-
-      				newRowCapacity: (a.id as number) === archId ? newCapacity : sa.rowCapacity,
-      				// contract: STORE-16, ROW-7
-      				rowCount: a.hasColumns ? a.length : 0
-    to: |-
-      				newRowCapacity: (a.id as number) === archId ? newCapacity : sa.rowCapacity,
-      				// contract: STORE-16, ROW-7
-      				rowCount: a.length
   - file: src/core/ecs/store.ts
     from: "\t\t\t\ta.hasColumns ? a.length : 0"
     to: "\t\t\t\ta.length"
@@ -222,7 +220,11 @@ ROW-7:
       				// contract: STORE-16, ROW-7
       				rowCount: a.length
   - file: src/core/ecs/store.ts
-    from: "!arch.hasColumns || "
+    from: "rowCount: a.hasColumns ? a.length : 0"
+    to: "rowCount: a.length"
+  - file: src/core/ecs/store.ts
+    from: |
+      				arch.hasColumns &&
     to: ""
 ROW-8:
   - file: src/core/ecs/row_kinds.ts
@@ -279,9 +281,6 @@ ROW-11:
     to: ""
   - file: src/core/ecs/archetype.ts
     from: if (DEV && this.iterDepth > 0) throw structuralMidWalkError("enable");
-    to: ""
-  - file: src/core/ecs/archetype.ts
-    from: if (DEV && this.iterDepth > 0) throw structuralMidWalkError("removeRow");
     to: ""
   - file: src/core/ecs/archetype.ts
     from: |-
@@ -409,3 +408,21 @@ ROW-11:
       							arch.iterDepth += 0;
       							try {
       								cb(allRowsOf(arch)
+  - file: src/core/ecs/store.ts
+    from: if (arch.iterDepth > 0) throw
+    to: if (arch.iterDepth >= 0) throw
+  - file: src/core/ecs/walk_guard.ts
+    from: if (arch !== undefined) arch.iterDepth--;
+    to: ""
+  - file: src/core/ecs/walk_guard.ts
+    from: if (arch !== undefined) arch.iterDepth++;
+    to: ""
+  - file: src/core/ecs/walk_guard.ts
+    from: for (const arch of archs) arch!.iterDepth++;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchAddComponent");
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchRemoveComponent");
+    to: ""

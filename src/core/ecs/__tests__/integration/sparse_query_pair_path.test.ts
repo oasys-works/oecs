@@ -4,7 +4,9 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { DEV } from "../../../../dev_flag";
 import { ECS } from "../../ecs";
+import { ECS_ERROR } from "../../utils/error";
 import type { EntityID } from "../../entity";
 
 type Walkable = { forEachEntity(cb: (e: EntityID) => void): void };
@@ -139,6 +141,19 @@ describe("sparse walk, one or two sparse requires", () => {
 			});
 			return seen;
 		};
-		expect(run(false)).toEqual(run(true));
+		if (!DEV) {
+			expect(run(false)).toEqual(run(true));
+			return;
+		}
+		const refused = expect.objectContaining({ category: ECS_ERROR.STRUCTURAL_DURING_ITERATION });
+		for (const general of [false, true]) {
+			let thrown: unknown;
+			try {
+				run(general);
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toEqual(refused);
+		}
 	});
 });

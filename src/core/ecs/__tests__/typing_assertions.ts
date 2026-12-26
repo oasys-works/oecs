@@ -545,6 +545,16 @@ function readOnlyColumnAssertions(maybe: EntityID | undefined, M: RelationDef<"m
 		cols.mut(Pos).x[0] = 1;
 		// @ts-expect-error, `read` gives columns that no code may write
 		cols.read(Pos).x[0] = 1;
+		const ticks = cols.ticksRead(Pos);
+		void (ticks[0] > cols.since && ticks.length);
+		cols.ticksMut(Pos)[0] = cols.tick;
+		cols.ticksMut(Pos).fill(cols.tick);
+		// @ts-expect-error, `ticksRead` gives ticks that no code may write
+		ticks[0] = 1;
+		// @ts-expect-error, and no method of them writes
+		ticks.fill(1);
+		// @ts-expect-error, also not into a part of them
+		ticks.subarray(0, 1)[0] = 1;
 	});
 	world.relations.remove(e, M);
 	world.relations.remove(e, M, e);

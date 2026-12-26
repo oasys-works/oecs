@@ -272,7 +272,9 @@ const ORDER_NEEDS = [
 	SAW.reopened,
 	SAW.stopped,
 	SAW.beat,
-	SAW.reborn
+	SAW.reborn,
+	SAW.greeted,
+	SAW.held
 ];
 const CONFIG_NEEDS = [
 	SAW.backend,
@@ -283,7 +285,16 @@ const CONFIG_NEEDS = [
 	SAW.reborn,
 	SAW.ended
 ];
-const INSIDE_NEEDS = [SAW.self, SAW.behind, SAW.ahead, SAW.came, SAW.joined, SAW.added];
+const INSIDE_NEEDS = [
+	SAW.self,
+	SAW.behind,
+	SAW.ahead,
+	SAW.came,
+	SAW.joined,
+	SAW.added,
+	SAW.greeted,
+	SAW.missed
+];
 
 export const SYSTEM_FAMILIES = {
 	lives: {

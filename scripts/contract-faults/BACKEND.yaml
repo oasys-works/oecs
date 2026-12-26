@@ -9,7 +9,7 @@ BACKEND-1:
     from: "const handle = backend !== null ? desc.backendHandle : undefined;"
     to: const handle = undefined as typeof desc.backendHandle;
   - file: src/core/ecs/schedule.ts
-    from: const routed = backend !== null || route !== null;
+    from: const routed = plan.routed;
     to: |-
       const routed = true;
       		if (sorted.some((x) => x?.backendHandle !== undefined) && backend === null) return;
@@ -18,11 +18,6 @@ BACKEND-2:
     from: |
       							ctx.publishRowCounts();
     to: ""
-  - file: src/core/ecs/system_context.ts
-    from: |-
-      this._store.flushDestroys();
-      		this._store.publishRowCounts();
-    to: this._store.flushDestroys();
   - file: src/core/ecs/ecs.ts
     from: |
       			this._store.publishRowCounts();
@@ -72,27 +67,47 @@ BACKEND-2:
       		if (removedRow) {
       			this._rowCountsDirty = true;
     to: "\t\tif (removedRow) {\n\t\t\t"
-BACKEND-3:
-  - file: src/core/ecs/schedule.ts
-    from: ctx["_store"].notePass(desc.writes, run);
+  - file: src/core/ecs/system_context.ts
+    from: |
+      		store.publishRowCounts();
     to: ""
-  - file: src/core/ecs/schedule.ts
+  - file: src/core/ecs/store.ts
     from: |-
-      backend!.run(handle, deltaTime, frameTick);
-      							} finally {
-    to: |-
-      backend!.run(handle, deltaTime, frameTick);
-      							} catch (error) {
-      								throw error;
-      							}
-      							{
+      		this._rowCountsDirty = true;
+      		this._refreshEntityIndexViews();
+    to: "\t\tthis._refreshEntityIndexViews();"
+BACKEND-3:
   - file: src/core/ecs/store.ts
     from: if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
     to: void arch;
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      if (desc.backendHandle !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick);
+      						else if (desc.parallel !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick, desc.passQuery);
+    to: |-
+      if (desc.backendHandle !== undefined)
+      							void 0;
+      						else if (desc.parallel !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick, desc.passQuery);
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      					} finally {
+      						// contract: BACKEND-3, WORKER-24
+      						if (desc.backendHandle !== undefined)
+    to: |-
+      					} catch (error) {
+      						throw error;
+      					}
+      					{
+      						if (desc.backendHandle !== undefined)
+  - file: src/core/ecs/schedule.ts
+    from: |
+      if (desc.backendHandle !== undefined)
+    to: |
+      if (desc.backendHandle !== undefined && backend !== null)
 BACKEND-4:
-  - file: src/core/ecs/ecs.ts
-    from: subs[i].setLayout(memory.storeBase);
-    to: void subs[i];
   - file: src/core/ecs/ecs.ts
     from: |
       		listener.setLayout(this._memory.storeBase);
@@ -100,6 +115,16 @@ BACKEND-4:
   - file: src/core/ecs/ecs.ts
     from: const unsubscribeLayout = this.subscribeLayout(backend);
     to: const unsubscribeLayout = () => {};
+  - file: src/core/ecs/ecs.ts
+    from: subs[i].listener?.setLayout(memory.storeBase);
+    to: void subs[i];
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			entry.listener = null;
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: this._layoutSubscribers = this._layoutSubscribers.filter((each) => each !== entry);
+    to: (this._layoutSubscribers as unknown[]).splice(this._layoutSubscribers.indexOf(entry), 1);
 BACKEND-5:
   - file: src/core/ecs/ecs.ts
     from: if (this._backend === backend) {

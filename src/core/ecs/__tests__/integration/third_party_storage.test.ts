@@ -465,7 +465,7 @@ describe("the world snapshot carries a plugin store", () => {
 
 	it("reads a legacy frame as one with no store, and refuses it where a store needs a section", () => {
 		// A world with no store writes an empty storage section. Cut the last three
-		// header words, their sections and the clock to get the frame the version 1 build wrote.
+		// header words, their sections and the clocks to get the frame the version 1 build wrote.
 		const bare = ECS.create({ deterministic: true, plugins: [snapshots()] });
 		const Tag = bare.registerComponent({ v: "i32" }, { name: "Tag" });
 		bare.spawnBundle(Tag({ v: 3 }));
@@ -473,7 +473,7 @@ describe("the world snapshot carries a plugin store", () => {
 		const now = bare.snapshots.capture();
 		const view = new DataView(now.buffer);
 		const tailLen = view.getUint32(20, true) + view.getUint32(24, true) + view.getUint32(28, true);
-		const clockLen = 12;
+		const clockLen = 20;
 		const body = now.subarray(32, now.length - tailLen - clockLen);
 		const v1 = new Uint8Array(20 + body.length);
 		v1.set(now.subarray(0, 20));

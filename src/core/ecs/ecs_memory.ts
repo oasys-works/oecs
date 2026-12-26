@@ -133,8 +133,8 @@ export interface ECSMemoryOptions {
 	readonly entities?: number;
 	/** Expected archetypes that hold most of the entities. An archetype starts
 	 * with `DEFAULT_COLUMN_CAPACITY` rows at most. The first ones that outgrow
-	 * them, up to this number, each get an equal share of the entities. Needs
-	 * `entities`. Default `BUDGET_DEFAULT_ARCHETYPES`. */
+	 * them, up to this number, each get an equal share of the entities, or
+	 * double when the share doesn't fit. Needs `entities`. Default `BUDGET_DEFAULT_ARCHETYPES`. */
 	readonly archetypes?: number;
 	/** Byte ceiling of every backing, counted from its byte 0, with hard-ceiling
 	 * semantics and no grow-beyond fallback. At most 2 GiB. Default 2 GiB, or
@@ -315,8 +315,9 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 				`memory.entities=${entities} exceeds the EntityID index space (1<<20 = ${1 << 20})`
 			);
 		}
-		const share = clamp(ceilPow2(Math.ceil(entities / archetypes)), 64, 1 << 20);
-		columnCapacity = pinnedColumns ?? Math.min(share, DEFAULT_COLUMN_CAPACITY);
+		const share = Math.ceil(entities / archetypes);
+		const first = Math.max(64, ceilPow2(share));
+		columnCapacity = pinnedColumns ?? Math.min(first, DEFAULT_COLUMN_CAPACITY);
 		// contract: MEMORY-9
 		if (columnCapacity < share && pinnedColumns === undefined)
 			columnShare = { rows: share, archetypes };
@@ -327,7 +328,7 @@ export function resolveECSMemory(opts?: ECSMemoryOptions): ResolvedECSMemory {
 				? `columnCapacity = ${columnCapacity} (pinned)`
 				: columnShare === null
 					? `columnCapacity = pow2(${entities}/${archetypes} per archetype) = ${columnCapacity}`
-					: `columnCapacity = ${columnCapacity} (default), and pow2(${entities}/${archetypes} per archetype) = ${share} for the first ${archetypes} archetypes that outgrow it`,
+					: `columnCapacity = ${columnCapacity} (default), and ${entities}/${archetypes} per archetype = ${share} for the first ${archetypes} archetypes that outgrow it`,
 			`entityIndex = pow2(2 × ${entities}) = ${entityIndexCapacity} slots × ${ENTITY_INDEX_BYTES_PER_SLOT} B = ${fmtBytes(entityIndexCapacity * ENTITY_INDEX_BYTES_PER_SLOT)}`
 		);
 	} else {

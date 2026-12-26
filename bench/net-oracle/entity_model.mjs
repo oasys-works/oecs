@@ -326,7 +326,9 @@ export function showOp(op) {
 		case "load":
 			return `load the save of a world that ran [${op.ops.map(showOp).join("; ")}]`;
 		case "fill":
-			return `make an archetype that leaves about ${op.left} bytes for the descriptors of new ones`;
+			return op.left < 0
+				? "make an archetype that finds no room for its descriptor, so the store moves"
+				: `make an archetype that leaves about ${op.left} bytes for the descriptors of new ones`;
 		case "touch":
 			return `write ${op.value} to x of every row of A, through its columns`;
 		case "outside":

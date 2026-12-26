@@ -4,10 +4,12 @@
  *
  * A layer gives `families`, `attempt`, `cutsOf` and `show`. A family gives its `seeds`, its
  * `make`, and the rare states that its histories must reach: `needs` in both builds,
- * `devNeeds` and `prodNeeds` in one of them.
+ * `devNeeds` and `prodNeeds` in one of them. A family with a world of its own brings its own
+ * `attempt`, `cutsOf` and `show`.
  */
 import { Divergence } from "./driver.mjs";
 import { asDifference, smaller } from "./entities.mjs";
+import { rng } from "./spec.mjs";
 
 export class Stats {
 	constructor(dev) {
@@ -21,7 +23,7 @@ export class Stats {
 
 function outcome(layer, lib, family, made, stats) {
 	try {
-		layer.attempt(lib, made, stats, family);
+		(layer.families[family].attempt ?? layer.attempt)(lib, made, stats, family);
 		return null;
 	} catch (err) {
 		return asDifference(err);
@@ -45,7 +47,7 @@ export function runLayer(layer, lib, options = {}) {
 	const failures = [];
 	let cases = 0;
 	for (const family of families) {
-		const { seeds, make } = layer.families[family];
+		const { seeds, make, cutsOf = layer.cutsOf, show = layer.show } = layer.families[family];
 		const count = Math.ceil(seeds * (soak ? 20 : scale));
 		const list = seed === null ? Array.from({ length: count }, (_, i) => i + 1) : [seed];
 		const stats = new Stats(dev);
@@ -59,8 +61,8 @@ export function runLayer(layer, lib, options = {}) {
 			failure = { family, seed: s, error, small: null };
 			if (!quick) {
 				const again = (copy) => outcome(layer, lib, family, copy, new Stats(dev));
-				const small = smaller(made, error, again, { ...options, cutsOf: layer.cutsOf });
-				failure.small = layer.show(small.made);
+				const small = smaller(made, error, again, { ...options, cutsOf });
+				failure.small = show(small.made);
 				failure.smallError = small.error;
 			}
 			break;
@@ -91,4 +93,43 @@ export function* partsOf(list, least = 0) {
 		if (list.length - size < least) continue;
 		for (let at = 0; at < list.length; at += size) yield () => list.splice(at, size);
 	}
+}
+
+export const chance = (rand, p) => rand() < p;
+export const upTo = (rand, n) => Math.floor(rand() * n);
+export const times = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+
+const inline = (value) =>
+	JSON.stringify(value)
+		.replace(/"([a-zA-Z]\w*)":/g, "$1: ")
+		.replace(/,(?=\S)/g, ", ");
+
+/** Every list inside `value`, the outer ones first. */
+function* listsIn(value) {
+	if (typeof value !== "object" || value === null) return;
+	if (Array.isArray(value)) yield value;
+	for (const one of Object.values(value)) yield* listsIn(one);
+}
+
+/**
+ * A family whose case is plain data: options, and lists of steps. A cut takes steps out of any
+ * list, and the text of a case is its data. `play` runs one case, and `fixed` names the lists
+ * that a cut leaves alone.
+ */
+export function plainFamily({ make, play, salt, fixed = [], ...rest }) {
+	return {
+		...rest,
+		make: (seed) => make(rng((Math.imul(seed, 7919) ^ salt) >>> 0), seed),
+		attempt: play,
+		*cutsOf(made) {
+			const kept = new Set(fixed.map((name) => made[name]));
+			for (const list of listsIn(made)) if (!kept.has(list)) yield* partsOf(list);
+		},
+		show: (made) =>
+			Object.entries(made).flatMap(([name, value]) =>
+				Array.isArray(value) && value.length > 0
+					? [`${name}:`, ...value.map((one) => `  ${inline(one)}`)]
+					: [`${name}: ${inline(value)}`]
+			)
+	};
 }

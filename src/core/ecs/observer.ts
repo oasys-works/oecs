@@ -10,6 +10,7 @@ import type { ArchetypeView } from "./archetype_types";
 import type { ChangeFeed } from "./change_feed";
 import type { EntityID, StoredEntity } from "./entity";
 import type { FrameTraceSink } from "./frame_trace";
+import type { Heard, ReaderPosition } from "./heard";
 import type { SystemContext } from "./system_context";
 import type { SystemAccessDeclaration, SystemDescriptor } from "./system";
 
@@ -18,6 +19,11 @@ export interface ObserverHost extends ChangeFeed {
 	simulating: boolean;
 	reportsSet(cid: number, eid: EntityID): boolean;
 	reportsSparseSet(sid: number, eid: EntityID): boolean;
+	heard: Heard | null;
+	beginRun(): void;
+	openHeardFlush(): Heard | null;
+	closeHeardFlush(heard: Heard): void;
+	endRun(end: number, reader: ReaderPosition): number;
 }
 
 export interface ObserverHooks {
@@ -40,7 +46,7 @@ interface ObserverConfigBase {
 	onRemove?: RemoveObserverFn;
 	onDisable?: ObserverFn;
 	onEnable?: ObserverFn;
-	access?: Partial<SystemAccessDeclaration>;
+	access?: Partial<SystemAccessDeclaration> & { readonly exclusive?: boolean };
 	yieldExisting?: boolean;
 	name?: string;
 }

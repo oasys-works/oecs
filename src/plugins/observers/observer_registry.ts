@@ -17,6 +17,7 @@ import {
 import type { EntityID } from "../../core/ecs/entity";
 import type { ObserverOp } from "../../core/ecs/frame_trace";
 import type { SystemContext } from "../../core/ecs/system_context";
+import type { Heard } from "../../core/ecs/heard";
 import type { DrainResult, StructuralObserverEvents } from "../../core/ecs/store";
 import {
 	_INTERNAL_EMPTY_ACCESS,
@@ -81,8 +82,16 @@ interface SparseSetEntry {
 	disposed: boolean;
 }
 
-// contract: OBSERVER-11
-function synthDescriptor(name: string, access: Partial<SystemAccessDeclaration>): SystemDescriptor {
+interface Faults {
+	readonly fault: { error: unknown } | null;
+	readonly count: number;
+}
+
+function synthDescriptor(
+	name: string,
+	access: NonNullable<ObserverConfig["access"]>
+): SystemDescriptor {
+	// contract: OBSERVER-11
 	const merged: Record<string, unknown> = {};
 	for (const term of Object.keys(_INTERNAL_EMPTY_ACCESS) as (keyof SystemAccessDeclaration)[]) {
 		const value = access[term] ?? _INTERNAL_EMPTY_ACCESS[term];
@@ -90,7 +99,7 @@ function synthDescriptor(name: string, access: Partial<SystemAccessDeclaration>)
 	}
 	return Object.freeze({
 		...(merged as unknown as SystemAccessDeclaration),
-		exclusive: (access as Partial<SystemDescriptor>).exclusive,
+		exclusive: access.exclusive,
 		id: asSystemId(nextObserverId++),
 		name,
 		fn: noopSystem
@@ -178,6 +187,7 @@ export class ObserverRegistry implements ObserverHooks {
 	private _fault: { error: unknown } | null = null;
 	private _faultCount = 0;
 	private _fired = false;
+	private _flush: Heard | null | undefined = undefined;
 
 	constructor(
 		private readonly _store: ObserverHost,
@@ -201,7 +211,9 @@ export class ObserverRegistry implements ObserverHooks {
 		const position = (entry: ObserverEntry | SparseSetEntry, component: string): EventPosition => ({
 			// contract: OBSERVER-15
 			key: `${component} ${entry.descriptor.name}`,
-			tick: entry.lastRunTick,
+			get tick() {
+				return entry.lastRunTick;
+			},
 			put: (tick) => void (entry.lastRunTick = tick)
 		});
 		return [
@@ -347,6 +359,7 @@ export class ObserverRegistry implements ObserverHooks {
 			if (entry.disposed) return;
 			// contract: OBSERVER-4
 			entry.disposed = true;
+			entry.lastRunTick = -1;
 			this._sparseEntries = this._sparseEntries.filter((other) => other !== entry);
 			let left = false;
 			for (let k = 0; k < this._sparseEntries.length; k++)
@@ -368,6 +381,7 @@ export class ObserverRegistry implements ObserverHooks {
 		if (entry.disposed) return;
 		// contract: OBSERVER-4
 		entry.disposed = true;
+		entry.lastRunTick = -1;
 		const i = this._entries.indexOf(entry);
 		if (i >= 0) this._entries.splice(i, 1);
 		const bucket = this._byCid.get(entry.cid);
@@ -445,6 +459,8 @@ export class ObserverRegistry implements ObserverHooks {
 		const { simulating } = this._store;
 		// contract: COMMAND-21
 		this._store.simulating = true;
+		const outer = this._openFaults();
+		this._flush = undefined;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
 			if (obs.disposed) continue;
@@ -478,6 +494,7 @@ export class ObserverRegistry implements ObserverHooks {
 			// contract: OBSERVER-7
 			this._ctx.lastRunTick = callerTick;
 		}
+		if (this._flush) this._store.closeHeardFlush(this._flush);
 		this._store.simulating = simulating;
 		if (DEV && prev !== null) accessCheck.enter(prev);
 
@@ -486,14 +503,21 @@ export class ObserverRegistry implements ObserverHooks {
 		this._clearBuckets(this._disBuckets);
 		this._clearBuckets(this._enaBuckets);
 		// contract: DEFER-16
-		this._throwFault();
+		this._throwFault(outer);
 	}
 
 	// contract: OBSERVER-6
-	private _closeRun(obs: { lastRunTick: number }, ok: boolean): number {
-		const tick = this._ctx.advanceChangeTick() - 1;
-		if (ok) obs.lastRunTick = tick;
+	private _closeRun(obs: { lastRunTick: number; disposed: boolean }, ok: boolean): number {
+		const tick = this._store.endRun(this._ctx.advanceChangeTick() - 1, obs);
+		if (ok && !obs.disposed) obs.lastRunTick = tick;
 		return tick;
+	}
+
+	// contract: DEFER-16
+	private _openFaults(): Faults {
+		const outer = { fault: this._fault, count: this._faultCount };
+		this._fault = null;
+		return outer;
 	}
 
 	// contract: DEFER-16, OBSERVER-5
@@ -502,15 +526,16 @@ export class ObserverRegistry implements ObserverHooks {
 		this._fault ??= { error };
 	}
 
-	private _throwFault(): void {
+	private _throwFault(outer: Faults): void {
 		const fault = this._fault;
-		if (fault === null) return;
-		this._fault = null;
-		throw fault.error;
+		this._fault = outer.fault;
+		this._faultCount = outer.count;
+		if (fault !== null) throw fault.error;
 	}
 
 	private _fireEach(obs: ObserverEntry, fn: ObserverFn, eids: number[], op: ObserverOp): void {
 		this._fired = true;
+		if (this._flush === undefined) this._flush = this._store.openHeardFlush();
 		const config = obs.config;
 		// contract: OBSERVER-2
 		this._radixOut = radixSortByIndex(eids, this._radixOut, this._radixC0, this._radixC1);
@@ -570,9 +595,11 @@ export class ObserverRegistry implements ObserverHooks {
 		// contract: OBSERVER-4
 		const sparse = this._sparseEntries;
 		const drained = this._setDrainCache;
-		const { simulating } = this._store;
+		const { simulating, heard } = this._store;
 		// contract: COMMAND-21
 		this._store.simulating = true;
+		this._store.heard = null;
+		const outer = this._openFaults();
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
 			if (obs.disposed) continue;
@@ -591,9 +618,10 @@ export class ObserverRegistry implements ObserverHooks {
 			cache.clear();
 		}
 		this._store.simulating = simulating;
+		this._store.heard = heard;
 		if (DEV && prev !== null) accessCheck.enter(prev);
 		// contract: OBSERVER-5
-		this._throwFault();
+		this._throwFault(outer);
 	}
 
 	private _dispatchSparseSet(
@@ -615,6 +643,7 @@ export class ObserverRegistry implements ObserverHooks {
 		const faults = this._faultCount;
 		// contract: OBSERVER-6
 		this._ctx.lastRunTick = obs.lastRunTick;
+		this._store.beginRun();
 		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
@@ -669,6 +698,7 @@ export class ObserverRegistry implements ObserverHooks {
 		const faults = this._faultCount;
 		// contract: OBSERVER-6
 		this._ctx.lastRunTick = obs.lastRunTick;
+		this._store.beginRun();
 		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
@@ -716,12 +746,13 @@ export class ObserverRegistry implements ObserverHooks {
 		const faults = this._faultCount;
 		// contract: OBSERVER-6
 		this._ctx.lastRunTick = obs.lastRunTick;
+		this._store.beginRun();
 		let ran = false;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			this._store.forEachChangedArchetype(obs.cid, baseline, (arch) => {
-				// contract: OBSERVER-4
-				if (obs.disposed) return;
+				// contract: OBSERVER-4, OBSERVER-17
+				if (obs.disposed || arch.entityCount === 0) return;
 				ran = true;
 				try {
 					// contract: OBSERVER-12
@@ -754,17 +785,24 @@ export class ObserverRegistry implements ObserverHooks {
 		// contract: OBSERVER-6
 		this._ctx.lastRunTick = obs.lastRunTick;
 		let ok = false;
-		const { simulating } = this._store;
+		const { simulating, heard: running } = this._store;
+		const heard = this._store.openHeardFlush();
+		this._store.beginRun();
 		// contract: COMMAND-21
 		this._store.simulating = true;
+		this._store.heard = null;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
-			for (let i = 0; i < eids.length; i++)
-				// contract: OBSERVER-12
-				fn.call(obs.config, unsafeCast<EntityID>(eids[i]), this._ctx);
+			for (let i = 0; i < eids.length; i++) {
+				const eid = unsafeCast<EntityID>(eids[i]);
+				// contract: OBSERVER-12, OBSERVER-14
+				if (this._store.reportsSet(obs.cid, eid)) fn.call(obs.config, eid, this._ctx);
+			}
 			ok = true;
 		} finally {
 			this._closeRun(obs, ok);
+			if (heard !== null) this._store.closeHeardFlush(heard);
+			else this._store.heard = running;
 			// contract: OBSERVER-7
 			this._ctx.lastRunTick = callerTick;
 			this._store.simulating = simulating;

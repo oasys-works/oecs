@@ -38,7 +38,7 @@ const F64 = 8;
 export function serializeHostState(hs: HostState): Uint8Array {
 	const freeCount = hs.freeIndices.length;
 	const archCount = hs.archetypeRows.length;
-	const bytes = U32 * (3 + 1 + freeCount + 1 + archCount * 3 + 1) + F64;
+	const bytes = U32 * (3 + 1 + freeCount + 1 + archCount * 3 + 1) + 2 * F64;
 	const out = new Uint8Array(bytes);
 	const view = new DataView(out.buffer);
 	let off = 0;
@@ -60,10 +60,11 @@ export function serializeHostState(hs: HostState): Uint8Array {
 	}
 	put(hs.clock.nextTick);
 	view.setFloat64(off, hs.clock.accumulator, true);
+	view.setFloat64(off + F64, hs.clock.nextStep, true);
 	return out;
 }
 
-export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
+export function parseHostState(bytes: Uint8Array, hasClock = true, hasSteps = hasClock): HostState {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const end = bytes.byteLength;
 	let off = 0;
@@ -84,9 +85,13 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 	const entityHighWater = get();
 	const entityAliveCount = get();
 	const freeCount = get();
+	// contract: RESTORE-17
+	need(freeCount * U32);
 	const freeIndices = new Array<number>(freeCount);
 	for (let i = 0; i < freeCount; i++) freeIndices[i] = get();
 	const archCount = get();
+	// contract: RESTORE-17
+	need(archCount * 3 * U32);
 	const archetypeRows = new Array<ArchetypeRowState>(archCount);
 	for (let i = 0; i < archCount; i++) {
 		const archetypeId = get();
@@ -94,7 +99,7 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 		const enabledCount = get();
 		archetypeRows[i] = { archetypeId, length, enabledCount };
 	}
-	const clock = { nextTick: tick + 1, accumulator: 0 };
+	const clock = { nextTick: tick + 1, accumulator: 0, nextStep: 0 };
 	// contract: SAVE-5
 	if (hasClock) {
 		clock.nextTick = get();
@@ -105,6 +110,18 @@ export function parseHostState(bytes: Uint8Array, hasClock = true): HostState {
 		if (!(clock.accumulator >= 0) || clock.accumulator === Infinity) {
 			throw new ECSRestoreError(
 				`host-state holds an accumulator of ${clock.accumulator}, which is not a time`
+			);
+		}
+	}
+	// contract: SAVE-5
+	if (hasSteps) {
+		need(F64);
+		clock.nextStep = view.getFloat64(off, true);
+		off += F64;
+		// contract: RESTORE-2
+		if (!Number.isSafeInteger(clock.nextStep) || clock.nextStep < 0) {
+			throw new ECSRestoreError(
+				`host-state holds ${clock.nextStep} fixed steps, which is not a count`
 			);
 		}
 	}
@@ -144,6 +161,7 @@ export const LEGACY_ECS_SNAPSHOT_VERSION = 1;
 export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
 export const ORDERLESS_ECS_SNAPSHOT_VERSION = 3;
 export const EVENTLESS_ECS_SNAPSHOT_VERSION = 4;
+export const STEPLESS_ECS_SNAPSHOT_VERSION = 5;
 
 export interface WorldSnapshotSections {
 	readonly dense: Uint8Array;
@@ -153,6 +171,7 @@ export interface WorldSnapshotSections {
 	readonly order: Uint8Array | null;
 	readonly events: Uint8Array | null;
 	readonly hasClock: boolean;
+	readonly hasSteps: boolean;
 }
 
 export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
@@ -175,6 +194,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const version = view.getUint32(4, true);
 	if (
 		version !== ECS_SNAPSHOT_VERSION &&
+		version !== STEPLESS_ECS_SNAPSHOT_VERSION &&
 		version !== EVENTLESS_ECS_SNAPSHOT_VERSION &&
 		version !== ORDERLESS_ECS_SNAPSHOT_VERSION &&
 		version !== CLOCKLESS_ECS_SNAPSHOT_VERSION &&
@@ -229,7 +249,8 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 		storage,
 		order,
 		events,
-		hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION
+		hasClock: version > CLOCKLESS_ECS_SNAPSHOT_VERSION,
+		hasSteps: version > STEPLESS_ECS_SNAPSHOT_VERSION
 	};
 }
 
@@ -239,8 +260,8 @@ export interface StorageSection {
 }
 
 const utf8Encoder = new TextEncoder();
-// contract: RESTORE-2
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+// contract: EVENT-21, RESTORE-2
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function serializeStorageSections(sections: readonly StorageSection[]): Uint8Array {
 	const names = sections.map((s) => utf8Encoder.encode(s.name));

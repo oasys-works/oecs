@@ -82,10 +82,6 @@ OBSERVER-4:
       				try {
       					while (i < n || j < m) {
   - file: src/plugins/observers/observer_registry.ts
-    from: |
-      				if (obs.disposed) return;
-    to: ""
-  - file: src/plugins/observers/observer_registry.ts
     from: |-
       		this._topo = null;
       		const dispose
@@ -121,10 +117,19 @@ OBSERVER-4:
       		// contract: OBSERVER-4
       		entry.disposed = true;
     to: "\t\tif (entry.disposed) return;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: if (obs.disposed || arch.entityCount === 0) return;
+    to: if (arch.entityCount === 0) return;
 OBSERVER-5:
   - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._fault ??= { error };"
+    to: "\t\tif (!this._store.simulating || this._fired || true) throw error;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._fault ??= { error };"
+    to: "\t\tthis._fault = { error };"
+  - file: src/plugins/observers/observer_registry.ts
     from: |-
-      		this._throwFault();
+      		this._throwFault(outer);
       	}
 
       	private _dispatchSparseSet
@@ -132,19 +137,7 @@ OBSERVER-5:
       	}
 
       	private _dispatchSparseSet
-  - file: src/plugins/observers/observer_registry.ts
-    from: "\t\tthis._fault ??= { error };"
-    to: "\t\tif (!this._store.simulating || this._fired || true) throw error;"
-  - file: src/plugins/observers/observer_registry.ts
-    from: "\t\tthis._fault ??= { error };"
-    to: "\t\tthis._fault = { error };"
 OBSERVER-6:
-  - file: src/plugins/observers/observer_registry.ts
-    from: "\t\tif (ok) obs.lastRunTick = tick;"
-    to: "\t\tobs.lastRunTick = tick;"
-  - file: src/plugins/observers/observer_registry.ts
-    from: "\t\tconst tick = this._ctx.advanceChangeTick() - 1;"
-    to: "\t\tconst tick = this._ctx.advanceChangeTick();"
   - file: src/plugins/observers/observer_registry.ts
     from: |-
       			this._ctx.lastRunTick = obs.lastRunTick;
@@ -164,6 +157,18 @@ OBSERVER-6:
       			for (const [entry, tick] of runs) entry.lastRunTick = tick;
     to: |
       			void runs;
+  - file: src/plugins/observers/observer_registry.ts
+    from: if (ok && !obs.disposed) obs.lastRunTick = tick;
+    to: if (!obs.disposed) obs.lastRunTick = tick;
+  - file: src/plugins/observers/observer_registry.ts
+    from: this._store.endRun(this._ctx.advanceChangeTick() - 1, obs)
+    to: this._store.endRun(this._ctx.advanceChangeTick(), obs)
+  - file: src/plugins/observers/observer_registry.ts
+    from: const tick = this._store.endRun(this._ctx.advanceChangeTick() - 1, obs);
+    to: |-
+      const now = this._ctx.advanceChangeTick() - 1;
+      		this._store.endRun(now, obs);
+      		const tick = now;
 OBSERVER-7:
   - file: src/plugins/observers/observer_registry.ts
     from: |-
@@ -195,21 +200,20 @@ OBSERVER-9:
     to: "\t\tif (ran) obs.lastSetTick = this._closeRun(obs, this._faultCount === faults) - 1;"
   - file: src/plugins/observers/observer_registry.ts
     from: |-
-      		this._store.simulating = simulating;
-      		if (DEV && prev !== null) accessCheck.enter(prev);
-      		// contract: OBSERVER-5
-    to: |-
-      		this._store.simulating = simulating;
-      		this.skipTo(this._ctx.advanceChangeTick());
-      		if (DEV && prev !== null) accessCheck.enter(prev);
-  - file: src/plugins/observers/observer_registry.ts
-    from: |-
       						fn.call(config, eid, this._ctx);
       						if (DEV) this._store.trace?.observerFired("set", obs.cid
     to: |-
       						fn.call(config, eid, this._ctx);
       						this._store.drainSet(obs.cid, run + 1);
       						if (DEV) this._store.trace?.observerFired("set", obs.cid
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      		this._store.simulating = simulating;
+      		this._store.heard = heard;
+    to: |
+      		this._store.simulating = simulating;
+      		this._store.heard = heard;
+      		this.skipTo(this._ctx.advanceChangeTick());
 OBSERVER-10:
   - file: src/plugins/observers/observer_registry.ts
     from: |-
@@ -266,8 +270,8 @@ OBSERVER-12:
     from: fn.call(obs.config, arch, this._ctx);
     to: fn(arch, this._ctx);
   - file: src/plugins/observers/observer_registry.ts
-    from: fn.call(obs.config, unsafeCast<EntityID>(eids[i]), this._ctx);
-    to: fn(unsafeCast<EntityID>(eids[i]), this._ctx);
+    from: if (this._store.reportsSet(obs.cid, eid)) fn.call(obs.config, eid, this._ctx);
+    to: if (this._store.reportsSet(obs.cid, eid)) fn(eid, this._ctx);
 OBSERVER-13:
   - file: src/plugins/observers/observer_registry.ts
     from: |-
@@ -310,6 +314,9 @@ OBSERVER-14:
     to: |-
       		const eids: number[] = [];
       		this._store.forEachChangedArchetype(obs.cid, -1, (a) => eids.push(...(a as unknown as { entityList: ArrayLike<number>; length: number }).entityList as never));
+  - file: src/plugins/observers/observer_registry.ts
+    from: if (this._store.reportsSet(obs.cid, eid)) fn.call(obs.config, eid, this._ctx);
+    to: fn.call(obs.config, eid, this._ctx);
 OBSERVER-15:
   - file: src/plugins/observers/observer_registry.ts
     from: "key: `${component} ${entry.descriptor.name}`"
@@ -322,11 +329,11 @@ OBSERVER-15:
       			host.store.eventReaders.observers = () => registry.eventPositions();
     to: ""
   - file: src/plugins/events/event_registry.ts
-    from: for (const { key, rank } of saved.observers) byKey.set(key, [...(byKey.get(key) ?? []), rank]);
-    to: for (const { rank } of saved.observers) byKey.set("", [...(byKey.get("") ?? []), rank]);
+    from: for (const each of saved.observers) add(byKey, each);
+    to: 'for (const each of saved.observers) add(byKey, { ...each, key: "" });'
   - file: src/plugins/events/event_registry.ts
-    from: "ranks?.length === group.length ? ranks[i] : null"
-    to: "ranks?.length === group.length ? ranks[0] : null"
+    from: "from?.length === group.length ? from[i] : undefined"
+    to: "from?.length === group.length ? from[0] : undefined"
 OBSERVER-16:
   - file: src/plugins/observers/observer_registry.ts
     from: Symbol.dispose ?? (Symbol.for("Symbol.dispose") as typeof Symbol.dispose)
@@ -342,3 +349,7 @@ OBSERVER-16:
       	}
 
       	private _registerSparse
+OBSERVER-17:
+  - file: src/plugins/observers/observer_registry.ts
+    from: if (obs.disposed || arch.entityCount === 0) return;
+    to: if (obs.disposed) return;

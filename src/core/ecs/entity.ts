@@ -85,6 +85,10 @@ export const entityNotAliveError = (op: string, id: EntityID, detail?: string): 
 	);
 };
 
+// contract: RELATION-22
+export const undefinedTargetError = (op: string): ECSError =>
+	entityNotAliveError(`${op} target`, undefined as unknown as EntityID);
+
 export const assertEntityId = (op: string, id: StoredEntity): void => {
 	if (!isEntityIdShape(id)) throw entityNotAliveError(op, id as EntityID);
 };

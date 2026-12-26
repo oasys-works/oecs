@@ -27,6 +27,7 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { _ecsInternals } from "../../ecs";
+import { SCHEDULE } from "../../phase";
 import { STORE_HEADER_OFFSETS } from "../../../store/header";
 import { openAccess } from "../test_helpers";
 import { BitSet } from "../../../../type_primitives";
@@ -45,7 +46,7 @@ describe("archetype pre-warming", () => {
 		const Vel = world.registerComponent(["vx", "vy"] as const);
 
 		let onAddedArchetypeCount = -1;
-		world.registerSystem({
+		const system = world.registerSystem({
 			...openAccess([Pos, Vel]),
 			spawns: [[Pos, Vel]],
 			onAdded: () => {
@@ -55,6 +56,7 @@ describe("archetype pre-warming", () => {
 			},
 			fn: () => {}
 		});
+		world.addSystems(SCHEDULE.UPDATE, system);
 
 		world.startup();
 

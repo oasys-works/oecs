@@ -71,10 +71,17 @@ import type {
 	RelationStoreView
 } from "./relation";
 import type { EventHooks, EventPosition } from "./event";
+import { NO_READER, type Heard, type ReaderPosition } from "./heard";
 import { ResourceRegistry } from "./resource_registry";
 import { QueryRegistry } from "./query_registry";
 import { unsafeCast, BitSet, type TypedArrayTag } from "../../type_primitives";
-import { Archetype, _moveResult, type ArchetypeColumnLayout, type ArchetypeID } from "./archetype";
+import {
+	Archetype,
+	_moveResult,
+	structuralMidWalkError,
+	type ArchetypeColumnLayout,
+	type ArchetypeID
+} from "./archetype";
 import { UNPLACED_DISABLED as UNPLACED_DISABLED_IMPORT } from "./utils/unplaced";
 import type { Query } from "./query";
 import type { QueryHost } from "./query_cache";
@@ -108,7 +115,16 @@ import type { FrameClock, SnapshotHooks, SnapshotHost } from "./snapshot";
 import type { StorageProvider } from "./storage_provider";
 import { ArchetypeGraph, doubledCapacity, type RowRoom } from "./archetype_graph";
 import { accessCheck } from "./access_check";
-import { assertNoValueRead, duringValues, enterValues, leaveValues } from "./value_read";
+import {
+	assertNoValueRead,
+	duringValues,
+	enterValues,
+	fieldValue,
+	holdsField,
+	leaveValues,
+	PlainValues
+} from "./value_read";
+import { memberLeavesWalkError, WalkGuard } from "./walk_guard";
 import {
 	UNASSIGNED as UNASSIGNED_IMPORT,
 	EMPTY_VALUES,
@@ -207,6 +223,9 @@ export interface StoreOptions {
 
 const RETIRED_SLOT_REASON = `A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them`;
 
+const isRefusal = (cause: unknown): cause is StoreCapExceededError | StoreLayoutOverflowError =>
+	cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError;
+
 function missingSparseError(): ECSError {
 	return new ECSError(
 		ECS_ERROR.COMPONENT_NOT_REGISTERED,
@@ -263,8 +282,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// --- Plugin storage providers ---
 	private readonly _storages: StorageProvider[] = [];
 	private readonly _purgers: StorageProvider[] = [];
-	private readonly _savers: SaveState[] = [];
+	private _savers: readonly SaveState[] = [];
 	private readonly _restoreHooks: (() => void)[] = [];
+	public readonly publishHooks: ((run: number) => void)[] = [];
 
 	// =======================================================
 	// Plugin install seams and the accessors a caller reaches by name
@@ -418,10 +438,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	public onTransact(save: SaveState): () => void {
-		this._savers.push(save);
+		// contract: PLUGIN-11
+		this._savers = [...this._savers, save];
 		return () => {
 			const i = this._savers.indexOf(save);
-			if (i >= 0) this._savers.splice(i, 1);
+			if (i >= 0) this._savers = this._savers.filter((_, at) => at !== i);
 		};
 	}
 
@@ -467,6 +488,39 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	public advanceChangeTick(): number {
 		return ++this.changeTick;
+	}
+
+	public heard: Heard | null = NO_READER;
+
+	// contract: PHASE-8
+	public openHeardFlush(): Heard | null {
+		const running = this.heard;
+		if (running === NO_READER) return null;
+		const tick = this.advanceChangeTick() - 1;
+		const heard: Heard = running ?? { tick, spans: [], reads: new Map(), copied: new Map() };
+		heard.spans.push(tick);
+		this.heard = NO_READER;
+		if (this._events !== null) this._events.flushBegan(heard);
+		return heard;
+	}
+
+	public closeHeardFlush(heard: Heard): void {
+		heard.spans.push(this.advanceChangeTick() - 1);
+		if (this._events !== null) this._events.flushEnded();
+		this.heard = heard;
+	}
+
+	private _dropHeard(): void {
+		this.heard = NO_READER;
+	}
+
+	// contract: PHASE-8
+	public endRun(end: number, reader: ReaderPosition): number {
+		const heard = this.heard;
+		if (heard === null || heard === NO_READER) return end;
+		this.heard = null;
+		if (this._events !== null) this._events.runEnded(heard, end, reader);
+		return heard.tick;
 	}
 
 	public trace: FrameTraceSink | null = null;
@@ -552,14 +606,24 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private readonly _initialCapacity: number;
 	private readonly _columnShare: ColumnShare | null;
 
+	// contract: MEMORY-9
+	private _growWithShare<T>(grow: (share: ColumnShare | null) => T): T {
+		if (this._columnShare === null) return grow(null);
+		try {
+			return grow(this._columnShare);
+		} catch {
+			return grow(null);
+		}
+	}
+
 	private _grownCapacity(
 		capacity: number,
 		rows: number,
+		share: ColumnShare | null,
 		grown: readonly ArchetypeGrowSpec[] = []
 	): number {
 		const doubled = doubledCapacity(capacity, rows);
-		const share = this._columnShare;
-		if (share === null || rows <= capacity || doubled >= share.rows) return doubled;
+		if (share === null || rows <= capacity || rows > share.rows) return doubled;
 		// contract: MEMORY-9
 		let given = 0;
 		for (const arch of this._columnStore.archetypes.values())
@@ -577,29 +641,26 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				`growHandler invoked on archetype ${archId} which has no SAB region`
 			);
 		}
-		const oldCapacity = storeArch.rowCapacity;
-		const newCapacity = this._grownCapacity(oldCapacity, arch.length + additional);
-
-		const growSpecs: ArchetypeGrowSpec[] = [];
-		const archs = this._archGraph.archetypes;
-		for (let i = 0; i < archs.length; i++) {
-			const a = archs[i];
-			const sa = this._columnStore.archetypes.get(a.id as number);
-			if (sa === undefined) continue;
-			growSpecs.push({
-				archetypeId: a.id as number,
-				newRowCapacity: (a.id as number) === archId ? newCapacity : sa.rowCapacity,
-				// contract: STORE-16, ROW-7
-				rowCount: a.hasColumns ? a.length : 0
-			});
-		}
+		// contract: ROW-7, STORE-16
+		const live = this._liveRows();
 		let growResult;
 		try {
-			growResult = growColumnStore(
-				this._columnStore,
-				{ archetypes: growSpecs },
-				this._bufferAllocator
-			);
+			growResult = this._growWithShare((share) => {
+				const newRowCapacity = this._grownCapacity(
+					storeArch.rowCapacity,
+					arch.length + additional,
+					share
+				);
+				return growColumnStore(
+					this._columnStore,
+					{
+						archetypes: live.map((spec) =>
+							spec.archetypeId === archId ? { ...spec, newRowCapacity } : spec
+						)
+					},
+					this._bufferAllocator
+				);
+			});
 		} catch (cause) {
 			throw this._explainRefusal(cause);
 		}
@@ -612,6 +673,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				if (a.isBufferBacked) a.refreshViews(this._columnStore);
 			}
 		} else {
+			const archs = this._archGraph.archetypes;
 			for (let i = 0; i < archs.length; i++) {
 				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
 			}
@@ -628,8 +690,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		);
 		// contract: ROW-6
 		for (const arch of moved) arch.refreshViews(this._columnStore);
-		// contract: BACKEND-2
-		this._rowCountsDirty = true;
 		this._handleBufferResized();
 	}
 
@@ -671,8 +731,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _explainSlots(cause: unknown, capacity: number): unknown {
-		if (!(cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError))
-			return cause;
+		if (!isRefusal(cause)) return cause;
 		const bytes = cause instanceof StoreCapExceededError ? cause.requestedBytes : Infinity;
 		const limit = (cause instanceof StoreCapExceededError ? cause.capBytes : null) ?? 0;
 		// contract: ENTITY-15, MEMORY-6
@@ -740,9 +799,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	// contract: MEMORY-5
 	private _explainRefusal(cause: unknown): unknown {
-		return cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError
-			? this._capExceededError(cause)
-			: cause;
+		return isRefusal(cause) ? this._capExceededError(cause) : cause;
 	}
 
 	private readonly _bufferAllocator: InPlaceBufferAllocator;
@@ -860,7 +917,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			fanIntoQueries: (archetype) => this._queries.fanIn(archetype)
 		});
 		this._emptyArchetypeId = this._archGetOrCreateFromMask(new BitSet());
-		this.frameClock = { nextTick: 0, accumulator: 0 };
+		this.frameClock = { nextTick: 0, accumulator: 0, nextStep: 0 };
 	}
 
 	private readonly _entityLimit: number;
@@ -907,6 +964,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	// contract: ENTITY-14
 	private _handleBufferResized(): void {
+		// contract: BACKEND-2
+		this._rowCountsDirty = true;
 		this._refreshEntityIndexViews();
 		this._entityAllocator.publishLength();
 		this._onBufferResized?.();
@@ -1171,27 +1230,33 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _resize(newSpecs: ArchetypeSpec[], room: readonly RowRoom[], slots: number): void {
-		const grown: ArchetypeGrowSpec[] = [];
-		for (const { arch, rows } of room) {
-			const { rowCapacity } = this._columnStore.archetypes.get(arch.id as number)!;
-			// contract: ROW-7
-			if (!arch.hasColumns || arch.length + rows <= rowCapacity) continue;
-			grown.push({
-				archetypeId: arch.id as number,
-				// contract: MEMORY-9
-				newRowCapacity: this._grownCapacity(rowCapacity, arch.length + rows, grown),
-				rowCount: arch.length
-			});
-		}
+		const growing = room.filter(
+			({ arch, rows }) =>
+				// contract: ROW-7
+				arch.hasColumns &&
+				arch.length + rows > this._columnStore.archetypes.get(arch.id as number)!.rowCapacity
+		);
 		const indexCapacity = this._indexCapacityFor(slots);
-		if (newSpecs.length === 0 && grown.length === 0 && indexCapacity === 0) return;
+		if (newSpecs.length === 0 && growing.length === 0 && indexCapacity === 0) return;
 		let resized;
 		try {
-			resized = resizeColumnStore(
-				this._columnStore,
-				{ newArchetypes: newSpecs, grown, indexCapacity, existing: () => this._liveRows() },
-				this._bufferAllocator
-			);
+			resized = this._growWithShare((share) => {
+				const grown: ArchetypeGrowSpec[] = [];
+				for (const { arch, rows } of growing) {
+					const { rowCapacity } = this._columnStore.archetypes.get(arch.id as number)!;
+					grown.push({
+						archetypeId: arch.id as number,
+						// contract: MEMORY-9
+						newRowCapacity: this._grownCapacity(rowCapacity, arch.length + rows, share, grown),
+						rowCount: arch.length
+					});
+				}
+				return resizeColumnStore(
+					this._columnStore,
+					{ newArchetypes: newSpecs, grown, indexCapacity, existing: () => this._liveRows() },
+					this._bufferAllocator
+				);
+			});
 		} catch (cause) {
 			// contract: ENTITY-15
 			throw indexCapacity > 0
@@ -1201,7 +1266,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._columnStore = resized.store;
 		// contract: ROW-6
 		const moved = resized.viewsPreserved
-			? grown.map((spec) => this._archGet(spec.archetypeId as ArchetypeID))
+			? growing.map(({ arch }) => arch)
 			: this._archGraph.archetypes;
 		for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
 		this._handleBufferResized();
@@ -1294,7 +1359,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 						overrideIndex.has(names[j]) ? TEMPLATE_OVERRIDE_AMBIGUOUS : sparseBase + j
 					);
 				// contract: COMP-1
-				sparse.push({ store, base: sparseBase, row: names.map((name) => given[name] ?? 0) });
+				sparse.push({ store, base: sparseBase, row: names.map((name) => fieldValue(given, name)) });
 				sparseBase += names.length;
 				continue;
 			}
@@ -1311,7 +1376,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			for (let j = 0; j < meta.fieldNames.length; j++) {
 				const name = meta.fieldNames[j];
 				// contract: COMP-1
-				flatValues[base + j] = vals[name] ?? 0;
+				flatValues[base + j] = fieldValue(vals, name);
 				// contract: SPAWN-1
 				overrideIndex.set(name, overrideIndex.has(name) ? TEMPLATE_OVERRIDE_AMBIGUOUS : base + j);
 			}
@@ -1564,13 +1629,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		values: Readonly<Record<string, number>> = EMPTY_VALUES
 	): Record<string, number> {
 		const names = this._fieldNamesOf(def);
-		const copy: Record<string, number> = {};
+		const copy = new PlainValues();
 		try {
 			// contract: COMP-3
 			if (DEV) enterValues();
 			for (let i = 0; i < names.length; i++) {
 				const v = values[names[i]];
-				if (v !== undefined) copy[names[i]] = v;
+				if (typeof v === "number" || (v !== undefined && holdsField(values, names[i])))
+					copy[names[i]] = v;
 			}
 			if (DEV) leaveValues();
 		} catch (error) {
@@ -1650,6 +1716,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (DEV) throw entityNotAliveError("destroyEntity", id);
 			return;
 		}
+		if (DEV) this._assertOffWalks(id);
 
 		if (this._relations === null || !this._relations.isTarget(id)) {
 			this._destroyOne(id, null);
@@ -1900,6 +1967,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._deferred.toggleCount;
 	}
 
+	// contract: PHASE-8
+	public openQueuedFlush(): Heard | null {
+		if (this._deferred.waiting === 0) return null;
+		this._deferred.waiting = 0;
+		return this.openHeardFlush();
+	}
+
+	public beginRun(): void {
+		this._deferred.beginRun();
+	}
+
 	public flushDestroys(): void {
 		this._deferred.flushDestroys();
 	}
@@ -1908,6 +1986,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const deferred = this._deferred;
 		if (deferred.destroyLen === 0) return;
 		const buf = deferred.destroyIds;
+		if (DEV)
+			for (let i = 0; i < deferred.destroyLen; i++)
+				if (this.isAlive(buf[i])) this._assertOffWalks(buf[i]);
 
 		const alloc = this._entityAllocator;
 		const entArch = this._entityArchetypes;
@@ -2067,6 +2148,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	public abandonFrame(): void {
+		this._dropHeard();
 		this._deferred.abandon();
 		// contract: PHASE-7
 		this.advanceChangeTick();
@@ -2706,9 +2788,10 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this._keepRecord(cid, arch, r, eids[r] as EntityID, target);
 	}
 
-	// contract: BACKEND-3
-	public notePass(writes: readonly ComponentDef[], tick: number): void {
+	// contract: BACKEND-3, WORKER-24
+	public notePass(writes: readonly ComponentDef[], tick: number, query?: Query<any>): void {
 		const archs = this._archGraph.archetypes;
+		const matched = query?.archetypes as readonly Archetype[] | undefined;
 		for (let w = 0; w < writes.length; w++) {
 			const def = writes[w];
 			if (isSparseDef(def)) {
@@ -2721,9 +2804,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const bucket = this._archGraph.componentIndex[cid];
 			// contract: CHANGE-7
 			if (bucket === undefined || this._componentMetas[cid].fieldNames.length === 0) continue;
-			for (let b = 0; b < bucket.length; b++) {
-				const arch = archs[bucket[b] as number];
-				if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
+			// contract: WORKER-24
+			if (matched !== undefined) {
+				for (const arch of matched)
+					if (arch.enabledCount > 0 && arch.mask.has(cid))
+						arch.stampRows(cid, tick, arch.enabledCount);
+			} else {
+				for (let b = 0; b < bucket.length; b++) {
+					const arch = archs[bucket[b] as number];
+					if (arch.length > 0) arch.stampRows(cid, tick, arch.length);
+				}
 			}
 			// contract: CHANGE-10
 			this.noteScan(cid);
@@ -2768,7 +2858,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// contract: CHANGE-9
 		meta.drainTick = this.advanceChangeTick() - 1;
 		meta.listCap = this._listCap();
-		const scan = meta.scanTick > since;
+		this._collectRecords(cid, since, res);
+		this._dirtyLists[cid]!.length = 0;
+		return res;
+	}
+
+	private _collectRecords(cid: number, since: number, res: DrainResult): void {
+		const scan = this._componentMetas[cid].scanTick > since;
 		const archs = this._archGraph.archetypes;
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
@@ -2798,8 +2894,55 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 			res.listed.push(eid);
 		}
-		list.length = 0;
-		return res;
+	}
+
+	// contract: CHANGE-9
+	public forEachRecorded(
+		consumer: string,
+		cid: number,
+		run: number,
+		since: number,
+		cb: (eid: EntityID) => void
+	): number {
+		const meta = this._componentMetas[cid];
+		if (meta.lastDrainRun !== run) {
+			let shared = false;
+			for (const [name, flags] of this._observationFlags)
+				if (name !== consumer && flags[cid]?.set) shared = true;
+			if (!shared) this.drainSet(cid, run);
+		}
+		const { drainTick } = meta;
+		if (meta.lastDrainRun === run) {
+			const { scanned, listed } = this._drainResults[cid]!;
+			this._visitRecords(cid, scanned, since, drainTick, cb);
+			this._visitRecords(cid, listed, since, drainTick, cb);
+		}
+		if (meta.scanTick <= drainTick && this._dirtyLists[cid]!.length === 0)
+			return Math.max(since, drainTick);
+		const next = this.advanceChangeTick() - 1;
+		const late: DrainResult = { scanned: [], listed: [] };
+		this._collectRecords(cid, drainTick, late);
+		this._visitRecords(cid, late.scanned, since, next, cb);
+		this._visitRecords(cid, late.listed, since, next, cb);
+		return next;
+	}
+
+	private _visitRecords(
+		cid: number,
+		eids: readonly EntityID[],
+		since: number,
+		until: number,
+		cb: (eid: EntityID) => void
+	): void {
+		for (let i = 0; i < eids.length; i++) {
+			const eid = eids[i];
+			// contract: CHANGE-9
+			if (!this.reportsSet(cid, eid)) continue;
+			const index = (eid as number) & INDEX_MASK;
+			const arch = this._archGraph.archetypes[this._entityArchetypes[index]];
+			const tick = arch.rowTicks[cid]![this._entityRows[index]];
+			if (tick === 0 || (tick > since && tick <= until)) cb(eid);
+		}
 	}
 
 	public forEachChangedArchetype(
@@ -3039,6 +3182,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._stampSparseRestored(this.advanceChangeTick());
 		// contract: PHASE-7
 		this.advanceChangeTick();
+		for (const watch of this.watches) watch.restoredSparse();
 	}
 
 	private _stampSparseRestored(tick: number): void {
@@ -3092,21 +3236,29 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// contract: DEFER-15
 		const queues = this._deferred.save();
 		// contract: CHANGE-5
-		const records = this._dirtyTrackedCids.map((cid) => {
-			const { drainTick, listCap, scanTick, lastDrainRun } = this._componentMetas[cid];
-			const marks = { drainTick, listCap, scanTick, lastDrainRun };
-			return { cid, marks, list: this._dirtyLists[cid]?.slice() };
-		});
+		const records = new Map(
+			this._dirtyTrackedCids.map((cid) => {
+				const { trackDirty, drainTick, listCap, scanTick, lastDrainRun } =
+					this._componentMetas[cid];
+				const marks = { drainTick, listCap, scanTick, lastDrainRun };
+				return [cid, trackDirty ? { marks, list: this._dirtyLists[cid]!.slice() } : undefined];
+			})
+		);
 		return () => {
 			queues();
-			for (const { cid, marks, list } of records) {
-				Object.assign(this._componentMetas[cid], marks);
-				const live = this._dirtyLists[cid];
-				if (live === undefined) continue;
-				live.length = 0;
-				if (list !== undefined) for (const id of list) live.push(id);
-			}
 			this.advanceChangeTick();
+			for (const cid of this._dirtyTrackedCids) {
+				const meta = this._componentMetas[cid];
+				const saved = records.get(cid);
+				const live = this._dirtyLists[cid];
+				if (live !== undefined) live.length = 0;
+				if (meta.trackDirty && saved !== undefined) {
+					Object.assign(meta, saved.marks);
+					for (const id of saved.list) live!.push(id);
+				} else {
+					meta.scanTick = 0;
+				}
+			}
 		};
 	}
 
@@ -3144,6 +3296,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void {
+		if (DEV && !this._walkGuard!.holds(cb)) {
+			const guarded = this._walkGuard!.each(cb);
+			this._guardWalk(filter, () => this.forEachSparseMatch(filter, denseArchetypes, guarded));
+			return;
+		}
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
@@ -3253,6 +3410,40 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 	}
 
+	private readonly _walkGuard: WalkGuard | null = DEV
+		? new WalkGuard((id) => {
+				const index = getEntityIndex(id);
+				const archId = this._entityArchetypes[index];
+				if (archId === UNASSIGNED || this._entityRows[index] === UNASSIGNED) return undefined;
+				return this._archGraph.archetypes[archId];
+			})
+		: null;
+
+	// contract: QUERY-18
+	private _guardWalk(filter: ArchetypeFilter, walk: () => void): void {
+		const stores = filter.terms.sparseIncludes.map((id) => this._sparseStores[id as number]);
+		this._walkGuard!.walk(
+			stores.filter((store) => store !== undefined),
+			walk
+		);
+	}
+
+	// contract: QUERY-18, ROW-11
+	private _assertOffWalks(root: EntityID): void {
+		if (this._walkGuard!.running === 0 && !accessCheck.inArchetypeLoop()) return;
+		const relations = this._relations;
+		for (const id of relations === null ? [root] : relations.doomedWith(root)) {
+			if (!this.isAlive(id)) continue;
+			const index = getEntityIndex(id);
+			if (this._entityRows[index] >= 0) {
+				const arch = this._archGraph.archetypes[this._entityArchetypes[index]];
+				if (arch.iterDepth > 0) throw structuralMidWalkError("despawn");
+			}
+			for (const store of this._sparseStores) store.assertMayLeave(index);
+		}
+		if (relations !== null && relations.walkNeeds(root)) throw memberLeavesWalkError("despawn");
+	}
+
 	private _forEachSparsePair(
 		driver: SparseComponentStore,
 		other: SparseComponentStore | null,
@@ -3296,6 +3487,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		denseArchetypes: readonly Archetype[],
 		cb: (ids: ReadonlyEntityIDArray, count: number) => void
 	): void {
+		if (DEV && !this._walkGuard!.holds(cb)) {
+			const guarded = this._walkGuard!.runs(cb);
+			this._guardWalk(filter, () => this.forEachSparseIds(filter, denseArchetypes, guarded));
+			return;
+		}
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
@@ -3914,6 +4110,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (srcArch.length === 0) return;
 		const compId = def.id;
 		if (srcArch.mask.has(compId as number)) return;
+		// contract: ROW-11
+		if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchAddComponent");
 
 		// contract: COMP-2
 		const plain = this.readValues(def, values);
@@ -3970,6 +4168,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		if (srcArch.length === 0) return;
 		const compId = def.id;
 		if (!srcArch.mask.has(compId as number)) return;
+		// contract: ROW-11
+		if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchRemoveComponent");
 
 		const tgt = this._batchTarget(srcArch, compId, false);
 		const tgtId = tgt.id;

@@ -1,19 +1,4 @@
 COMP-1:
-  - file: src/core/ecs/archetype.ts
-    from: for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]] ?? 0;
-    to: for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]];
-  - file: src/core/ecs/archetype.ts
-    from: (bufs[offset + i] as Float64Array)[row] = values[names[i]] ?? 0;
-    to: (bufs[offset + i] as Float64Array)[row] = values[names[i]];
-  - file: src/core/ecs/archetype.ts
-    from: const v = values[names[i]] ?? 0;
-    to: const v = values[names[i]];
-  - file: src/core/ecs/sparse_store.ts
-    from: (cols[f] as Float64Array)[index] = values[names[f]] ?? 0;
-    to: (cols[f] as Float64Array)[index] = values[names[f]] as number;
-  - file: src/core/ecs/sparse_store.ts
-    from: this._staged[f] = values[names[f]] ?? 0;
-    to: this._staged[f] = values[names[f]] as number;
   - file: src/core/ecs/ref.ts
     from: if (cols === undefined || cols === EMPTY_COLS) throw error;
     to: throw error;
@@ -26,22 +11,43 @@ COMP-1:
     from: if (cols[gid] === NO_COLUMN) continue;
     to: ""
   - file: src/core/ecs/store.ts
-    from: given[name] ?? 0
-    to: given[name]!
-  - file: src/core/ecs/store.ts
-    from: vals[name] ?? 0
-    to: vals[name]!
-  - file: src/core/ecs/store.ts
     from: return this.readValues(def, valuesAfterThrow(values, error));
     to: throw error;
-  - file: src/core/ecs/deferred_commands.ts
-    from: values[fields[f]] ?? 0
-    to: values[fields[f]]
   - file: src/core/ecs/deferred_commands.ts
     from: |-
       this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
       			return;
     to: throw error;
+  - file: src/core/ecs/value_read.ts
+    from: const v = values[name];
+    to: "const v = Object.hasOwn(values, name) ? values[name] : undefined;"
+  - file: src/core/ecs/archetype.ts
+    from: staged[at + i] = fieldValue(values, names[i]);
+    to: staged[at + i] = values[names[i]] as number;
+  - file: src/core/ecs/archetype.ts
+    from: (bufs[offset + i] as Float64Array)[row] = fieldValue(values, names[i]);
+    to: (bufs[offset + i] as Float64Array)[row] = values[names[i]] as number;
+  - file: src/core/ecs/archetype.ts
+    from: const v = fieldValue(values, names[i]);
+    to: const v = values[names[i]] as number;
+  - file: src/core/ecs/sparse_store.ts
+    from: (cols[f] as Float64Array)[index] = fieldValue(values, names[f]);
+    to: (cols[f] as Float64Array)[index] = values[names[f]] as number;
+  - file: src/core/ecs/sparse_store.ts
+    from: this._staged[f] = fieldValue(values, names[f]);
+    to: this._staged[f] = values[names[f]] as number;
+  - file: src/core/ecs/store.ts
+    from: fieldValue(given, name)
+    to: given[name] as number
+  - file: src/core/ecs/store.ts
+    from: fieldValue(vals, name)
+    to: vals[name] as number
+  - file: src/core/ecs/deferred_commands.ts
+    from: pool[at + f] = fieldValue(values, fields[f]);
+    to: pool[at + f] = values[fields[f]] as number;
+  - file: src/core/ecs/value_read.ts
+    from: v === undefined || v === null || !holdsField(values, name) ? 0
+    to: v === undefined || v === null ? 0
 COMP-2:
   - file: src/core/ecs/archetype.ts
     from: |-
@@ -272,9 +278,30 @@ COMP-8:
   - file: src/core/ecs/ecs.ts
     from: schema = Object.create(null) as Record<string, TypedArrayTag>;
     to: schema = {};
+  - file: src/core/ecs/value_read.ts
+    from: "(PlainValues as unknown as { prototype: object }).prototype = Object.create(null) as object;"
+    to: ""
 COMP-9:
   - file: src/core/ecs/store.ts
     from: |
       				this._sparseStoreOf(def);
     to: |+
       				
+COMP-10:
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      		this.setField(entityId, def, field, fn(this.getField(entityId, def, field)));
+      		// contract: COMP-10
+      		return this.getField(entityId, def, field);
+    to: |-
+      		const next = fn(this.getField(entityId, def, field));
+      		this.setField(entityId, def, field, next);
+      		return next;
+  - file: src/core/ecs/system_context.ts
+    from: return col[row];
+    to: return next;
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      			// contract: COMP-10
+      			return this._store.getSparseField(entityId, def, field);
+    to: "\t\t\treturn value;"

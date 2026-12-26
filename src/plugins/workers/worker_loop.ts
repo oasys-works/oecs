@@ -94,6 +94,25 @@ function assignStackRegion(
 	}
 }
 
+// contract: WORKER-36
+function misfitOf(call: KernelFn, columns: number): number | undefined {
+	const count = call.length;
+	if (count > columns + 3) return count;
+	if (count >= columns + 2) return undefined;
+	const source = Function.prototype.toString.call(call).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+	const list = /^[^(]*=>/.test(source) ? "" : source.slice(0, endOfList(source));
+	return /=|\.\.\./.test(list) || /\barguments\b|\[native code\]/.test(source) ? undefined : count;
+}
+
+function endOfList(source: string): number {
+	let depth = 0;
+	for (let i = 0; i < source.length; i++) {
+		if (source[i] === "(") depth++;
+		else if (source[i] === ")" && --depth === 0) return i;
+	}
+	return source.length;
+}
+
 interface Kernel {
 	readonly call: KernelFn;
 	readonly exportName: string;
@@ -151,7 +170,8 @@ export function createWorkerRuntime(
 				hasAnyOf: false,
 				bound: []
 			};
-			post({ type: "kernel", slot: message.slot });
+			const misfit = wantViews ? misfitOf(call, specs.length >> 1) : undefined;
+			post({ type: "kernel", slot: message.slot, misfit });
 		};
 		const fail = (error: unknown): void => {
 			post({
@@ -266,7 +286,13 @@ export function createWorkerRuntime(
 			args[columns] = begin;
 			args[columns + 1] = end;
 			args[columns + 2] = dt;
-			(kernel.call as (...a: unknown[]) => void).apply(undefined, args);
+			const answer = (kernel.call as (...a: unknown[]) => unknown).apply(undefined, args);
+			// contract: WORKER-38
+			if (typeof (answer as PromiseLike<unknown> | undefined)?.then === "function") {
+				Promise.resolve(answer).catch(() => {});
+				Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
+				return;
+			}
 		}
 	}
 

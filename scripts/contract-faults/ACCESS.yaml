@@ -59,10 +59,16 @@ ACCESS-3:
     from: |
       				if (prev !== null) accessCheck.enter(prev);
     to: ""
-  - file: src/core/ecs/ecs.ts
-    from: |
-      					if (DEV) accessCheck.leave();
-    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      		} finally {
+      			if (DEV) accessCheck.leave();
+      		}
+      		node.hookWaits = false;
+    to: |-
+      		} finally {
+      		}
+      		node.hookWaits = false;
 ACCESS-4:
   - file: src/core/ecs/access_check.ts
     from: const exclusive = desc.exclusive === true;
@@ -81,6 +87,9 @@ ACCESS-5:
 ACCESS-6:
   - file: src/core/ecs/run_condition.ts
     from: if (c.domainReads) domainReads.push(...c.domainReads);
+    to: ""
+  - file: src/core/ecs/run_condition.ts
+    from: if (c.relationReads) relationReads.push(...c.relationReads);
     to: ""
 ACCESS-7:
   - file: src/core/ecs/access_check.ts
@@ -376,3 +385,10 @@ ACCESS-14:
   - file: src/core/ecs/store.ts
     from: if (stampTick) accessCheck.assertWrite(def);
     to: if (true) accessCheck.assertWrite(def);
+ACCESS-15:
+  - file: src/core/ecs/access_check.ts
+    from: for (const relation of cond.relationReads) relationReads.add(relation as unknown as number);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: this._failRelation("read", rid, "relationReads");
+    to: ""

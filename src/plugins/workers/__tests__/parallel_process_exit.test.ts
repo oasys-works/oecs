@@ -40,7 +40,11 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const SETUP = `
 import { ECS, SCHEDULE } from "./engine/index.js";
 import { workers } from "./engine/workers.js";
-const world = ECS.create({ memory: { backing: "shared", entities: 100 }, plugins: [workers()] });
+const world = ECS.create({
+	memory: { backing: "shared", entities: 100 },
+	plugins: [workers()],
+	onWarn: (text) => { if (!text.includes("attach() goes on waiting")) console.warn(text); }
+});
 const P = world.registerComponent({ x: "i32", y: "i32" });
 const V = world.registerComponent({ vx: "i32" });
 const query = world.query(P, V);

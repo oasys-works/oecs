@@ -46,6 +46,9 @@ export class World {
 		this.queued = [];
 		this.passes = [];
 		this.dispatch = 0;
+		this.nested = 0;
+		this.structurals = 0;
+		this.reader = null;
 		this.round = null;
 		this.settle = null;
 		this.frame = null;
@@ -331,9 +334,9 @@ export class World {
 		}
 	}
 
-	base() {
+	base(run) {
 		this.ledger.now();
-		return this.ledger.base(this.spec.queries);
+		return this.ledger.base(this.spec.queries, run);
 	}
 
 	// ── systems ─────────────────────────────────────────────────────────────
@@ -346,6 +349,8 @@ export class World {
 			if (!this.lets(s, i))
 				this.differ("a member of a set", `system ${i} ran, and set ${s} holds it back`);
 		}
+		const run = { heard: null, by: `system ${i}` };
+		this.reader = run;
 		if (!this.frame.fail?.late) this.throwAt("system", i);
 		for (const step of spec.order) {
 			if (step === "look") {
@@ -355,7 +360,8 @@ export class World {
 			}
 		}
 		this.throwAt("system", i);
-		state.base = this.base();
+		this.reader = null;
+		state.base = this.base(run);
 		this.memberRan(i);
 	}
 
@@ -417,7 +423,7 @@ export class World {
 	drain() {
 		this.ledger.by = "a command";
 		for (const w of this.queued.splice(0)) {
-			if (w.op !== "set") this.waiting.push(w);
+			if (w.op !== "set") this.waiting.push({ ...w, from: "the queue" });
 			else if (this.ledger.live.get(w.key)?.held.has(w.name)) {
 				this.ledger.write(w.key, w.name, "queue.setField", { value: w.value });
 			}
@@ -436,8 +442,12 @@ export class World {
 			});
 		ledger.by = "a command";
 		for (const last of [false, true]) {
-			for (const w of batch) if ((w.op === "drop") === last) this.land(w, tell);
+			for (const w of batch) {
+				ledger.from = w.from;
+				if ((w.op === "drop") === last) this.land(w, tell);
+			}
 		}
+		ledger.from = null;
 		ledger.now();
 		this.dispatch++;
 		this.round = expected;
@@ -492,6 +502,7 @@ export class World {
 
 	structural(o, hook, id, ctx) {
 		this.settlePasses();
+		if (this.settle !== null && this.nested === 0) this.endSettle();
 		const key = this.keyOf.get(id);
 		while (!this.round?.delete(`${o} ${hook} ${key}`)) {
 			this.finishRound();
@@ -503,6 +514,7 @@ export class World {
 			this.beginRound();
 		}
 		this.met("a structural call");
+		this.structurals++;
 		this.body(o, ctx, "observer", "callback");
 	}
 
@@ -512,8 +524,11 @@ export class World {
 		const state = this.state.observers[o];
 		if (state.dispatch !== this.dispatch) {
 			Object.assign(state, { base: state.next, dispatch: this.dispatch, calls: 0, broken: false });
+			state.run = { heard: null, by: `${who} ${o}` };
 		}
 		this.ledger.by = `${who} ${o}`;
+		const outer = this.reader;
+		this.reader = state.run;
 		const few = state.calls++ < LOOKS_IN_A_DISPATCH;
 		const looks = () => {
 			for (const look of few ? spec.looks : []) this.look(look, state.base, "an observer", ctx);
@@ -532,7 +547,8 @@ export class World {
 			state.broken = true;
 			throw error;
 		} finally {
-			state.next = state.broken ? state.base : this.base();
+			this.reader = outer;
+			state.next = state.broken ? state.base : this.base(state.run);
 		}
 	}
 
@@ -546,21 +562,17 @@ export class World {
 		this.dispatch++;
 		const { ledger, spec, state } = this;
 		const t = ledger.now();
-		const drains = {};
-		// The view and the observers share one drain, and the first of them makes it.
-		for (const { name, grain } of spec.views) {
-			if (spec.solidFirst && grain === "entity") drains[name] = t;
-		}
 		this.settle = {
 			t,
-			drains,
+			drains: {},
+			ended: false,
+			before: null,
+			shut: Infinity,
 			owed: spec.observers.map((o, i) => this.owed(o, state.observers[i], i)),
 			groups: spec.observers.map(() => new Map()),
-			told: spec.observers.map(() => new Map()),
-			before: new Map([...ledger.live].map(([k, e]) => [k, { ...e.values }]))
+			told: spec.observers.map(() => new Map())
 		};
 		ledger.now();
-		ledger.trail = [];
 	}
 
 	/** What the coming dispatch must report to an `onSet` observer. */
@@ -591,6 +603,12 @@ export class World {
 		const state = this.state.observers[o];
 		const reader = "onSet with archetype grain";
 		ledger.now();
+		if (settle.ended) this.differ(`${reader} after the last flush`, `observer ${o} on ${name}`);
+		if (arch.entityCount === 0) {
+			const kind = `${reader} got an archetype with no enabled entity`;
+			this.differ(kind, `observer ${o} on ${name}`);
+			return;
+		}
 		const first = ledger.live.get(this.keyOf.get(arch.entityIds[0]));
 		if (first === undefined) {
 			this.differ(
@@ -627,6 +645,7 @@ export class World {
 		const key = this.keyOf.get(id);
 		const e = ledger.live.get(key);
 		const what = `observer ${o} on ${name} got ${this.name(key)}`;
+		if (settle.ended) this.differ(`${reader} after the last flush`, what);
 		if (e === undefined || e.off || !e.held.has(name)) {
 			this.differ(`${reader} got an entity that a query hides`, what);
 		} else if (settle.told[o].has(key)) this.differ(`${reader} got an entity twice`, what);
@@ -641,9 +660,14 @@ export class World {
 		this.body(o, ctx, "onSet", "onSet");
 	}
 
-	finishSettle() {
+	/** All `onSet` observers ran. What they queued lands now, and it is news for the next
+	 * update. */
+	endSettle() {
 		this.enterSettle();
-		const { ledger, settle, spec, state } = this;
+		const { settle, spec, state } = this;
+		if (settle.ended) return;
+		settle.ended = true;
+		this.dispatch++;
 		spec.observers.forEach(({ name, grain }, o) => {
 			const entity = grain === "entity";
 			const reader = entity ? this.entityReader(name) : "onSet with archetype grain";
@@ -657,9 +681,22 @@ export class World {
 		for (const { name, grain } of spec.observers) {
 			if (grain === "entity") state.drains[name] = settle.drains[name] ?? settle.t;
 		}
+		if (this.waiting.length > 0) this.met("a command that onSet left for the last flush");
+	}
+
+	finishSettle(threw) {
+		this.endSettle();
+		const { settle, state } = this;
+		if (threw) {
+			if (this.faulted) this.finishRound();
+			this.catchUp();
+			this.settle = null;
+			return;
+		}
+		this.finishFlush();
 		if (!this.rolledBack) this.checkViews();
-		for (const view of state.views) Object.assign(view, { from: settle.t, loose: false });
-		ledger.trail = null;
+		for (const view of state.views)
+			Object.assign(view, { from: settle.t, loose: false, caught: null });
 		this.settle = null;
 	}
 
@@ -703,6 +740,12 @@ export class World {
 		const state = this.state.views[v];
 		if (this.settle === null || ops === undefined || state.acted === this.frame.id) return;
 		state.acted = this.frame.id;
+		// A write in an effect comes after the publish, so the next one shows it.
+		if (this.ledger.trail === null) {
+			this.ledger.trail = [];
+			this.settle.shut = this.ledger.clock;
+			this.settle.before = new Map([...this.ledger.live].map(([k, e]) => [k, { ...e.values }]));
+		}
 		this.ledger.by = `effect ${v}`;
 		this.met("a write in an effect");
 		for (const op of ops) this.perform(op, "effect");
@@ -710,7 +753,8 @@ export class World {
 
 	project(v, id) {
 		if (!this.inUpdate || this.rolledBack) return;
-		this.enterSettle();
+		this.endSettle();
+		this.finishFlush();
 		const { ledger } = this;
 		const { name, grain } = this.spec.views[v];
 		const { from, loose } = this.state.views[v];
@@ -741,7 +785,22 @@ export class World {
 		return new Map(view.keys().map((id) => [this.keyOf.get(id), view.cell(id)()]));
 	}
 
-	/** A write of this settle can come after the publish, and then the next one shows it. */
+	/** No rule says whether a view publishes in an update that threw. A value that it shows
+	 * already is told, and it owes each other one to the next update. */
+	catchUp() {
+		const { ledger } = this;
+		this.spec.views.forEach(({ name }, v) => {
+			const state = this.state.views[v];
+			const caught = new Map(state.caught);
+			for (const [key, value] of this.shown(v)) {
+				if (ledger.live.get(key)?.values[name] === value)
+					caught.set(key, { t: ledger.clock, value });
+			}
+			Object.assign(state, { caught, loose: true });
+		});
+	}
+
+	/** A view shows what the world has when the update ends. */
 	checkViews() {
 		const { ledger, settle } = this;
 		this.spec.views.forEach(({ name, grain }, v) => {
@@ -751,14 +810,15 @@ export class World {
 			for (const [key, e] of ledger.live) {
 				if (e.off || !e.held.has(name)) continue;
 				const got = shown.get(key);
-				const allowed = [e.values[name], settle.before.get(key)?.[name]];
-				for (const [who, n, value] of ledger.trail)
+				const allowed = [e.values[name]];
+				if (settle.before !== null) allowed.push(settle.before.get(key)?.[name]);
+				for (const [who, n, value] of ledger.trail ?? [])
 					if (who === e && n === name) allowed.push(value);
-				if (grain === "entity" && !this.told(e, name, state.from, settle.t)) {
-					allowed.push(state.shown.get(key));
-				}
+				const held = state.caught?.get(key) ?? { t: state.from, value: state.shown.get(key) };
+				if (grain === "entity" && !this.told(e, name, held.t, settle.shut))
+					allowed.push(held.value);
 				if (allowed.includes(got)) continue;
-				const last = (e.changes[name] ?? []).filter(({ t }) => t <= settle.t).at(-1);
+				const last = (e.changes[name] ?? []).at(-1);
 				const by = (last?.by ?? "nobody")
 					.replace(/ \d+$/, "")
 					.replace("onSet", "an onSet observer");
@@ -772,6 +832,7 @@ export class World {
 			}
 			state.shown = shown;
 		});
+		ledger.trail = null;
 	}
 
 	/** After a load or a rollback, no value of the lost time stays in a view. */
@@ -788,7 +849,7 @@ export class World {
 			}
 			state.shown = shown;
 			// The view can publish once more what the load or the lost frame told it.
-			state.loose = true;
+			Object.assign(state, { loose: true, caught: null });
 			if (isLoad) state.from = this.ledger.clock;
 		});
 	}
@@ -924,9 +985,18 @@ export class World {
 			ledger.mark(key, op.name);
 		} else if (op.op === "flush") {
 			const { by } = ledger;
+			const { reader, structurals } = this;
+			const start = ledger.clock;
+			const foreign = this.waiting.some(({ from }) => from !== reader?.by);
+			this.nested++;
 			(ctx ?? this.ecs).flush();
+			this.nested--;
 			this.flushed = true;
 			this.finishFlush();
+			if (reader !== null && (foreign || this.structurals > structurals)) {
+				reader.heard ??= start;
+				this.met("the work of others in the flush of a reader");
+			}
 			ledger.by = by;
 		} else if (op.op === "spawn") this.spawn(op, ctx);
 		else if (op.op.startsWith("batch")) this.batch(op);
@@ -1024,7 +1094,7 @@ export class World {
 		if (how === "commands" || how === "queue") {
 			for (const key of keys) {
 				const list = how === "queue" ? this.queued : this.waiting;
-				list.push({ op: "spawn", key, names, values });
+				list.push({ op: "spawn", key, names, values, from: ledger.by });
 				const named = (id) => this.born(key, id);
 				if (how === "queue") this.queue.spawn(this.entries(names, values), named);
 				else named(ctx.commands.spawn(...items));
@@ -1140,7 +1210,8 @@ export class World {
 		}
 		const queue = op.how === "queue";
 		const on = queue ? this.queue : ctx.commands;
-		(queue ? this.queued : this.waiting).push({ op: op.op, key, names, values });
+		const from = this.ledger.by;
+		(queue ? this.queued : this.waiting).push({ op: op.op, key, names, values, from });
 		if (["drop", "renew"].includes(op.op)) for (const n of names) on.remove(id, def[n]);
 		if (["add", "over", "renew"].includes(op.op)) {
 			if (queue) for (const e of this.entries(names, values)) on.add(id, e.def, e.values);
@@ -1205,6 +1276,8 @@ export class World {
 		const kept = frame.transact ? this.keep() : null;
 		const mark = this.waiting.length;
 		Object.assign(this, { phase: null, flushed: false, faulted: false, thrown: false });
+		this.reader = null;
+		this.nested = 0;
 		this.rolledBack = false;
 		this.inUpdate = true;
 		let threw = false;
@@ -1217,10 +1290,10 @@ export class World {
 		}
 		this.inUpdate = false;
 		movesOf(layout, layoutOf(ecs), "a frame").forEach((what) => this.met(what));
-		if (!threw) this.finishSettle();
+		if (!threw) this.finishSettle(false);
 		else {
 			this.met("a frame that throws");
-			if (this.settle !== null) this.finishSettle();
+			if (this.settle !== null) this.finishSettle(true);
 			else if (this.faulted) this.finishRound();
 			this.waiting = this.faulted || this.flushed ? [] : this.waiting.slice(0, mark);
 			this.round = null;

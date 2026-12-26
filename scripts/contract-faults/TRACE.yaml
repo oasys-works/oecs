@@ -1,14 +1,16 @@
 TRACE-1:
   - file: src/core/ecs/schedule.ts
     from: |
+      		if (DEV) ctx.trace?.phaseBoundary(phase.name);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |
+      		// contract: DEFER-1
       		ctx.flush();
     to: |
       		if (DEV) ctx.trace?.phaseBoundary(phase.name);
+      		// contract: DEFER-1
       		ctx.flush();
-  - file: src/core/ecs/schedule.ts
-    from: |
-      		if (DEV) ctx.trace?.phaseBoundary(phase.name);
-    to: ""
 TRACE-2:
   - file: src/core/ecs/system_context.ts
     from: store.trace?.commandQueued("add", e, bundleDef(items[i]).id);

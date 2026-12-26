@@ -173,6 +173,7 @@ export interface RelationHooks {
 	compactRelations(): number;
 	linksOf(id: EntityID): RelationLink[];
 	doomedWith(root: EntityID): EntityID[];
+	walkNeeds(root: EntityID): boolean;
 	relationBackingSparseId(def: RelationDef): SparseComponentID;
 	forEachTargetMatch(
 		target: EntityID,

@@ -3,6 +3,7 @@ import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import type { EntityID, StoredEntity } from "../../entity";
 import type { SystemContext } from "../../system_context";
+import type { Plugin } from "../../plugin";
 import { ECS_ERROR } from "../../utils/error";
 import { eventKey, signalKey } from "../../event";
 import { resourceKey } from "../../resource";
@@ -212,7 +213,7 @@ function lockstepWorld(seed: number, float: boolean) {
 
 describe("transact: a world that fails and retries equals a world that never failed", () => {
 	for (const float of [false, true]) {
-		// contract: RELATION-12, RESTORE-13, ROW-6, QUERY-10, DEFER-15
+		// contract: RELATION-12, RESTORE-13, ROW-6, QUERY-10
 		it(`random faults in every frame, ${float ? "float" : "integer"} columns`, () => {
 			let failures = 0;
 			for (let seed = 1; seed <= 25; seed++) {
@@ -266,6 +267,50 @@ describe("transact: what a failed frame gives back", () => {
 			got = err;
 		}
 		expect(got).toBe(boom);
+	});
+
+	// contract: DEFER-15
+	it("the commands that waited before the frame go back", () => {
+		const run = (fails: boolean) => {
+			let ctx!: SystemContext;
+			const early: Plugin<{}> = {
+				name: "early",
+				install(host) {
+					ctx = host.context;
+					return {};
+				}
+			};
+			const world = ECS.create({ plugins: [snapshots(), early] });
+			const A = world.registerComponent({ x: "i32" });
+			const B = world.registerComponent({ z: "i32" });
+			const ids = [1, 2, 3, 4, 5].map((x) => world.spawnBundle(A({ x })));
+			system(world, SCHEDULE.UPDATE, (own) => {
+				own.flush();
+				own.commands.add(ids[4], B, { z: -1 }).add(ids[0], B, { z: -2 }).despawn(ids[0]);
+				throw new Error("boom");
+			});
+			world.startup();
+			ctx.commands.add(ids[0], B, { z: 7 }).remove(ids[1], A).despawn(ids[2]).disable(ids[3]);
+			ctx.commands.spawn(B({ z: 8 }));
+			if (fails) expect(() => world.transact(STEP)).toThrow("boom");
+			world.flush();
+			const bs: number[] = [];
+			world.query(B).forEachEntity((e) => void bs.push(world.getField(e, B, "z")));
+			const left = ids.map((e) =>
+				world.isAlive(e) ? [world.hasComponent(e, A), world.isDisabled(e)] : "dead"
+			);
+			return { bs: bs.sort(), left };
+		};
+		const never = run(false);
+		expect(never.bs).toEqual([7, 8]);
+		expect(never.left).toEqual([
+			[true, false],
+			[false, false],
+			"dead",
+			[true, true],
+			[true, false]
+		]);
+		expect(run(true)).toEqual(never);
 	});
 
 	// contract: RESTORE-13, RESTORE-16

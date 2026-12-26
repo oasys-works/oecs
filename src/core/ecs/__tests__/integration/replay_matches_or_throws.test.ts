@@ -848,12 +848,15 @@ describe("rule 8, commands that the simulation queues", () => {
 			});
 		},
 		"an onAdded hook": (w, act) =>
-			void w.ecs.registerSystem({
-				reads: [],
-				writes: [],
-				fn: () => {},
-				onAdded: once(act)(w)
-			}),
+			void w.ecs.addSystems(
+				UPDATE,
+				w.ecs.registerSystem({
+					reads: [],
+					writes: [],
+					fn: () => {},
+					onAdded: once(act)(w)
+				})
+			),
 		"an onRemoved hook": (w, act) => {
 			const gone = w.ecs.registerSystem({
 				reads: [],
@@ -1495,31 +1498,24 @@ describe("rule 9, a restore while recording", () => {
 	});
 
 	// contract: COMMAND-23
-	it("flushes the commands of an observer that wait when it loads", () => {
+	it("flushes the commands that wait when it loads", () => {
 		const config: Config = {
-			setup: (w) => {
-				w.ecs.observe(w.P, {
-					granularity: "entity",
-					access: { exclusive: true } as never,
-					onSet: (_e, ctx) => {
-						if (w.ecs.entityCount < 5) ctx.commands.spawn(w.P({ x: 30, y: 0 }));
-					}
-				});
-			}
+			setup: (w) => void w.system(UPDATE, (ctx) => void (w.shared.ctx = ctx))
 		};
+		const spawnLater = (w: World) =>
+			void (w.shared.ctx as SystemContext).commands.spawn(w.P({ x: 30, y: 0 }));
 		const live = record(config, (w) => {
 			w.start();
 			w.tick();
-			setX(w, 5);
-			w.tick();
+			spawnLater(w);
 			w.ecs.flush();
 			const save = w.ecs.snapshots.capture();
 			w.tick();
 			w.ecs.snapshots.restore(save);
 			w.tick();
 		});
-		expect(ticks(live)[2].rewound).toBe(true);
-		matches(config, live);
+		expect(ticks(live)[1].rewound).toBe(true);
+		matches(config, live, (twin) => ({ beforeRewind: () => spawnLater(twin) }));
 	});
 
 	// contract: COMMAND-24

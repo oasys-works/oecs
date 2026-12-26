@@ -1256,6 +1256,40 @@ export function cursorsAndRefs(lib) {
 		eq(what, `the read-only cursor reads y of ${i}`, rcur.at(ents[i]).y, i * 2);
 	}
 
+	// ── a cursor before its first `at()` ────────────────────────────────────
+	// It stands on no entity, so a read and a write must throw. A sparse one in production reads
+	// `undefined` and writes nothing. The entity in the first slot is where a cursor that starts
+	// at row 0 would land.
+	{
+		const Sparse = ecs.registerComponent({ x: "i32" }, { name: "SparsePos", storage: "sparse" });
+		ecs.addComponent(ents[0], Sparse, { x: 41 });
+		for (const [name, def] of [
+			["dense", Pos],
+			["sparse", Sparse]
+		]) {
+			const early = [
+				["a read of cursor()", () => ecs.cursor(def).x],
+				["a read of cursorRead()", () => ecs.cursorRead(def).x],
+				["a write of cursor()", () => (ecs.cursor(def).x = 7)]
+			];
+			for (const [call, run] of early) {
+				let error = null;
+				let got;
+				try {
+					got = run();
+				} catch (err) {
+					error = err;
+				}
+				counted();
+				const silent = name === "sparse" && !devBuild(lib);
+				if (silent ? got !== undefined && got !== 7 : error === null)
+					bad(what, `${call} of a ${name} component before at() gave ${got}`);
+			}
+			const moved = ecs.cursor(def).at(ents[0]).x;
+			eq(what, `the first ${name} value after those calls`, moved, name === "dense" ? 100 : 41);
+		}
+	}
+
 	// ── `tryGetField`: the total sibling of `getField` ──────────────────────
 	eq(what, "tryGetField on a component the entity holds", ecs.tryGetField(ents[0], Pos, "x"), 100);
 	eq(
@@ -1401,6 +1435,24 @@ export function immediateToggle(lib) {
 	return CHECKS - at;
 }
 
+/** The longest array that somebody makes with `new Array(length)` while `run` runs. */
+function longestArray(run) {
+	const real = globalThis.Array;
+	let longest = 0;
+	globalThis.Array = new Proxy(real, {
+		construct(target, args, made) {
+			if (args.length === 1 && args[0] > longest) longest = args[0];
+			return Reflect.construct(target, args, made);
+		}
+	});
+	try {
+		run();
+	} finally {
+		globalThis.Array = real;
+	}
+	return longest;
+}
+
 // ── 14. the guard on a restore of the whole world ───────────────────────────
 /**
  * A restore that must fail gives a named error, and it leaves the world unchanged.
@@ -1433,6 +1485,7 @@ export function worldRestoreGuard(lib) {
 	const MAGIC_OFF = 0;
 	const VERSION_OFF = 4;
 	const FRAME_HEADER = 20;
+	const FRAME_HEAD = 32;
 
 	const ecs = snapshotWorld(lib, { deterministic: true });
 	const Pos = ecs.registerComponent({ x: "i32", y: "i32" }, { name: "Pos" });
@@ -1520,6 +1573,28 @@ export function worldRestoreGuard(lib) {
 		new DataView(b.buffer).setUint32(FRAME_HEADER, 0, true);
 		return b;
 	});
+	// A count that promises more entries than the bytes hold. The refusal must come before the
+	// engine makes room for them.
+	{
+		const hostAt = FRAME_HEAD + view.getUint32(8, true) + view.getUint32(12, true);
+		const freeAt = hostAt + 12;
+		const archetypesAt = freeAt + 4 + 4 * view.getUint32(freeAt, true);
+		for (const [name, offset] of [
+			["free slots", freeAt],
+			["archetypes", archetypesAt]
+		]) {
+			for (const count of [0xffffffff, 0x7fffffff, 1 << 20]) {
+				const damaged = copy();
+				new DataView(damaged.buffer).setUint32(offset, count, true);
+				const label = `a save that promises ${count} ${name}`;
+				const longest = longestArray(() => refuses(label, () => damaged));
+				counted();
+				if (longest > bytes.length) {
+					bad(what, `${label}: the refusal came after an array of ${longest} items`);
+				}
+			}
+		}
+	}
 	counted();
 	if (StoreRestoreError === undefined) bad(what, `the entry does not export StoreRestoreError`);
 	{
@@ -2596,6 +2671,37 @@ export function pluginStorage(lib) {
 			world.dispose();
 		}
 
+		// A save writes names as UTF-8. A byte order mark must stay, and a name with half of a
+		// pair must still name the same store, component and system.
+		for (const mark of ["\uFEFF", "\uD800", "\uDC00"]) {
+			const seen = [];
+			const probe = {
+				name: `${mark}probe.Mark`,
+				capture: () => new Uint8Array([7]),
+				restore: (section) => seen.push(...section)
+			};
+			const world = ECS.create({
+				deterministic: true,
+				plugins: [lib.snapshots(), rawStorage(probe)]
+			});
+			const code = `U+${mark.charCodeAt(0).toString(16).toUpperCase()}`;
+			let error = null;
+			try {
+				world.snapshots.restore(world.snapshots.capture());
+			} catch (err) {
+				error = err;
+			}
+			counted();
+			if (error !== null) {
+				bad(
+					what,
+					`a world refused its own save, whose store name starts with ${code}: ${error.message}`
+				);
+			}
+			eqList(what, `the section of a store whose name starts with ${code}`, seen, [7]);
+			world.dispose();
+		}
+
 		// Refusals, each before the world changes.
 		const refuse = (name, dst, frame, needles) => {
 			const hash = dst.w.snapshots.stateHash();
@@ -2650,7 +2756,8 @@ export function pluginStorage(lib) {
 			const now = plain.w.snapshots.capture();
 			const view = new DataView(now.buffer, now.byteOffset);
 			const tailLen = view.getUint32(20, true) + view.getUint32(24, true) + eventsLength(view);
-			const clockLen = 12;
+			// The host state of this scene in a version 1 frame has 44 bytes. The clocks came later.
+			const clockLen = view.getUint32(16, true) - 44;
 			const headLen = view.getUint32(4, true) >= 5 ? 32 : 28;
 			const body = now.subarray(headLen, now.length - tailLen - clockLen);
 			const v1 = new Uint8Array(20 + body.length);
@@ -2945,9 +3052,9 @@ export const PROBES = [
 	["the guard on a sparse restore", sparseRestoreGuard, 3],
 	["the frame trace", frameTrace, 1],
 	["the explicit removal of a relation", relationRemoval, 18],
-	["the cursors and the single-entity refs", cursorsAndRefs, 23],
+	["the cursors and the single-entity refs", cursorsAndRefs, 31],
 	["the immediate toggle from the host", immediateToggle, 12],
-	["the guard on a restore of the whole world", worldRestoreGuard, 57],
+	["the guard on a restore of the whole world", worldRestoreGuard, 105],
 	["the immediate component writes of the host", immediateComponentWrites, 29],
 	["the refusal of a value that is not a template", templateRefusals, 6],
 	["the dense-path refusals of a query", denseReaderRefusals, 10],
@@ -2955,7 +3062,7 @@ export const PROBES = [
 	["the open phase set", openPhases, 27],
 	["the write seam at a phase the caller added", seamAtAddedPhase, 7],
 	["the shape of a where term", whereTerms, 24],
-	["the storage seam and the access domains", pluginStorage, 115]
+	["the storage seam and the access domains", pluginStorage, 129]
 ];
 
 /** Run each probe. It gives back the count of the probes and the count of the

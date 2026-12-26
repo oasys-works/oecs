@@ -13,6 +13,7 @@
 import { Difference, differ } from "./entities.mjs";
 import { pick } from "./entity_model.mjs";
 import { ending } from "./guard.mjs";
+import { LOG_FAMILIES } from "./logs.mjs";
 import { describeLayer, partsOf, runLayer } from "./layer.mjs";
 import {
 	BOOM,
@@ -813,6 +814,7 @@ const sessions = (rules) => (seed) => {
 		ring: rules.ring === true,
 		editor: rules.edits === true,
 		solid: rules.effects === true,
+		bare: rules.effects === true && chance(0.4),
 		effects: rules.effects ? times(3, () => times(below(2), () => spec())) : [],
 		stable: chance(0.5),
 		extras: chance(0.3),
@@ -1003,7 +1005,8 @@ export const REPLAY_FAMILIES = {
 			"spoiled",
 			"ownError"
 		)
-	}
+	},
+	...LOG_FAMILIES
 };
 
 function* cutsOf(made) {

@@ -154,6 +154,7 @@
  *   node bench/net-oracle/run.mjs --views              # Solid views and the owners that end them
  *   node bench/net-oracle/run.mjs --replays            # a recorded session against its replay
  *   node bench/net-oracle/run.mjs --hashes             # two worlds, their states and their hashes
+ *   node bench/net-oracle/run.mjs --frames             # what an update owes to its callbacks
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -253,11 +254,16 @@
  *   --replays      run the random replays alone. `--family=name[,name]` picks from commands,
  *                  rings, edits, rolls, hashes, numbers, drains, startups, throws, lasts, booms,
  *                  systems, moods, effects, writes, ends, dawns, signals, saves, helds, files,
- *                  changes, loads, others and mixed. `--seed` and `--soak` work as they do above.
+ *                  changes, loads, others, mixed, clears, sparse-loads, rewinds, copies and
+ *                  pushes. `--seed` and `--soak` work as they do above.
  *   --replays=0    omit the random replays from the suite and from the soak
  *   --hashes       run the random hashes alone. `--family=name[,name]` picks from twins, loads
  *                  and flips. `--seed` and `--soak` work as they do above.
  *   --hashes=0     omit the random hashes from the suite and from the soak
+ *   --frames       run the random frames alone. `--family=name[,name]` picks from the families of
+ *                  flushes.mjs, endings.mjs, watchers.mjs, walks.mjs, schedules.mjs, values.mjs
+ *                  and passes.mjs. `--seed` and `--soak` work as they do above.
+ *   --frames=0     omit the random frames from the suite and from the soak
  *   --quiet        less per-case detail. The random layers then stop at the first
  *                  difference, and make no smaller case of it
  *
@@ -296,6 +302,7 @@ import { PRIMITIVE_FAMILIES, describePrimitiveFailure, primitiveArms } from "./p
 import { REPLAY_FAMILIES, describeReplayFailure, replayArms } from "./replays.mjs";
 import { STEPPER_FAMILIES, describeStepperFailure, stepperArms } from "./steppers.mjs";
 import { VIEW_FAMILIES, describeViewFailure, viewArms } from "./views.mjs";
+import { FRAME_FAMILIES, describeFrameFailure, frameArms } from "./frames.mjs";
 import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
 import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
@@ -668,6 +675,8 @@ const runViews = randomLayer("views", VIEW_FAMILIES, viewArms, describeViewFailu
 const runViewArms = async (lib) => runViews(withSolid(lib, await loadSolid()));
 const runReplays = randomLayer("replays", REPLAY_FAMILIES, replayArms, describeReplayFailure);
 const runReplayArms = async (lib) => runReplays(withSolid(lib, await loadSolid()));
+const runFrames = randomLayer("frames", FRAME_FAMILIES, frameArms, describeFrameFailure);
+const runFrameArms = async (lib) => runFrames(withSolid(lib, await loadSolid()));
 const runHashArms = randomLayer("hashes", HASH_FAMILIES, hashArms, describeHashFailure);
 const WITH_SYSTEMS = flag("systems", "1") !== "0";
 const WITH_OBSERVERS = flag("observers", "1") !== "0";
@@ -677,11 +686,12 @@ const WITH_STEPPERS = flag("steppers", "1") !== "0";
 const WITH_VIEWS = flag("views", "1") !== "0";
 const WITH_REPLAYS = flag("replays", "1") !== "0";
 const WITH_HASHES = flag("hashes", "1") !== "0";
+const WITH_FRAMES = flag("frames", "1") !== "0";
 
 /** The lives and the late kernels of `pools.mjs`. */
 async function runPoolArms(lib) {
 	const one = argv.includes("--pools") && argv.some((a) => a.startsWith("--seed="));
-	const { cases, failures } = await poolArms(lib, {
+	const { cases, failures } = await poolArms(withSolid(lib, await loadSolid()), {
 		families: pickedFamilies(POOL_FAMILIES),
 		seed: one ? OPT.seed : null,
 		soak: OPT.soak,
@@ -776,6 +786,9 @@ try {
 	} else if (argv.includes("--hashes")) {
 		console.log(`net-oracle hashes (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = runHashArms(lib).cases;
+	} else if (argv.includes("--frames")) {
+		console.log(`net-oracle frames (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = (await runFrameArms(lib)).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -933,6 +946,7 @@ try {
 		if (WITH_STEPPERS) cases += runStepperArms(lib).cases;
 		if (WITH_VIEWS) cases += (await runViewArms(lib)).cases;
 		if (WITH_REPLAYS) cases += (await runReplayArms(lib)).cases;
+		if (WITH_FRAMES) cases += (await runFrameArms(lib)).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -1270,6 +1284,10 @@ try {
 		if (WITH_HASHES) {
 			console.log(`\n[19] random hashes, each one against the state`);
 			cases += runHashArms(lib).cases;
+		}
+		if (WITH_FRAMES) {
+			console.log(`\n[20] random frames, and what each one owes to its callbacks`);
+			cases += (await runFrameArms(lib)).cases;
 		}
 	}
 

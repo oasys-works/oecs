@@ -575,3 +575,29 @@ QUERY-17:
     to: |-
       q.assertDenseOnly("changed().forEachColumns");
       		if (DEV) {
+QUERY-18:
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this.walkDepth > 0 && this.has(index)) this.refuseLeave();
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (this.isAlive(buf[i])) this._assertOffWalks(buf[i]);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: if (DEV && set.size === 1) this._store.assertMayLeave(idx);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      if (DEV) this._store.assertMayLeave(idx);
+      		this._unlinkReverse
+    to: this._unlinkReverse
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      if (DEV) this._store.assertMayLeave(idx);
+      			this._forward
+    to: this._forward
+  - file: src/plugins/relations/relation_store.ts
+    from: return this.sourcesOf(id).some(single);
+    to: return this.sourcesOf(id).some(single) && id === (0 as EntityID);
+  - file: src/core/ecs/store.ts
+    from: if (relations !== null && relations.walkNeeds(root)) throw memberLeavesWalkError("despawn");
+    to: ""

@@ -61,9 +61,8 @@ describe("resolveECSMemory, axis A: how big", () => {
 		const entities = 10_000;
 		const plan = resolveECSMemory({ entities });
 		expect(plan.sizing).toBe("entities");
-		// pow2(10_000 / 8 archetypes) = pow2(1250) = 2048
 		expect(plan.columnCapacity).toBe(DEFAULT_COLUMN_CAPACITY);
-		expect(plan.columnShare).toEqual({ rows: 2048, archetypes: 8 });
+		expect(plan.columnShare).toEqual({ rows: 1250, archetypes: 8 });
 		// pow2(2 × 10_000) = 32768
 		expect(plan.entityIndexCapacity).toBe(32_768);
 		expect(plan.capBytes).toBe(STORE_MAX_BYTE_OFFSET);
@@ -108,8 +107,8 @@ describe("resolveECSMemory, axis A: how big", () => {
 		const plan = resolveECSMemory({ entities: 50_000, archetypes: 4, maxBytes: 64 * MiB });
 		expect(plan.sizing).toBe("entities+maxBytes");
 		expect(plan.capBytes).toBe(64 * MiB);
-		// pow2(50_000 / 4) = 16384, and pow2(2 × 50_000) = 131072
-		expect(plan.columnShare).toEqual({ rows: 16_384, archetypes: 4 });
+		// pow2(2 × 50_000) = 131072
+		expect(plan.columnShare).toEqual({ rows: 12_500, archetypes: 4 });
 		expect(plan.entityIndexCapacity).toBe(131_072);
 		// Sized backwards from a 64 MiB cap the index would have taken the full
 		// EntityID space, eight times what the count needs.

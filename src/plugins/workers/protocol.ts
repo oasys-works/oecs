@@ -63,4 +63,5 @@ export interface WorkerReply {
 	readonly type: "ready" | "kernel" | "yielded";
 	readonly slot?: number;
 	readonly error?: string;
+	readonly misfit?: number;
 }

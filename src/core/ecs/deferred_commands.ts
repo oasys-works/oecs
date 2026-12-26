@@ -8,7 +8,7 @@
  ***/
 
 import { DEV } from "../../dev_flag";
-import { enterValues, leaveValues } from "./value_read";
+import { enterValues, fieldValue, leaveValues } from "./value_read";
 import type { ComponentDef } from "./component";
 import type { EntityID } from "./entity";
 import { valuesAfterThrow } from "./ref";
@@ -60,6 +60,8 @@ export class DeferredCommandBuffer {
 	public toggleLen = 0;
 	public spawnLen = 0;
 
+	public waiting = 0;
+
 	private _flushes = 0;
 	private readonly _mark = {
 		flushes: 0,
@@ -108,7 +110,7 @@ export class DeferredCommandBuffer {
 			// contract: COMP-3
 			if (DEV) enterValues();
 			// contract: COMP-1, DEFER-8
-			for (let f = 0; f < fields.length; f++) pool[at + f] = values[fields[f]] ?? 0;
+			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
 			if (DEV) leaveValues();
 		} catch (error) {
 			if (DEV) leaveValues();
@@ -179,6 +181,10 @@ export class DeferredCommandBuffer {
 
 	public get pendingCount(): number {
 		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+	}
+
+	public beginRun(): void {
+		this.waiting = this.addLen + this.removeLen + this.destroyLen + this.toggleLen;
 	}
 
 	public clearAdds(): void {

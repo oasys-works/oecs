@@ -5,6 +5,7 @@
  * Each family runs alone too, because one fault can hide another.
  */
 import { rng } from "./spec.mjs";
+import { countsOf } from "./moving.mjs";
 import { Divergence } from "./driver.mjs";
 import {
 	Author,
@@ -32,6 +33,11 @@ export class Difference extends Error {
 export function differ(kind, message) {
 	throw new Difference(kind, message);
 }
+
+/** Names that a plain object or an instance has without a value of its own. */
+const INHERITED = ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"];
+/** What each case gives a field that nobody set. */
+class Instance {}
 
 const QUERIES = [
 	[["A"], []],
@@ -95,7 +101,7 @@ export class World {
 			const schema = Object.fromEntries(
 				fieldsOf(name).map((f) => {
 					const type = typeOf(name, f, spec.float);
-					return [f, type === "entity" ? "i32" : type];
+					return [this.fieldName(f), type === "entity" ? "i32" : type];
 				})
 			);
 			const options = isSparse(name) ? { name, storage: "sparse" } : { name };
@@ -162,13 +168,24 @@ export class World {
 	/** The fields as the engine takes them. An entity that nobody named is left out, and a
 	 * host command, which wants each field, gets the 0 that its docs name. */
 	plain(values, complete = false) {
-		const out = {};
+		const out = this.spec.instances ? new Instance() : {};
+		// An assignment to `__proto__` sets no field.
+		const set = (f, value) => {
+			if (this.spec.names === undefined) out[f] = value;
+			else
+				Object.defineProperty(out, this.fieldName(f), { value, enumerable: true, writable: true });
+		};
 		for (const [f, v] of Object.entries(values)) {
 			if (v === null) {
-				if (complete) out[f] = 0;
-			} else out[f] = typeof v === "object" ? this.ids.get(v.e) : v;
+				if (complete) set(f, 0);
+			} else set(f, typeof v === "object" ? this.ids.get(v.e) : v);
 		}
 		return out;
+	}
+
+	/** The name that the engine knows a field by. */
+	fieldName(field) {
+		return this.spec.names?.[field] ?? field;
 	}
 
 	/** `from` is the world, or the `ctx` of a system. Both have the same three calls. */
@@ -340,8 +357,9 @@ export class World {
 		}
 	}
 
-	write({ name, field, how, value }, from, id) {
+	write({ name, field: plain, how, value }, from, id) {
 		const def = this.def[name];
+		const field = this.fieldName(plain);
 		const v = this.plain({ v: value }).v;
 		if (how === "update") from.updateField(id, def, field, (now) => now + v);
 		else if (how === "cursor") from.cursor(def).at(id)[field] = v;
@@ -486,7 +504,7 @@ export class World {
 				for (const k of info.members) queue.remove(ids.get(k), def[op.name]);
 				break;
 			case "set":
-				queue.setField(id, def[op.name], op.field, this.plain({ v: info.value }).v);
+				queue.setField(id, def[op.name], this.fieldName(op.field), this.plain({ v: info.value }).v);
 				break;
 			case "off":
 				queue.disable(id);
@@ -605,7 +623,7 @@ export function check(w) {
 		if (facts.live.has(key)) continue;
 		same("isAlive", key, ecs.isAlive(id), false);
 		same("hasComponent", key, ecs.hasComponent(id, def.A), false);
-		same("tryGetField", key, ecs.tryGetField(id, def.A, "x"), undefined);
+		same("tryGetField", key, ecs.tryGetField(id, def.A, w.fieldName("x")), undefined);
 	}
 	if (spec.unborn) {
 		for (const id of w.lost) {
@@ -631,7 +649,7 @@ export function check(w) {
 			const held = isSparse(name) ? ecs.hasSparse(id, def[name]) : ecs.hasComponent(id, def[name]);
 			same(`the presence of ${name}`, key, held, e.held.has(name));
 			for (const field of fieldsOf(name)) {
-				const got = ecs.tryGetField(id, def[name], field);
+				const got = ecs.tryGetField(id, def[name], w.fieldName(field));
 				const label = `${name}.${field}`;
 				if (!held) {
 					same(label, key, got, undefined);
@@ -651,7 +669,7 @@ export function check(w) {
 					same(label, key, got, ids.get(want.e));
 					same("isAlive on a stored id", key, ecs.isAlive(got), facts.live.has(want.e));
 				} else same(label, key, got, want);
-				same(`getField of ${label}`, key, ecs.getField(id, def[name], field), got);
+				same(`getField of ${label}`, key, ecs.getField(id, def[name], w.fieldName(field)), got);
 			}
 		}
 		for (const [r, targets] of Object.entries(e.links)) {
@@ -668,6 +686,7 @@ export function check(w) {
 	if (ecs.entityCount !== facts.live.size) {
 		differ("entityCount", `entityCount is ${ecs.entityCount}, want ${facts.live.size}`);
 	}
+	checkCounts(w);
 	QUERIES.forEach(([all, none], i) => {
 		for (const disabled of [false, true]) {
 			const got = [];
@@ -683,6 +702,24 @@ export function check(w) {
 			differ(name, `${name} ${more}`);
 		}
 	});
+}
+
+/** A compiled module goes over as many rows of each archetype as the store tells it. */
+function checkCounts({ ecs, facts }) {
+	const groups = new Map();
+	for (const [key, { off }] of facts.live) {
+		const names = facts.dense(key);
+		if (names.flatMap(fieldsOf).length === 0) continue;
+		const group = groups.get(names.join()) ?? [0, 0];
+		groups.set(names.join(), [group[0] + 1, group[1] + (off ? 0 : 1)]);
+	}
+	const want = [...groups.values()].map((counts) => counts.join(" "));
+	ecs.publishRowCounts();
+	const [got, model] = [countsOf(ecs), want].map((all) => all.sort().join(", ") || "none");
+	if (got !== model) {
+		const text = `a compiled module reads the rows and enabled rows ${got}, want ${model}`;
+		differ("the row counts of the store", text);
+	}
 }
 
 /** Equal worlds have equal hashes even when the hash misses a part of the state, so
@@ -1098,6 +1135,16 @@ const FAMILIES_OF_HISTORIES = {
 		forge: 0.1,
 		rules: { sources: 0.4, strips: 0.25, unset: true },
 		needs: [...VIEWS, ...BACK, "a disabled entity with no row"]
+	},
+	names: {
+		seeds: 90,
+		paths: "one",
+		rowless: false,
+		twin: true,
+		aside: 0.2,
+		inherited: true,
+		rules: { sources: 0.4 },
+		needs: VIEWS
 	}
 };
 
@@ -1106,30 +1153,31 @@ function historyCase(family, seed) {
 	const salt = Math.imul(names.indexOf(family) + 1, 0x85ebca6b);
 	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ salt) >>> 0);
 	const settings = FAMILIES_OF_HISTORIES[family];
-	const {
-		paths,
-		rowless = true,
-		strict = false,
-		unborn = false,
-		twin = false,
-		rules = {}
-	} = settings;
+	const { paths, rowless = true, strict = false, unborn = false, rules = {} } = settings;
+	// An integer column stores a wrong value that is no number as 0, and only a float one shows it.
+	const float = settings.inherited === true && rand() < 0.5;
+	const twin = settings.twin === true && !float;
 	const world = {
 		paths: paths === "one" ? [pick(rand, PATHS)] : [...paths],
 		rowless,
 		strict,
 		unborn,
 		twin,
-		float: !twin && rand() < 0.25,
+		float: float || (!twin && rand() < 0.25),
 		shared: rand() < 0.3,
 		observed: rand() < 0.3,
 		capacity: pick(rand, [2, 4, 16])
 	};
+	if (settings.inherited) {
+		const names = [...INHERITED].sort(() => rand() - 0.5);
+		world.names = { x: names[0], y: names[1], to: names[2] };
+		world.instances = rand() < 0.4;
+	}
 	const author = new Author(rand, world, rules);
 	const script = [];
 	for (let i = 0; i < 12; i++) {
 		script.push(...author.run(1));
-		if (rand() < (settings.aside ?? 0)) {
+		if (rand() < (float ? 0 : (settings.aside ?? 0))) {
 			script.push(
 				rand() < 0.6
 					? { op: "away", ops: author.aside(3), into: pick(rand, ["same", "new"]) }
@@ -1201,7 +1249,7 @@ export function* cuts({ world, script }) {
 			for (let at = 0; at < list.length; at += size) yield () => list.splice(at, size);
 		}
 	}
-	for (const name of ["float", "shared", "observed"]) {
+	for (const name of ["float", "shared", "observed", "instances"]) {
 		if (world[name]) yield () => (world[name] = false);
 	}
 	for (const list of lists) {
@@ -1252,7 +1300,9 @@ export function smaller(made, first, again, { shrinkMs = 6000, cutsOf = cuts } =
 
 export function print({ world, script }) {
 	const facts = new Facts(world);
-	const traits = ["float", "shared", "observed", "worn"].filter((name) => world[name]);
+	const traits = ["float", "shared", "observed", "worn", "instances"].filter((name) => world[name]);
+	for (const [field, name] of Object.entries(world.names ?? {}))
+		traits.push(`the field ${field} has the name ${name}`);
 	const lines = [
 		`the ${world.paths.join(", ")} path, columnCapacity ${world.capacity}${traits.map((t) => `, ${t}`).join("")}`
 	];

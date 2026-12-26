@@ -27,16 +27,16 @@ WORLD-2:
       		validateDeltaTime(dt);
     to: ""
   - file: src/core/ecs/ecs.ts
-    from: this._fixedTimestep = validateFixedTimestep(value);
-    to: this._fixedTimestep = value;
+    from: const step = validateFixedTimestep(value);
+    to: const step = value;
 WORLD-3:
   - file: src/core/ecs/ecs.ts
     from: if (clock.accumulator > maxAcc) {
     to: if (clock.accumulator > maxAcc * 100) {
 WORLD-4:
   - file: src/core/ecs/ecs.ts
-    from: if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)
-    to: if (false)
+    from: if (oneStep && clock.accumulator >= dt)
+    to: if (oneStep && dt < 0)
 WORLD-5:
   - file: src/core/ecs/ecs.ts
     from: |
@@ -77,3 +77,7 @@ WORLD-7:
   - file: src/core/ecs/ecs.ts
     from: if (!ECS_OPTION_KEYS.has(key)) {
     to: if (false) {
+WORLD-8:
+  - file: src/core/ecs/ecs.ts
+    from: clock.accumulator = (clock.accumulator / this._fixedTimestep) * step;
+    to: ""

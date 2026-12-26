@@ -3,7 +3,8 @@
  *
  * This file imports nothing from the engine. It follows the page of the event rule. Each event
  * knows how many whole updates and whole steps ran since its emission, and each reader knows
- * where its previous run ended. A read owes a reader what came after that and still waits. The
+ * where its previous run ended. A read owes a reader what came after that and still waits, and
+ * what an observer sent in a flush of that run after the last read of the channel there. The
  * state is one plain object, so a copy of it is a save, and `transact` takes the copy back.
  */
 import { rng } from "./spec.mjs";
@@ -45,6 +46,7 @@ export class EventModel {
 		const { s } = this;
 		const { stage, gap, update } = s;
 		const e = { t: ++s.t, ch, stage, gap, update, whole: 0, steps: 0, ...more };
+		for (const r of Object.values(s.readers)) if (r.flushes) r.heard.push([e.t, ch]);
 		const paused = stage === "update" && s.dt === 0;
 		Object.assign(e, { paused, gone: false, goneFixed: false, why: null });
 		Object.assign(e, {
@@ -136,6 +138,7 @@ export class EventModel {
 	addReader(key, kind, fixed = false) {
 		const r = { key, kind, fixed, start: 0, end: 0, run: null, active: false, failed: false };
 		Object.assign(r, { ran: false, skipped: false, loaded: false });
+		Object.assign(r, { flushes: false, heard: [], owed: [], next: [] });
 		this.s.readers[key] = Object.assign(r, { born: this.s.t, seen: {}, redo: 0 });
 	}
 
@@ -148,7 +151,7 @@ export class EventModel {
 		r.active = true;
 		if (r.run === run) return;
 		const unit = this.s.stage === "startup" ? this.s.unit : null;
-		Object.assign(r, { run, start: r.end, failed: false, unit });
+		Object.assign(r, { run, start: r.end, failed: false, unit, heard: [], owed: r.next });
 	}
 
 	finish(key, ok) {
@@ -156,8 +159,21 @@ export class EventModel {
 		r.active = false;
 		if (!ok) r.redo = this.s.t;
 		if (!ok || r.failed) Object.assign(r, { failed: true, end: r.start });
-		else
+		else {
 			Object.assign(r, { end: this.s.t, ran: true, skipped: false, loaded: false, again: false });
+			r.next = r.heard.filter(([t, ch]) => t > (r.seen[ch] ?? 0)).map(([t]) => t);
+		}
+	}
+
+	/** The run of `key` flushes in `call`. */
+	flushing(key, call) {
+		const r = this.s.readers[key];
+		r.flushes = true;
+		try {
+			call();
+		} finally {
+			r.flushes = false;
+		}
 	}
 
 	skip(key) {
@@ -191,10 +207,11 @@ export class EventModel {
 
 	/** What a read of `ch` owes the reader now: `[event, verdict]` for each event. */
 	claims(ch, key) {
-		const { lo, fixed } = this.placeOf(ch, key);
+		const { r, lo, fixed } = this.placeOf(ch, key);
+		const owed = new Set(r.active ? r.owed : r.next);
 		return this.s.events[ch].map((e) => {
 			const waits = e.why === null && !(fixed ? e.goneFixed : e.gone);
-			return [e, waits && e.t > lo ? MUST : PAST];
+			return [e, waits && (e.t > lo || owed.has(e.t)) ? MUST : PAST];
 		});
 	}
 
@@ -273,6 +290,9 @@ const ODD = [
 	"Length",
 	"π"
 ];
+/** The start of each name in a world: nothing, a byte order mark, and half of a pair. A save
+ * writes names as UTF-8, which has no such half. */
+export const MARKS = ["", "\uFEFF", "\uD800"];
 const HOWS = ["a literal", "getters", "an instance", "more fields"];
 export const REFUSALS = {
 	unknown: {
@@ -321,6 +341,7 @@ export const CHANGES = {
  *   - `loads` holds the kinds of worlds that load a save,
  *   - `odd` chooses the field names, `barred` is a name that a register refuses, `changes` lets
  *     the caller change a list of names after its register, and `refuse` makes wrong calls,
+ *   - `flushes` lets each system flush in its run, and
  *   - `twice` lets a reader read two times in one run, and `silent` lets a run read nothing.
  */
 export function historyOf(seed, rules) {
@@ -387,13 +408,16 @@ export function historyOf(seed, rules) {
 				reads: readsOf(),
 				late: rules.yields === true ? i > 0 : i > 1 && chance(rules.late),
 				chatty: chance(0.3),
-				yields: rules.yields === true && hooks.includes("onAdd") && chance(0.8)
+				yields: rules.yields === true && hooks.includes("onAdd") && chance(0.8),
+				// Not on Born, because the flush spawns one, and the observer would run inside its own run.
+				flushes: rules.yields === true && rules.flushes === true && on === "Pet" && chance(0.5)
 			});
 		}
 	}
 	const keysOf = (test) => systems.map((_, key) => key).filter((key) => test(systems[key]));
 	const starts = keysOf(({ phase }) => phase.endsWith("STARTUP"));
 	const inUpdate = keysOf(({ reads, phase }) => reads.length === 0 && !phase.endsWith("STARTUP"));
+	const inFrame = keysOf(({ phase }) => !phase.endsWith("STARTUP"));
 	const emit = () => ({ op: "emit", ch: channel(), n: 1 + below(3), how: pick(rand, HOWS) });
 	const refuse = () => ({
 		op: "refuse",
@@ -422,6 +446,10 @@ export function historyOf(seed, rules) {
 			if (chance(rules.inner && 0.5)) ops.push({ op: "read", ch: channel() });
 			if (rules.refuse && chance(0.6)) ops.splice(below(3), 0, refuse());
 			if (rules.yields && chance(0.25)) ops.push({ op: "watch", key: below(observers.length) });
+			if (rules.flushes && chance(0.7)) {
+				ops.push({ op: "flush", again: chance(0.4) });
+				if (chance(0.3)) ops.push(emit());
+			}
 			out.push({ key, run: chance(0.7) ? 1 : 2, ops });
 		}
 		return out;
@@ -509,7 +537,13 @@ export function historyOf(seed, rules) {
 		}
 		// The lengths stay the same for a while, so a pause and a run of short updates are long.
 		if (chance(rules.steady ? 0.5 : 1)) dt = pick(rand, rules.dts);
-		const frame = { op: "frame", dt, acts: acts(inUpdate), skips: [], silent: [] };
+		const frame = {
+			op: "frame",
+			dt,
+			acts: acts(rules.flushes ? inFrame : inUpdate),
+			skips: [],
+			silent: []
+		};
 		for (const key of gated) {
 			if (!asleep.has(key) && chance(0.45)) asleep.set(key, chance(rules.long) ? 2 + below(4) : 1);
 			if (!asleep.has(key)) continue;
@@ -529,5 +563,6 @@ export function historyOf(seed, rules) {
 		script.push(frame);
 	}
 	hostOps(0.5);
-	return { channels, systems, observers, script, last: chance(0.5) };
+	const last = chance(0.5);
+	return { channels, systems, observers, script, last, mark: rules.marks ? pick(rand, MARKS) : "" };
 }

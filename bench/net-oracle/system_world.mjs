@@ -46,6 +46,9 @@ export const SAW = {
 	came: "a system that a running system added to a later phase",
 	joined: "a system that came while its phase ran",
 	added: "an onAdded that removed a system",
+	greeted: "an onAdded after startup()",
+	held: "an onAdded of a system that a condition holds back",
+	missed: "a system that went before its onAdded",
 	again: "an onRemoved that removed its own system",
 	other: "an onRemoved that removed another system",
 	ended: "a world that ended with hooks to run",
@@ -367,6 +370,8 @@ export class SystemWorld {
 
 	add({ phase, entries }) {
 		const { table, stats } = this;
+		// Whether the phase that is about to start takes the system is open.
+		if (table.greeting(phase) && table.runs.some((run) => run.phase === phase)) return;
 		const fine = entries.filter(({ key }) => {
 			const system = table.systems.get(key);
 			return this.handles.has(key) && system.held && system.phase === null;
@@ -420,6 +425,7 @@ export class SystemWorld {
 		const system = table.systems.get(key);
 		if (system === undefined || !this.handles.has(key) || (!system.held && !again)) return;
 		if (table.isDue(key) && this.spec.later !== true) return;
+		if (this.started && table.waits(key)) this.stats.saw(SAW.missed);
 		this.noteRemoval(key, system, again);
 		if (!again) table.remove(key);
 		system.goneBy = this.asking ? "a condition removed it" : "removeSystem";
@@ -512,10 +518,15 @@ export class SystemWorld {
 		this.checkThis(key, hook, self);
 		if (hook === "onAdded") {
 			const moment = "the moment of onAdded";
-			if (this.stage !== "startup" || this.table.run !== null) {
-				this.fail(moment, `${who} ran in ${this.where()}, and not at the head of startup()`);
-			}
 			if (!system.held) this.fail(moment, `${who} ran after removeSystem`);
+			else if (!this.table.greet(key)) {
+				const text = "neither at the head of startup() nor right before its phase";
+				this.fail(moment, `${who} ran in ${this.where()}, ${text}`);
+			}
+			if (this.stage === "update") {
+				this.stats.saw(SAW.greeted);
+				if (this.table.closed(system) !== undefined) this.stats.saw(SAW.held);
+			}
 			if (ctx === undefined) this.fail("the context of onAdded", `${who} got no context`);
 		}
 		const outer = this.hooking;
@@ -530,11 +541,20 @@ export class SystemWorld {
 		const system = table.systems.get(key);
 		const who = this.who(key);
 		if (system.how === "config") this.checkThis(key, "fn", self);
+		if (system.phase !== null && table.waits(key)) {
+			this.fail("onAdded", `${who} ran in ${this.where()} before its onAdded`);
+			return;
+		}
 		if (table.joins(key)) {
+			table.arrange();
 			table.late.delete(key);
 			system.runs++;
 		} else {
 			const due = table.next();
+			if (due?.greet) {
+				this.fail("onAdded", `${who} ran before onAdded of ${this.who(due.key, "onAdded")}`);
+				return;
+			}
 			if (due === null || due.key !== key) {
 				this.fail(...this.explain(key, due));
 				return;
@@ -661,6 +681,11 @@ export class SystemWorld {
 		if (this.loose !== null) return false;
 		const code = error?.category ?? null;
 		const due = table.next();
+		if (due?.greet) {
+			const text = `${this.who(due.key, "onAdded")} did not run in ${this.where()}`;
+			this.fail("onAdded", `onAdded of ${text}, and its phase did`);
+			return false;
+		}
 		if (due !== null) {
 			const what = code === null ? "" : `, and the call threw ${code}`;
 			const text = `${this.who(due.key)} did not run in ${table.run.phase} of ${this.where()}${what}`;
@@ -680,20 +705,11 @@ export class SystemWorld {
 		if (this.started) return;
 		const { table } = this;
 		this.stage = "startup";
-		const waiting = [...table.systems.values()].filter(
-			(s) => s.held && s.hooks.includes("onAdded")
-		);
 		table.beginStartup();
 		this.drive(() => this.ecs.startup());
 		this.stage = null;
 		table.begin([]);
 		this.started = true;
-		for (const { key, held } of waiting) {
-			const { onAdded } = this.counts.get(key);
-			if (!held || onAdded === 1) continue;
-			const text = `onAdded of ${this.who(key, "onAdded")} ran ${onAdded} times in startup(), want 1`;
-			this.fail("onAdded", text);
-		}
 	}
 
 	frame({ dt }) {

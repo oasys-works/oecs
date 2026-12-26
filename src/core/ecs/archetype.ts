@@ -48,7 +48,7 @@ const UNPLACED_DISABLED = UNPLACED_DISABLED_IMPORT;
 import type { BitSet } from "../../type_primitives";
 import { NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
 import { accessCheck } from "./access_check";
-import { changedByGetterError, enterValues, leaveValues } from "./value_read";
+import { changedByGetterError, enterValues, fieldValue, leaveValues } from "./value_read";
 import { UNPLACED_DISABLED as UNPLACED_DISABLED_IMPORT } from "./utils/unplaced";
 import { DEV } from "../../dev_flag";
 import { keepPrefix, putPrefix } from "./saved_state";
@@ -143,9 +143,10 @@ export class Archetype implements ArchetypeView {
 	public readonly flatColumns: ColumnBacking<AnyTypedArray>[] = [];
 	public bufs: AnyTypedArray[] = [];
 	private _widthBufs: AnyTypedArray[] = [];
-	public readonly rowTicks: (Uint32Array | undefined)[] = [];
+	// contract: CHANGE-20
+	public readonly rowTicks: (Float64Array | undefined)[] = [];
 	// contract: CHANGE-3
-	private _tickBufs: Uint32Array[] = [];
+	private _tickBufs: Float64Array[] = [];
 	private _tickCids: number[] = [];
 	private _colKind: Uint8Array = EMPTY_U8;
 	private _allF64 = true;
@@ -289,7 +290,7 @@ export class Archetype implements ArchetypeView {
 		if (this.rowTicks[cid] !== undefined) return;
 		const fc = this.fieldCount[cid];
 		if (fc === undefined || fc === 0) return;
-		const buf = new Uint32Array(Math.max(1, this._rowCap));
+		const buf = new Float64Array(Math.max(1, this._rowCap));
 		this.rowTicks[cid] = buf;
 		this._tickCids.push(cid);
 		this._tickBufs.push(buf);
@@ -322,7 +323,7 @@ export class Archetype implements ArchetypeView {
 		for (let i = 0; i < bufs.length; i++) {
 			let buf = bufs[i];
 			if (buf.length < cap) {
-				const grown = new Uint32Array(cap);
+				const grown = new Float64Array(cap);
 				grown.set(buf);
 				buf = bufs[i] = grown;
 				this.rowTicks[cids[i]] = grown;
@@ -616,9 +617,8 @@ export class Archetype implements ArchetypeView {
 		this.enabledCount = firstDisabled + 1;
 	}
 
-	// contract: ROW-1, ROW-11
+	// contract: ROW-1
 	public removeRow(row: number, entityRows: Int32Array): void {
-		if (DEV && this.iterDepth > 0) throw structuralMidWalkError("removeRow");
 		if (this.enabledCount === this.length) {
 			const eids = this._eids;
 			const last = this.length - 1;
@@ -821,7 +821,7 @@ export class Archetype implements ArchetypeView {
 		}
 		try {
 			if (DEV) enterValues();
-			for (let i = 0; i < names.length; i++) staged[at + i] = values[names[i]] ?? 0;
+			for (let i = 0; i < names.length; i++) staged[at + i] = fieldValue(values, names[i]);
 			if (DEV) leaveValues();
 		} catch (error) {
 			if (DEV) leaveValues();
@@ -886,13 +886,13 @@ export class Archetype implements ArchetypeView {
 		const bufs = this.bufs;
 		if (this._allF64) {
 			for (let i = 0; i < names.length; i++) {
-				(bufs[offset + i] as Float64Array)[row] = values[names[i]] ?? 0;
+				(bufs[offset + i] as Float64Array)[row] = fieldValue(values, names[i]);
 			}
 			return;
 		}
 		const kind = this._colKind;
 		for (let i = 0; i < names.length; i++) {
-			const v = values[names[i]] ?? 0;
+			const v = fieldValue(values, names[i]);
 			const k = kind[offset + i];
 			if (k === TAG_F64) (bufs[offset + i] as Float64Array)[row] = v;
 			else writeElem(k, bufs[offset + i], row, v);
@@ -1430,7 +1430,7 @@ function emptyArchetypeRowError(): ECSError {
 	);
 }
 
-function structuralMidWalkError(op: string): ECSError {
+export function structuralMidWalkError(op: string): ECSError {
 	return new ECSError(
 		ECS_ERROR.STRUCTURAL_DURING_ITERATION,
 		`${op} hit an archetype a live query iteration is visiting. An immediate structural mutation mid-walk relocates rows under the iterator, so entities get skipped or visited twice. Collect ids during the walk and mutate after it. Inside a system, use the deferred ctx.commands`

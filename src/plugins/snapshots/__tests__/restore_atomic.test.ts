@@ -203,8 +203,9 @@ describe("a save that is no good save", () => {
 		"a save of frame version %i loads, without the parts it lacks",
 		(version) => {
 			const { dense, sparse, host, storage, order } = unframeWorldSnapshot(SAVE);
-			const clock = host.subarray(0, host.length - 12);
-			const parts = [dense, sparse, version < 3 ? clock : host];
+			const old = host.subarray(0, host.length - 8);
+			const clock = old.subarray(0, old.length - 12);
+			const parts = [dense, sparse, version < 3 ? clock : old];
 			if (version > 1) parts.push(storage!);
 			if (version > 3) parts.push(order!);
 			const head = Uint32Array.from([WORLD_SNAPSHOT_MAGIC, version, ...parts.map((p) => p.length)]);

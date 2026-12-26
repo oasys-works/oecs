@@ -14,7 +14,6 @@ import {
 	type ParallelPlan
 } from "./plan";
 import type {
-	ChangeFeed,
 	Plugin,
 	PluginHost,
 	PluginMemory,
@@ -41,7 +40,6 @@ export type { AttachWorkersOptions } from "./pool";
  */
 export class ECSWorkers implements SystemRoutePlanner {
 	private readonly _memory: PluginMemory;
-	private readonly _changes: ChangeFeed;
 	private readonly _control: RouteControl;
 	private readonly _resolveQuery: (defs: ComponentDef[]) => Query<any>;
 	private readonly _fieldId: (def: ComponentDef<any>, field: string) => number;
@@ -50,6 +48,7 @@ export class ECSWorkers implements SystemRoutePlanner {
 	private _held: WorkerPool | null = null;
 	private _disposed = false;
 	private readonly _leaveColumns: (archetypes: readonly Archetype[]) => void;
+	private readonly _warn: (message: string) => void;
 
 	/** @internal */
 	constructor(host: PluginHost) {
@@ -58,10 +57,14 @@ export class ECSWorkers implements SystemRoutePlanner {
 		this._resolveQuery = (defs) => world.query(...defs);
 		this._fieldId = (def, field) => store.fieldIdOf(def, field);
 		this._leaveColumns = (archetypes) => store.leaveColumns(archetypes);
+		this._warn = (message) => store.warn(message);
 		this._memory = host.memory;
-		this._changes = host.changes;
 		// contract: WORKER-16
-		host.onDispose(() => this.dispose());
+		host.onDispose(() => {
+			this._disposed = true;
+			this.dispose();
+			for (const plan of this._plans) this.release(plan);
+		});
 		this._control = host.installRoute(this);
 	}
 
@@ -116,8 +119,8 @@ export class ECSWorkers implements SystemRoutePlanner {
 			{
 				store,
 				storeBase: this._memory.storeBase,
-				noteScan: (componentId: number) => this._changes.noteScan(componentId),
 				leaveColumns: this._leaveColumns,
+				warn: this._warn,
 				plans: () => this._plans,
 				started: (pool) => {
 					this._pool = pool;
@@ -137,7 +140,8 @@ export class ECSWorkers implements SystemRoutePlanner {
 			await pool.start();
 		} catch (error) {
 			// contract: WORKER-18
-			throw this._disposed ? worldDisposed() : error;
+			const stopped = (error as ECSError)?.category === ECS_ERROR.WORKERS_DETACHED;
+			throw this._disposed && stopped ? worldDisposed() : error;
 		}
 		return pool;
 	}
@@ -167,7 +171,7 @@ export class ECSWorkers implements SystemRoutePlanner {
 		// contract: WORKER-15
 		assertParallelQuery(config, query);
 		if (DEV) assertParallelConfig(config, query);
-		const plan = createParallelPlan(parallel, query, config.writes, this._fieldId);
+		const plan = createParallelPlan(parallel, query, this._fieldId);
 		this._plans.add(plan);
 		this._held?.register(plan);
 		return plan;
@@ -182,9 +186,7 @@ export class ECSWorkers implements SystemRoutePlanner {
 
 	/** @internal */
 	public dispose(): void {
-		this._disposed = true;
 		void this._held?.detach();
-		for (const plan of this._plans) this.release(plan);
 	}
 }
 
