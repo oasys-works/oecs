@@ -26,6 +26,8 @@ import type { SystemAccessDeclaration, SystemDescriptor } from "./system";
 export interface ObserverHost extends ChangeFeed {
 	/** Dev-only frame-trace sink (`null` when unset, always null in prod). */
 	readonly trace: FrameTraceSink | null;
+	/** Whether code of the simulation is on the stack. */
+	simulating: boolean;
 	/** Whether an onSet of `cid` still fires for `eid`, which a drain gave: it is
 	 * alive and enabled, and it holds the component. */
 	reportsSet(cid: number, eid: EntityID): boolean;

@@ -179,7 +179,9 @@ export {
 	FNV1A_PRIME,
 	fnv1a32,
 	fnv1aStep,
-	fnv1aStepWord,
+	mixColumn,
+	mixWord,
+	mixWords,
 	columnStoreStateHash
 } from "./state_hash";
 

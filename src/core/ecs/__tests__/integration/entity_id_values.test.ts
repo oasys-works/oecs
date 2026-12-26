@@ -156,8 +156,8 @@ describe("SAFE-18 a save from the version before", () => {
 		const a = load();
 		const b = build();
 		b.ecs.snapshots.restore(a.ecs.snapshots.capture());
-		expect(b.ecs.snapshots.stateHash()).toBe(3469792055);
-		expect(a.ecs.snapshots.stateHash()).toBe(3469792055);
+		expect(b.ecs.snapshots.stateHash()).toBe(250955812);
+		expect(a.ecs.snapshots.stateHash()).toBe(250955812);
 	});
 
 	it.each(FOREIGN)("%s is not alive, though id 0 is", (_, value) => {

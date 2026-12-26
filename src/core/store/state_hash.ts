@@ -54,16 +54,67 @@ export function fnv1aStep(hash: number, b: number): number {
 	return Math.imul(hash, FNV1A_PRIME) >>> 0;
 }
 
-/** One FNV-1a round folding a full 32-bit **word** into `hash`, the whole word
- * xored at once, not four byte rounds. A coarser fold than per-byte FNV-1a, but
- * equally deterministic and far cheaper, which is why `Store.stateHash` folds
- * its columns this way. This is the canonical word-step definition its
- * cold sparse and relation folds call. Its hot dense-column inner loop inlines this
- * exact step for speed and must stay in sync. Same `>>> 0` reasoning as
- * `fnv1aStep`. */
-export function fnv1aStepWord(hash: number, word: number): number {
-	hash = (hash ^ (word >>> 0)) >>> 0;
-	return Math.imul(hash, FNV1A_PRIME) >>> 0;
+const PRIME_1 = 0x9e3779b1 | 0;
+const PRIME_2 = 0x85ebca77 | 0;
+const BLOCK_WORDS = 1024;
+const BLOCK = new Uint32Array(BLOCK_WORDS);
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+/** Like the round of xxHash32. The rotation keeps two changes of a top bit from cancelling.
+ * It has an xor and not a sum, because a sum leaves the int32 range and is slow. */
+export function mixWord(hash: number, word: number): number {
+	const h = hash ^ Math.imul(word, PRIME_2);
+	return Math.imul((h << 13) | (h >>> 19), PRIME_1);
+}
+
+export function mixWords(hash: number, words: Uint32Array, count: number): number {
+	return mixRange(hash, words, 0, count);
+}
+
+function mixRange(hash: number, words: Uint32Array, start: number, end: number): number {
+	let a = hash | 0;
+	let i = start;
+	if (end - start >= 8) {
+		let b = PRIME_1;
+		let c = PRIME_2;
+		let d = 0;
+		for (const last = end - 3; i < last; i += 4) {
+			a = mixWord(a, words[i] | 0);
+			b = mixWord(b, words[i + 1] | 0);
+			c = mixWord(c, words[i + 2] | 0);
+			d = mixWord(d, words[i + 3] | 0);
+		}
+		a = mixWord(mixWord(mixWord(a, b), c), d);
+	}
+	for (; i < end; i++) a = mixWord(a, words[i] | 0);
+	return a;
+}
+
+/** The bytes decide the result, and their alignment and the byte order of the host don't. */
+export function mixColumn(hash: number, column: ArrayBufferView, bytes: number): number {
+	const count = (bytes + 3) >>> 2;
+	let h = hash;
+	if (LITTLE_ENDIAN && (column.byteOffset & 3) === 0 && (bytes & 3) === 0) {
+		const words = new Uint32Array(column.buffer, column.byteOffset, count);
+		for (let start = 0; start < count; start += BLOCK_WORDS) {
+			h = mixRange(h, words, start, Math.min(start + BLOCK_WORDS, count));
+		}
+		return h;
+	}
+	const view = new Uint8Array(column.buffer, column.byteOffset, bytes);
+	for (let start = 0; start < count; start += BLOCK_WORDS) {
+		const n = Math.min(BLOCK_WORDS, count - start);
+		for (let w = 0; w < n; w++) {
+			const k = (start + w) << 2;
+			let word = view[k];
+			if (k + 1 < bytes) word |= view[k + 1] << 8;
+			if (k + 2 < bytes) word |= view[k + 2] << 16;
+			if (k + 3 < bytes) word |= view[k + 3] << 24;
+			BLOCK[w] = word;
+		}
+		h = mixRange(h, BLOCK, 0, n);
+	}
+	return h;
 }
 
 /** FNV-1a 32-bit hash of a byte buffer. Returned as an unsigned 32-bit

@@ -131,6 +131,7 @@ import { pluginMissingError, pluginInstalledTwiceError } from "./utils/plugin_er
 import { EntityAllocator } from "./entity_allocator";
 import { DeferredCommandBuffer } from "./deferred_commands";
 import type { SaveState } from "./saved_state";
+import type { WorldWatch } from "./world_watch";
 import { storeRegionBytes } from "../store/store_regions";
 import type { FrameClock, SnapshotHooks, SnapshotHost } from "./snapshot";
 import type { StorageProvider } from "./storage_provider";
@@ -155,8 +156,9 @@ import {
 	findRegionEntry,
 	findRegionOffset,
 	FNV1A_OFFSET_BASIS,
-	FNV1A_PRIME,
-	fnv1aStepWord,
+	mixColumn,
+	mixWord,
+	mixWords,
 	growColumnStore,
 	growEntityIndex,
 	grownIndexSpan,
@@ -319,8 +321,6 @@ export interface StoreOptions {
 	deterministic?: boolean;
 }
 
-const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-
 const RETIRED_SLOT_REASON = `A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them`;
 
 function missingSparseError(): ECSError {
@@ -330,9 +330,11 @@ function missingSparseError(): ECSError {
 	);
 }
 
-function foldWords(digest: number, words: Uint32Array): number {
-	let h = digest | 0;
-	for (let w = 0; w < words.length; w++) h = Math.imul(h ^ words[w], FNV1A_PRIME);
+function foldMask(digest: number, words: ArrayLike<number>): number {
+	let last = words.length;
+	while (last > 0 && words[last - 1] === 0) last--;
+	let h = mixWord(digest, last);
+	for (let i = 0; i < last; i++) h = mixWord(h, words[i]);
 	return h;
 }
 
@@ -699,6 +701,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * not in `stateHash` or the snapshot, and monotonic across a restore. */
 	public changeTick: number = 1;
 
+	/** Whether code of the simulation is on the stack: a system, its hooks, a run
+	 * condition or an observer. A recorder reads it, see `host_commands.ts`. */
+	public simulating = false;
+
+	/** The recorders of this world. A new list for each change. */
+	public watches: readonly WorldWatch[] = [];
+
 	/** Advance the change tick and return the new value, the stamp for the
 	 * run that follows. Hot path: one increment per system run. */
 	public advanceChangeTick(): number {
@@ -760,7 +769,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * order. The events scratch is store-owned and reused, so a hook reads it
 	 * during the call and copies whatever it keeps. Cold path. */
 	public addStructuralHook(fn: (ev: StructuralObserverEvents) => void): void {
-		this._structuralHooks.push(fn);
+		this._structuralHooks.push((ev) => {
+			const { simulating } = this;
+			this.simulating = false;
+			try {
+				fn(ev);
+			} finally {
+				this.simulating = simulating;
+			}
+		});
 	}
 
 	// Destroy fires onRemove for every component the entity carried (a destroy is
@@ -1463,9 +1480,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// The world state hash
 	// =======================================================
 
-	/** FNV-1a-style 32-bit digest over (archetype_id, live_row_count, live
-	 * column bytes) for each archetype in id order, followed by the sparse
-	 * stores (out-of-identity components) in registration order.
+	/** 32-bit digest over (archetype_id, live_row_count, entity
+	 * ids, live column bytes) for each archetype in id order, followed by the
+	 * entity slots, and by the sparse stores (out-of-identity components) in
+	 * registration order. The slots decide the next ids, so two worlds with one
+	 * digest also give their next entities the same ids.
 	 * This is the canonical "live ECS state digest" for cross-replay
 	 * determinism. It replaces the earlier per-networked-component fold.
 	 *
@@ -1484,11 +1503,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * components), and strictly tighter than `columnStoreStateHash(...)`
 	 * which scans the full SAB including trailing unused capacity.
 	 *
-	 * **Per-word fold.** The inner column loop folds one 32-bit
-	 * word at a time using FNV-1a's `xor + imul(PRIME)` step. This is not
-	 * byte-for-byte FNV-1a-32 of the column bytes. It's a deterministic
-	 * digest with the same equality semantics, and much quicker than the
-	 * per-byte loop it replaces. Trailing 0 to 3 tail bytes (only possible for
+	 * **Per-word fold.** Each step folds one 32-bit word with the round of
+	 * xxHash32. Trailing 0 to 3 tail bytes (only possible for
 	 * u8 or u16 columns at odd row counts) are folded together as a single
 	 * little-endian word so the algorithm stays branch-free in the inner
 	 * loop. The 4-byte mask and `len` headers are folded as words for the
@@ -1507,7 +1523,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	 * target sets) is the determinism tax the flag gates. */
 	public stateHash(): number {
 		this._assertDeterministic("stateHash()");
-		let h = FNV1A_OFFSET_BASIS;
+		let h = FNV1A_OFFSET_BASIS | 0;
 		const archs = this._archGraph.ordered;
 		for (let i = 0; i < archs.length; i++) {
 			const arch = archs[i];
@@ -1515,63 +1531,41 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// An archetype outlives its last entity, a failed transact and a
 			// restore, so an empty one is history and not state.
 			if (len === 0) continue;
-			h = fnv1aStepWord(h, arch.mask.hash());
+			h = foldMask(h, arch.mask.words);
 			// Fold live row count as one word, so removed rows show up even
 			// when their bytes happen to remain in trailing slots.
-			h = fnv1aStepWord(h, len);
+			h = mixWord(h, len);
 			// Fold the enabled and disabled partition boundary: the disabled set
 			// is real game state, so two worlds with identical row bytes but a
 			// different `enabled_count` must diverge. The disabled rows' bytes are
 			// still folded below, because they sit within `[0, len)`. This word
 			// pins which of those rows are inert. Determinism holds under lockstep, same op
 			// sequence ⇒ same row order ⇒ same boundary (same basis as swap-remove).
-			h = fnv1aStepWord(h, arch.enabledCount);
+			h = mixWord(h, arch.enabledCount);
+			h = mixWords(h, arch.entityIds as unknown as Uint32Array, len);
 			const cols = arch.flatColumns;
 			for (let j = 0; j < cols.length; j++) {
 				const buf = cols[j].buf;
-				const lenBytes = len * buf.BYTES_PER_ELEMENT;
-				if (LITTLE_ENDIAN && (buf.byteOffset & 3) === 0 && (lenBytes & 3) === 0) {
-					h = foldWords(h, new Uint32Array(buf.buffer, buf.byteOffset, lenBytes >>> 2));
-					continue;
-				}
-				const view = new Uint8Array(buf.buffer, buf.byteOffset, lenBytes);
-				const wordCount = lenBytes >>> 2;
-				let k = 0;
-				// Hot inner loop: the per-word FNV step is deliberately inlined here
-				// rather than calling `fnv1aStepWord` (the shared definition the
-				// cold folds below use). Inlining the column fold is a
-				// deliberate perf decision. It is much quicker than the per-byte loop
-				// it replaced, and this
-				// scan dominates `stateHash`, run per tick over every live column.
-				// The step is identical to `fnv1aStepWord`. Keep them in sync.
-				for (let w = 0; w < wordCount; w++) {
-					// Assemble little-endian u32 from four byte loads. Works at
-					// any byteOffset alignment (u8 or u16 SAB columns may sit at
-					// 1- or 2-byte boundaries. A Uint32Array view would throw).
-					const word =
-						(view[k] | (view[k + 1] << 8) | (view[k + 2] << 16) | (view[k + 3] << 24)) >>> 0;
-					h = (h ^ word) >>> 0;
-					h = Math.imul(h, FNV1A_PRIME);
-					k += 4;
-				}
-				const tail = lenBytes & 3;
-				if (tail !== 0) {
-					// Zero-pad tail bytes into one little-endian word so the
-					// inner loop stays branchless. Three byte loads max.
-					let tailWord = view[k];
-					if (tail > 1) tailWord |= view[k + 1] << 8;
-					if (tail > 2) tailWord |= view[k + 2] << 16;
-					h = (h ^ (tailWord >>> 0)) >>> 0;
-					h = Math.imul(h, FNV1A_PRIME);
-				}
+				h = mixColumn(h, buf, len * buf.BYTES_PER_ELEMENT);
 			}
 		}
 
+		h = this._foldEntitySlots(h);
 		h = this._foldUnplacedDisabled(h);
 
+		h = this._foldSparseStores(h);
+		if (this._relations !== null) h = this._foldRelations(h, this._relations.stores);
+
+		// A world with no provider keeps the digest it had before this seam.
+		if (this._storages.length > 0) h = this._foldStorages(h);
+		return h >>> 0;
+	}
+
+	private _foldSparseStores(digest: number): number {
+		let h = digest;
 		// Fold the sparse stores (out-of-identity components) so the
 		// per-tick digest covers their membership + data too. Sparse data lives
-		// outside the archetype graph, so the loop above misses it entirely.
+		// outside the archetype graph, so the loop of `stateHash` misses it.
 		// Each store is walked in canonical entity-index order: SparseMap's
 		// native iteration is insertion and swap order, so two worlds with identical
 		// sparse contents reached by different add and remove histories would
@@ -1583,9 +1577,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// Fold the sparse-component id + member count, mirroring the
 			// archetype header: a store that exists on one side but is empty on
 			// the other still perturbs the digest. Cold path (scales with sparse
-			// members, not capacity), folds via the shared `fnv1aStepWord`.
-			h = fnv1aStepWord(h, s);
-			h = fnv1aStepWord(h, store.size);
+			// members, not capacity), folds via the shared `mixWord`.
+			h = mixWord(h, s);
+			h = mixWord(h, store.size);
 			const idxs = store.canonicalIndices();
 			const fieldCount = store.fieldNames.length;
 			for (let i = 0; i < idxs.length; i++) {
@@ -1594,22 +1588,26 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				// entities don't collide, and so the membership set is part of
 				// the digest (the destroy and purge path drops stale indices, so a
 				// recycled slot can't smuggle a previous occupant's data in).
-				h = fnv1aStepWord(h, index);
+				h = mixWord(h, index);
 				for (let f = 0; f < fieldCount; f++) {
 					// f64 field → two little-endian u32 words, matching the dense
 					// column path's explicit LE byte order (architecture-stable).
 					F64_HASH_SCRATCH.setFloat64(0, store.memberField(index, f), true);
-					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(0, true));
-					h = fnv1aStepWord(h, F64_HASH_SCRATCH.getUint32(4, true));
+					h = mixWord(h, F64_HASH_SCRATCH.getInt32(0, true));
+					h = mixWord(h, F64_HASH_SCRATCH.getInt32(4, true));
 				}
 			}
 		}
+		return h;
+	}
 
-		if (this._relations !== null) h = this._foldRelations(h, this._relations.stores);
-
-		// A world with no provider keeps the digest it had before this seam.
-		if (this._storages.length > 0) h = this._foldStorages(h);
-		return h >>> 0;
+	/** The entities with no component, and the slots that decide the next ids. */
+	private _foldEntitySlots(digest: number): number {
+		const { generations, highWater, freeIndices } = this._entityAllocator;
+		let h = mixWord(digest, highWater);
+		for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
+		for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
+		return h;
 	}
 
 	/** The disabled entities with no component are in no archetype row. */
@@ -1623,7 +1621,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		for (let i = 0; i < n; i++) {
 			if (rows[i] !== UNPLACED_DISABLED) continue;
 			found = true;
-			h = fnv1aStepWord(h, i);
+			h = mixWord(h, i);
 		}
 		if (!found) empty.holdsUnplacedDisabled = false;
 		return h;
@@ -1650,16 +1648,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// Fold the relation id header even for an empty multi relation (mirrors
 			// the sparse-store and archetype headers): a relation present on one
 			// side but empty on the other still perturbs the digest.
-			h = fnv1aStepWord(h, r) | 0;
+			h = mixWord(h, r);
 			// Canonical source and target ordering and the empty-set skip live solely in
 			// `forEachCanonicalTargetSet`, shared with
 			// `snapshotRelations` and `pairsOf`, so the three can't disagree. Fold
 			// the source index + target count, then each target id (full EntityID,
 			// generation included, matching the exclusive sparse-field path).
 			rs.forEachCanonicalTargetSet((idx, targets, count) => {
-				h = fnv1aStepWord(h, idx) | 0;
-				h = fnv1aStepWord(h, count) | 0;
-				for (let t = 0; t < count; t++) h = fnv1aStepWord(h, targets[t]) | 0;
+				h = mixWord(h, idx);
+				h = mixWord(h, count);
+				for (let t = 0; t < count; t++) h = mixWord(h, targets[t]);
 			});
 		}
 		return h >>> 0;
@@ -1673,13 +1671,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _foldStorages(digest: number): number {
 		let h = digest;
 		const fold = (word: number): void => {
-			h = fnv1aStepWord(h, word >>> 0);
+			h = mixWord(h, word | 0);
 		};
 		const storages = this._storages;
 		for (let s = 0; s < storages.length; s++) {
 			const provider = storages[s];
 			if (provider.hash === undefined) continue;
-			h = fnv1aStepWord(h, s);
+			h = mixWord(h, s);
 			provider.hash(fold);
 		}
 		return h;
@@ -4151,7 +4149,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				`capture: ${pending} commands are pending, and a snapshot does not hold them. Call ecs.flush() first`
 			);
 		}
-		return this.snapshots.snapshot();
+		const save = this.snapshots.snapshot();
+		for (const watch of this.watches) watch.captured(save);
+		return save;
 	}
 
 	/**
@@ -4183,6 +4183,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (list !== undefined) list.length = 0;
 		}
 		this.advanceChangeTick();
+		for (const watch of this.watches) watch.restored(bytes);
 		for (const hook of this._restoreHooks.slice()) hook();
 	}
 

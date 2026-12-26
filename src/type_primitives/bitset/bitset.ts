@@ -15,6 +15,9 @@
  *
  ***/
 
+import { DEV } from "../../dev_flag";
+import { assertWholeNumber } from "../argument";
+
 // Bit-manipulation constants for 32-bit word operations
 export const BITS_PER_WORD = 32;
 export const BITS_PER_WORD_SHIFT = 5; // log2(32)
@@ -26,6 +29,18 @@ export const FNV1A_PRIME = 0x01000193;
 
 const INITIAL_WORD_COUNT = 4; // 128 component IDs before first grow
 
+const MAX_BIT = 0xffffffff;
+
+function assertBit(bit: number, call: string): void {
+	assertWholeNumber(
+		bit,
+		call,
+		"bit",
+		MAX_BIT,
+		"the shift that finds its word reads a 32-bit number"
+	);
+}
+
 export class BitSet {
 	public words: number[];
 
@@ -34,18 +49,21 @@ export class BitSet {
 	}
 
 	public has(bit: number): boolean {
+		if (DEV) assertBit(bit, "BitSet.has");
 		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
 		if (wordIndex >= this.words.length) return false;
 		return (this.words[wordIndex] & (1 << (bit & BITS_PER_WORD_MASK))) !== 0;
 	}
 
 	public set(bit: number): void {
+		if (DEV) assertBit(bit, "BitSet.set");
 		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
 		if (wordIndex >= this.words.length) this._grow(wordIndex + 1);
 		this.words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
 	}
 
 	public clear(bit: number): void {
+		if (DEV) assertBit(bit, "BitSet.clear");
 		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
 		if (wordIndex >= this.words.length) return;
 		this.words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
@@ -81,8 +99,8 @@ export class BitSet {
 			const o = otherWords[i];
 			if (o === 0) continue;
 			if (i >= thisLen) return false;
-			// (this & other) must equal other for every word
-			if ((thisWords[i] & o) !== o) return false;
+			// The result of `&` is signed, so a compare with `o` fails for an unsigned word.
+			if ((o & ~thisWords[i]) !== 0) return false;
 		}
 		return true;
 	}
@@ -95,7 +113,8 @@ export class BitSet {
 		for (let i = 0; i < max; i++) {
 			const va = i < a.length ? a[i] : 0;
 			const vb = i < b.length ? b[i] : 0;
-			if (va !== vb) return false;
+			// The same bits can be a signed and an unsigned number.
+			if (va !== vb && (va ^ vb) !== 0) return false;
 		}
 		return true;
 	}
@@ -130,6 +149,7 @@ export class BitSet {
 	}
 
 	public copyWithSet(bit: number): BitSet {
+		if (DEV) assertBit(bit, "BitSet.copyWithSet");
 		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
 		const minLen = wordIndex + 1;
 		const len = this.words.length > minLen ? this.words.length : minLen;
@@ -140,6 +160,7 @@ export class BitSet {
 	}
 
 	public copyWithClear(bit: number): BitSet {
+		if (DEV) assertBit(bit, "BitSet.copyWithClear");
 		const words = this.words.slice();
 		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
 		if (wordIndex < words.length) {
@@ -195,7 +216,7 @@ export class BitSet {
 	}
 
 	private _grow(minWords: number): void {
-		let cap = this.words.length;
+		let cap = this.words.length || 1;
 		while (cap < minWords) cap *= 2;
 		const next = new Array(cap).fill(0);
 		for (let i = 0; i < this.words.length; i++) next[i] = this.words[i];

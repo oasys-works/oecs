@@ -98,6 +98,11 @@ export class EntityAllocator {
 		return this._freeIndices.length;
 	}
 
+	/** The slots of the next entities, the last one first. */
+	public get freeIndices(): readonly number[] {
+		return this._freeIndices;
+	}
+
 	/** Allocate a slot and return its packed id. The slot index is left in
 	 * `lastIndex`. This *commits* the slot (bumps counts, stamps the generation
 	 * so `isAliveIndex` is already true), a caller placing the entity into an

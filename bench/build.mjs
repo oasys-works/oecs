@@ -81,10 +81,16 @@ export { createWorkerRuntime } from "./src/plugins/workers/worker_loop.ts";
 export { Editor } from "./src/plugins/editor/index.ts";
 `;
 
-export async function buildLib(outfile, { dev = false, from = root } = {}) {
+/** What the oracle reads besides: the primitives, and the two sides of the command ring. */
+const INSIDE_SHIM = `export * as primitives from "./src/primitives.ts";
+export * as internal from "./src/internal.ts";
+export * as ring from "./src/core/store/command_ring.ts";
+`;
+
+export async function buildLib(outfile, { dev = false, from = root, inside = false } = {}) {
 	// No file holds the shim, so two builds side by side share nothing.
 	await esbuild.build({
-		stdin: { contents: ENTRY_SHIM, resolveDir: from, loader: "ts" },
+		stdin: { contents: ENTRY_SHIM + (inside ? INSIDE_SHIM : ""), resolveDir: from, loader: "ts" },
 		bundle: true,
 		format: "esm",
 		platform: "node",

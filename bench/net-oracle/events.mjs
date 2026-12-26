@@ -9,6 +9,9 @@
  *   - a frame that throws, `transact`, a save and a load leave the events, the positions and the
  *     pause as the page says,
  *   - `stateHash` leaves events out,
+ *   - a channel stores no more events than still wait, and none when none waits,
+ *   - the calls of `observe()` for the entities that are there already are one round of that
+ *     observer, on the host and in a system,
  *   - dev warns about events that a skipped system or the host lost, once, and in no other case,
  *   - a refused `register` or `emit` changes nothing and leaves the key free,
  *   - a field has any name, but not `length`, which the reader needs for itself, and not
@@ -87,7 +90,13 @@ const SAW = {
 	hostBack: "the host reads again after a frame that transact took back, in the same stretch",
 	restarted: "a system whose run ended in a phase that threw, and that runs again",
 	dropped: "a host event after a load without events that waits for a step in a pause",
-	shared: "an event that several readers had"
+	shared: "an event that several readers had",
+	empty: "a channel whose events are all gone",
+	yielded: "a yieldExisting call that gets an event from before its observer",
+	yieldedRound: "a yieldExisting round with several calls that get the same event",
+	yieldedStep: "a yieldExisting call in a step that gets an event that only waits for a step",
+	yieldedIn: "a yieldExisting call inside the run of a system",
+	yieldedLater: "a round after a yieldExisting round, that does not get the event again"
 };
 const FREE = "a refused key that a register took later";
 const changed = (change) => `a list of field names that the caller changed: ${change}`;
@@ -128,7 +137,7 @@ class EventWorld {
 		Object.assign(this, { lib, systems, script, stats, rules, mute, wrong: null });
 		Object.assign(this, { observers, last, frame: null, thrown: null, started: false });
 		Object.assign(this, { runs: 0, frames: 0, steps: 0, ran: {}, awake: {}, clocks: 0 });
-		Object.assign(this, { held: null, looked: 0, calm: null, torn: null });
+		Object.assign(this, { held: null, looked: 0, calm: null, torn: null, yielding: null });
 		this.model = new EventModel(channels.length);
 		this.specs = channels;
 		this.fates = new Map();
@@ -293,10 +302,11 @@ class EventWorld {
 		w.ecs.dispose();
 	}
 
-	observe(w, key) {
+	observe(w, key, yieldExisting = false) {
 		const { on, hooks, name } = this.observers[key];
 		const config = { name, access: { exclusive: true } };
-		if (on === "Pet") config.granularity = "entity";
+		if (on === "Pet" && hooks.includes("onSet")) config.granularity = "entity";
+		if (yieldExisting) config.yieldExisting = true;
 		for (const hook of hooks) {
 			config[hook] = (id, ctx) => {
 				if (!w.quiet && this.wrong === null) this.heard(key, hook, id, ctx);
@@ -389,10 +399,13 @@ class EventWorld {
 		if (!fixed && clock !== undefined) this.remove(clock);
 	}
 
-	watch({ key }) {
+	watch({ key }, ctx) {
 		if (this.w.watchers.includes(key)) return;
-		this.observe(this.w, key);
 		this.model.addReader(`o${key}`, "observer");
+		this.yielding = this.observers[key].yields ? { key, calls: 0 } : null;
+		this.observe(this.w, key, this.yielding !== null);
+		if (this.yielding?.calls > 0 && ctx !== undefined) this.stats.saw(SAW.yieldedIn);
+		this.yielding = null;
 	}
 
 	unwatch({ key }) {
@@ -613,7 +626,14 @@ class EventWorld {
 		if (hook === "onSet") model.closeStep();
 		// The kills of a flush are one round, and the entities that an onAdd spawns wait for the next.
 		const round = hook === "onAdd" ? `adds ${depth}` : "kills";
-		const flush = hook === "onSet" ? `end ${this.frames}` : `flush ${this.runs} ${round}`;
+		const { yielding } = this;
+		if (yielding !== null) yielding.calls++;
+		const flush =
+			yielding !== null
+				? `observe ${this.runs}`
+				: hook === "onSet"
+					? `end ${this.frames}`
+					: `flush ${this.runs} ${round}`;
 		const first = model.s.readers[name].run !== flush;
 		model.begin(name, flush);
 		try {
@@ -837,6 +857,9 @@ class EventWorld {
 			saw("fresh", how === "again" && r.seen[e.ch] < e.t);
 			saw("round", how === "round" && r.seen[e.ch] >= e.t);
 			saw("loop", r.kind === "observer" && inStep && e.gone);
+			saw("yielded", this.yielding !== null && e.t <= r.born && r.kind === "observer");
+			saw("yieldedRound", this.yielding !== null && how === "round" && r.seen[e.ch] >= e.t);
+			saw("yieldedStep", this.yielding !== null && inStep && r.kind === "observer" && e.gone);
 			saw("inside", key === "host" && inUpdate);
 			const place = key === "host" ? r.places[e.ch] : null;
 			const again = place !== null && e.t <= place.at;
@@ -885,6 +908,7 @@ class EventWorld {
 		saw("several", waits && system && r.fixed && this.steps > 1);
 		saw("rounds", waits && r.kind === "observer" && how === "first" && e.t > s.begin);
 		saw("kept", waits && e.survived && system);
+		saw("yieldedLater", waits && r.kind === "observer" && how === "first" && e.t <= r.born);
 		saw("loadPast", waits && r.loaded === true && system);
 	}
 
@@ -1166,8 +1190,40 @@ class EventWorld {
 		if (this.twin !== undefined) this.close(this.twin.w);
 	}
 
+	/** The arrays of numbers that `at` holds. */
+	*stores(at, seen = new Set()) {
+		if (at === null || typeof at !== "object" || seen.has(at)) return;
+		seen.add(at);
+		const flat = ArrayBuffer.isView(at) || (Array.isArray(at) && typeof at[0] === "number");
+		if (flat) yield at;
+		else for (const value of Object.values(at)) yield* this.stores(value, seen);
+	}
+
+	/** A channel, and each array in it, is no longer than the list of the events that can still come. */
+	checkStores() {
+		const { model, stats, w } = this;
+		if (w.keys === undefined) return;
+		const { _channels: channels } = this.ecs._store.events;
+		for (const [ch, { name }] of w.keys.entries()) {
+			const events = model.s.events[ch].filter(({ why }) => why === null);
+			// The step that ends an event leaves its row to the next update.
+			const kept = events.filter(
+				(e) => !(e.gone && e.goneFixed) || e.endedIn === model.s.update
+			).length;
+			const lengths = [...this.stores(channels[ch])].map(({ length }) => length);
+			const most = Math.max(channels[ch].count, ...lengths);
+			stats.checks++;
+			if (events.length > 0 && kept === 0) stats.saw(SAW.empty);
+			if (most <= kept) continue;
+			const text = `${name} stores ${most} events, and ${kept} events can still come`;
+			this.fail("the memory of events that are gone", text);
+			return;
+		}
+	}
+
 	step(op) {
 		this[op.op === "frame" ? "framed" : op.op](op);
+		if (!this.mute && this.wrong === null) this.checkStores();
 		this.stats.ops++;
 		if (this.twin === undefined || this.wrong !== null) return;
 		this.twin.step(op);
@@ -1209,7 +1265,7 @@ const familyOf = (seeds, needs, rules, more) => ({
 
 export const EVENT_FAMILIES = {
 	// readers that run in each frame, after the emitters, and the host.
-	frames: familyOf(200, saws("shared", "host", "hostLate", "inside", "held"), {
+	frames: familyOf(200, saws("shared", "host", "hostLate", "inside", "held", "empty"), {
 		...FRAME,
 		host: true,
 		asks: true,
@@ -1278,7 +1334,7 @@ export const EVENT_FAMILIES = {
 		{ devNeeds: saws("warnedStep") }
 	),
 	// updates with one fixed step or none.
-	waits: familyOf(150, saws("waited", "outside"), {
+	waits: familyOf(150, saws("waited", "outside", "empty"), {
 		phases: [FIXED, "UPDATE"],
 		emitters: ["PRE_UPDATE"],
 		dts: [0.25, 0.5, 1],
@@ -1325,6 +1381,22 @@ export const EVENT_FAMILIES = {
 		watch: true,
 		late: true
 	}),
+	// observers that a host or a system makes, and that start with the entities that are there.
+	yields: familyOf(
+		300,
+		saws("yielded", "yieldedRound", "yieldedStep", "yieldedIn", "yieldedLater", "rounds"),
+		{
+			phases: ["UPDATE"],
+			emitters: [FIXED, "UPDATE", LAST],
+			dts: [0.5, 1, 2],
+			host: true,
+			births: true,
+			sets: true,
+			watch: true,
+			late: true,
+			yields: true
+		}
+	),
 	// systems that come and go, also the first and the last one of the fixed loop.
 	joins: familyOf(200, saws("joined", "waited", "unfixed"), {
 		phases: [FIXED, "UPDATE", LAST],
@@ -1495,6 +1567,7 @@ function* cutsOf({ channels, systems, observers, script }) {
 		if (spec.member) yield () => (spec.member = false);
 		if (typeof spec.hook === "number") yield () => (spec.hook = null);
 		if (spec.chatty) yield () => (spec.chatty = false);
+		if (spec.yields) yield () => (spec.yields = false);
 	}
 	for (const channel of channels) {
 		if (channel.fields.length > 1) yield* partsOf(channel.fields, 1);
@@ -1582,8 +1655,8 @@ function show({ channels, systems, observers, script, last }) {
 			return `channel c${i} ${list}${before}${later}`;
 		}),
 		...systems.flatMap(showSystem),
-		...observers.map(({ on, hooks, name, reads, late, chatty }, key) => {
-			const more = `${chatty ? ", emits on the first one" : ""}${late ? ", made later" : ""}`;
+		...observers.map(({ on, hooks, name, reads, late, chatty, yields }, key) => {
+			const more = `${chatty ? ", emits on the first one" : ""}${late ? ", made later" : ""}${yields ? ", with yieldExisting" : ""}`;
 			return `observer o${key} (${name}) with ${hooks.join(", ")} of ${on} reads ${listOf(reads)}${more}`;
 		}),
 		...(last ? ["the observers that emit come last"] : []),

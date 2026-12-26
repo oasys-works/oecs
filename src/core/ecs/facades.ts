@@ -111,8 +111,9 @@ export class ECSSnapshots {
 		return this._store.deterministic;
 	}
 
-	/** FNV-1a 32 digest over every archetype's live rows in id order, the
-	 * canonical "live ECS state digest". Per-call cost scales with live
+	/** FNV-1a 32 digest over every archetype's live rows in id order, with the
+	 * ids of the entities and the free ids, the canonical "live ECS state
+	 * digest". Per-call cost scales with live
 	 * entity count, not SAB capacity. */
 	public stateHash(): number {
 		return this._store.stateHash();

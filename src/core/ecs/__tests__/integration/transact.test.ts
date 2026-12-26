@@ -695,7 +695,7 @@ describe("transact: a change that a failed frame already reported is reported ag
 		expect(() => world.transact(0)).toThrow("boom");
 		bad = false;
 		world.transact(0);
-		expect(recorder.log().ticks.map((t) => t.commands.length)).toEqual([2]);
+		expect(recorder.log().ticks.map((t) => t.commands.length)).toEqual([1, 1]);
 	});
 });
 

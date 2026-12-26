@@ -375,9 +375,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SCHED_STATE,
 		to: CORE,
-		fields: ["_componentMetas", "changeTick"],
+		fields: ["_componentMetas", "changeTick", "simulating"],
 		reason:
-			"advanceChangeTick is the sole writer of the change tick, and an observer collector reads the component metadata to name what changed. The change tick is declared in this section and folds into CORE because every section stamps it, so its one writer shows up as an edge."
+			"addStructuralHook clears simulating around a hook, because a plugin is not the simulation. advanceChangeTick is the sole writer of the change tick, and an observer collector reads the component metadata to name what changed. The change tick is declared in this section and folds into CORE because every section stamps it, so its one writer shows up as an edge."
 	},
 	{
 		from: S_SCHED_STATE,

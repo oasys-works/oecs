@@ -59,7 +59,7 @@
  * `--all` runs each case against each mutant, and names every case that catches it.
  * Without it a mutant stops at its first catch.
  * `--small` runs only the mutants that name a family in `by`, against that family
- * alone. It is a fast check of the random limits, pools, systems, observers and events.
+ * alone. It is a fast check of the random layers.
  * `--jobs=N` runs N mutants at a time. The default is half of the cores.
  * `--from=DIR` reads the engine from another directory with a `src/`. Use it when the
  * battery needs a fix that this tree does not have.
@@ -91,10 +91,13 @@ const JOBS =
 		? Math.max(1, os.availableParallelism() >> 1)
 		: Number(jobsArg.slice("--jobs=".length));
 if (!Number.isInteger(JOBS) || JOBS < 1) throw new Error("--jobs needs a positive integer");
+// The case that caught each mutant in the last run. It goes first, and the rest still follow.
+const caughtFile = path.join(outDir, PROD ? "caught.prod.json" : "caught.json");
+const caughtLast = fs.existsSync(caughtFile) ? JSON.parse(fs.readFileSync(caughtFile, "utf8")) : {};
 const base = path.join(outDir, PROD ? "base.prod.mjs" : "base.mjs");
 const fromArg = process.argv.find((a) => a.startsWith("--from="));
 const from = fromArg === undefined ? root : path.resolve(fromArg.slice("--from=".length));
-await buildLib(base, { dev: !PROD, from });
+await buildLib(base, { dev: !PROD, from, inside: true });
 const baseSrc = fs.readFileSync(base, "utf8");
 const baseSolid = base.replace(/\.mjs$/, ".solid.mjs");
 await buildSolid(baseSolid, { dev: !PROD, from });
@@ -1031,7 +1034,7 @@ const MUTANTS = [
 		// with no header. A store that folds no word is in the probe alone.
 		id: "the-digest-drops-the-store-position",
 		what: "stateHash folds each plugin store's words with no position before them",
-		find: `      h = fnv1aStepWord(h, s);
+		find: `      h = mixWord(h, s);
       provider.hash(fold);`,
 		to: `      provider.hash(fold);`
 	},
@@ -1344,8 +1347,8 @@ const MUTANTS = [
 		id: "the-hash-folds-the-archetype-id",
 		what: "`stateHash` folds the id of an archetype, and not its components",
 		first: "histories",
-		find: `h = fnv1aStepWord(h, arch.mask.hash());`,
-		to: `h = fnv1aStepWord(h, arch.id);`
+		find: `h = foldMask(h, arch.mask.words);`,
+		to: `h = mixWord(h, arch.id);`
 	},
 	{
 		id: "a-thrown-flush-keeps-its-commands",
@@ -4578,9 +4581,9 @@ const MUTANTS = [
 		by: "events:hash",
 		what: "`stateHash` changes with the events that wait",
 		find: `this._assertDeterministic("stateHash()");
-    let h = FNV1A_OFFSET_BASIS2;`,
+    let h = FNV1A_OFFSET_BASIS2 | 0;`,
 		to: `this._assertDeterministic("stateHash()");
-    let h = (FNV1A_OFFSET_BASIS2 ^ (this._events === null ? 0 : this._events.devBufferedCount())) >>> 0;`
+    let h = (FNV1A_OFFSET_BASIS2 ^ (this._events === null ? 0 : this._events.devBufferedCount())) | 0;`
 	},
 	{
 		id: "a-warning-that-never-comes",
@@ -4796,6 +4799,676 @@ const MUTANTS = [
 		what: "an emit with no values on an event with fields passes the check",
 		find: `if (DEV && this.fieldNames.length > 0) throw missingFieldError(this.fieldNames[0]);`,
 		to: ``
+	},
+	// the primitives, against native ones
+	{
+		id: "a-set-that-loses-the-last-key",
+		by: "primitives:sets",
+		what: "a delete of a set moves the last key and does not note its new place",
+		find: `    this._dense[row] = last;
+    this._sparse[last] = row;`,
+		to: `    this._dense[row] = last;`
+	},
+	{
+		id: "a-map-that-moves-the-key-alone",
+		by: "primitives:maps",
+		what: "a delete of a map moves the last key and not its value",
+		find: `this._denseVals[row] = this._denseVals[this._denseVals.length - 1];`,
+		to: `;`
+	},
+	{
+		id: "a-bit-set-that-compares-the-shorter-half",
+		by: "primitives:bits",
+		what: "`BitSet.equals` stops at the end of its own words",
+		find: `const max = a.length > b.length ? a.length : b.length;`,
+		to: `const max = a.length;`
+	},
+	{
+		id: "a-hash-with-the-empty-words",
+		by: "primitives:bits",
+		what: "the hash of a bit set counts the empty words at its end",
+		find: `while (last >= 0 && words[last] === 0) last--;`,
+		to: `;`
+	},
+	{
+		id: "a-copy-that-keeps-old-bits",
+		by: "primitives:bits",
+		what: "`BitSet.copyInto` leaves the later words of its target",
+		find: `for (let i = srcLen; i < dstLen; i++) dst[i] = 0;`,
+		to: `;`
+	},
+	{
+		id: "a-reserve-that-drops-the-values",
+		by: "primitives:arrays",
+		what: "a growable array loses its values when `reserve` makes it larger",
+		find: `    const next = new this._ctor(newCap);
+    next.set(this._buf.subarray(0, this._len));`,
+		to: `    const next = new this._ctor(newCap);`
+	},
+	{
+		id: "zeroes-that-are-old-values",
+		by: "primitives:arrays",
+		what: "`bulkAppendZeroes` does not write its zeroes",
+		find: `"GrowableTypedArray.bulkAppendZeroes", "count");
+    this.reserve(this._len + count);
+    this._buf.fill(0, this._len, this._len + count);`,
+		to: `"GrowableTypedArray.bulkAppendZeroes", "count");
+    this.reserve(this._len + count);`
+	},
+	{
+		id: "a-heap-that-looks-at-the-left-child",
+		by: "primitives:heaps",
+		what: "a heap moves a value down and never looks at the right child",
+		find: `if (right < len && compare(data[right], data[best]) < 0) {`,
+		to: `if (false) {`
+	},
+	{
+		id: "a-sort-that-counts-an-edge-once",
+		by: "primitives:sorts",
+		what: "`topologicalSort` counts one edge of a node that has many",
+		find: `inDegree.set(s, inDegree.get(s) + 1);`,
+		to: `inDegree.set(s, 1);`
+	},
+	// the frame stepper, against a frame source
+	{
+		id: "a-frame-with-the-time-since-the-first",
+		by: "steppers:cancels",
+		what: "each frame takes its dt from the first frame",
+		find: `    this._lastTimestampMs = timestampMs;
+`,
+		to: `    this._lastTimestampMs ??= timestampMs;
+`
+	},
+	{
+		id: "a-frame-without-a-limit",
+		by: "steppers:cancels",
+		what: "a frame ignores `maxDt`",
+		find: `this._ecs.update(Math.min(validateDt("dt", rawDt), this._maxDt));`,
+		to: `this._ecs.update(validateDt("dt", rawDt));`
+	},
+	{
+		id: "a-handle-of-zero-that-nobody-cancels",
+		by: "steppers:handles",
+		what: "`pause()` takes the handle 0 for no handle",
+		find: `if (waiting) this._cancelFrame?.(handle);`,
+		to: `if (waiting && handle) this._cancelFrame?.(handle);`
+	},
+	{
+		id: "a-stepper-that-runs-on-after-a-throw",
+		by: "steppers:faults",
+		what: "an update throws in a frame and the stepper says that it runs",
+		find: `if (this._loop === loop) this._requestNextFrame(loop);
+    } catch (error) {
+      this.pause();`,
+		to: `if (this._loop === loop) this._requestNextFrame(loop);
+    } catch (error) {`
+	},
+	{
+		id: "a-play-that-fails-and-says-it-runs",
+		by: "steppers:faults",
+		what: "`requestFrame` throws in `play()` and the stepper says that it runs",
+		find: `      this._requestNextFrame(loop);
+    } catch (error) {
+      this.pause();`,
+		to: `      this._requestNextFrame(loop);
+    } catch (error) {`
+	},
+	// the Solid views and their ends
+	{
+		id: "an-ended-view-that-goes-on",
+		by: "views:plain",
+		what: "`dispose()` of a view leaves it with its owner",
+		solid: true,
+		find: `    this._owner._remove(this);
+  }
+  /** One archetype of`,
+		to: `  }
+  /** One archetype of`
+	},
+	{
+		id: "a-cell-that-keeps-a-row-that-is-gone",
+		by: "views:plain",
+		what: "a view drops a row and its cell keeps the value",
+		solid: true,
+		find: `    this._keysDirty = true;
+    const set = this._cellSet.get(eid);
+    if (set !== void 0) set(void 0);`,
+		to: `    this._keysDirty = true;`
+	},
+	{
+		id: "a-load-that-keeps-the-old-rows",
+		by: "views:loads",
+		what: "a view keeps the rows of the world before a restore",
+		solid: true,
+		find: `for (const eid of this._values.keys()) if (!this._isPublishable(eid)) this._deleteOne(eid);`,
+		to: `;`
+	},
+	// the recorder and the replay
+	{
+		id: "a-failed-frame-in-the-log",
+		by: "replays:rolls",
+		what: "`transact` leaves the commands of a failed frame in the log",
+		find: `      recorded?.();`,
+		to: ``
+	},
+	{
+		id: "a-ring-value-as-a-whole-number",
+		by: "replays:rings",
+		what: "the ring codec of `set_field` reads its value from the wrong place",
+		find: `value: dv.getFloat64(4, true)`,
+		to: `value: dv.getFloat64(3, true)`
+	},
+	{
+		id: "an-edit-that-the-log-does-not-hold",
+		by: "replays:edits",
+		what: "an edit of the editor applies its commands and does not record them",
+		find: `    this._tap?.(cmd);
+`,
+		to: ``
+	},
+	// the memory of a channel, and yieldExisting
+	{
+		id: "a-copy-that-keeps-its-events",
+		by: "events:frames",
+		what: "a joined copy goes back to the spare ones with its events",
+		find: `        rows.cut(0);
+        this._spare.push(rows);`,
+		to: `        this._spare.push(rows);`
+	},
+	{
+		id: "a-step-log-that-only-grows",
+		by: "events:waits",
+		what: "the events that waited for a step stay in the memory of the channel",
+		find: `      this._goneInStep = older.lastTick;
+      older.cut(0);`,
+		to: `      this._goneInStep = older.lastTick;`
+	},
+	{
+		id: "a-yield-that-has-the-position-of-its-caller",
+		by: "events:yields",
+		what: "the calls of yieldExisting read from the position of the system that made the observer",
+		find: `    this._ctx.lastRunTick = obs.lastRunTick;
+    let ok = false;
+    const { simulating } = this._store;`,
+		to: `    let ok = false;
+    const { simulating } = this._store;`
+	},
+	{
+		id: "a-yield-that-is-no-run",
+		by: "events:yields",
+		what: "the calls of yieldExisting do not count as a run",
+		find: `unsafeCast(eids[i]), this._ctx);
+      ok = true;
+    } finally {
+      this._closeRun(obs, ok);`,
+		to: `unsafeCast(eids[i]), this._ctx);
+      ok = true;
+    } finally {
+      ;`
+	},
+	// the fixes of the replay, the stepper, the views and the primitives
+	{
+		id: "a-loop-that-misses-the-moved-key",
+		by: "primitives:set-loops",
+		what: "a loop does not visit a key that a delete moved behind it",
+		find: `if (due) late.add(row);`,
+		to: `if (false) late.add(row);`
+	},
+	{
+		id: "a-loop-that-visits-a-deleted-key",
+		by: "primitives:set-loops",
+		what: "a loop visits a key that was deleted before its turn",
+		find: `else late.delete(row);`,
+		to: `;`
+	},
+	{
+		id: "a-map-that-tells-no-loop",
+		by: "primitives:map-loops",
+		what: "a delete of a map does not tell the open loops",
+		find: `this._loops.moved(row, this._denseKeys.length);`,
+		to: `;`
+	},
+	{
+		id: "a-clear-that-tells-no-loop",
+		by: "primitives:set-loops",
+		what: "`SparseSet.clear` does not tell the open loops",
+		find: `    this._dense.length = 0;
+    this._sparse.length = 0;
+    this._loops.moved(0, 0);`,
+		to: `    this._dense.length = 0;
+    this._sparse.length = 0;`
+	},
+	{
+		id: "an-array-that-doubles-nothing",
+		by: "primitives:zero-arrays",
+		what: "an array with a start capacity of 0 never grows",
+		find: `let newCap = this._buf.length || 1;`,
+		to: `let newCap = this._buf.length;`
+	},
+	{
+		id: "a-bit-set-that-doubles-nothing",
+		by: "primitives:blank-bits",
+		what: "a bit set without words never grows",
+		find: `let cap = this.words.length || 1;`,
+		to: `let cap = this.words.length;`
+	},
+	{
+		id: "bits-that-differ-by-their-sign",
+		by: "primitives:unsigned-bits",
+		what: "`BitSet.equals` compares a signed word with an unsigned one",
+		find: `if (va !== vb && (va ^ vb) !== 0) return false;`,
+		to: `if (va !== vb) return false;`
+	},
+	{
+		id: "a-bit-that-nobody-checks",
+		by: "primitives:bad-bits",
+		devOnly: true,
+		what: "`BitSet.set` takes any number",
+		find: `if (DEV) assertBit(bit, "BitSet.set");`,
+		to: `;`
+	},
+	{
+		id: "a-key-that-nobody-checks",
+		by: "primitives:bad-keys",
+		devOnly: true,
+		what: "`SparseSet` and `SparseMap` take any number as a key",
+		find: `  assertWholeNumber(
+    key,
+    call,`,
+		to: `  if (false) assertWholeNumber(
+    key,
+    call,`
+	},
+	{
+		id: "an-index-that-nobody-checks",
+		by: "primitives:bad-arrays",
+		devOnly: true,
+		what: "`swapRemove` takes any index",
+		find: `if (DEV) assertIndex(i, this._len, "swapRemove");`,
+		to: `;`
+	},
+	{
+		id: "a-pop-of-nothing",
+		by: "primitives:bad-arrays",
+		devOnly: true,
+		what: "`pop` takes an empty array",
+		find: `if (DEV && this._len === 0) refuse("pop", "the array is empty");`,
+		to: `;`
+	},
+	{
+		id: "an-edge-from-a-stranger",
+		by: "primitives:strange-sorts",
+		what: "`topologicalSort` counts the edges of a node that is not in `nodes`",
+		find: `if (!inDegree.has(node)) continue;`,
+		to: `;`
+	},
+	{
+		id: "a-node-that-comes-twice",
+		by: "primitives:twice-sorts",
+		what: "`topologicalSort` accepts a node two times",
+		find: `if (inDegree.size === i)`,
+		to: `if (false)`
+	},
+	{
+		id: "an-old-frame-that-still-runs",
+		by: "steppers:stale",
+		what: "a frame of a loop that ended runs an update",
+		find: `if (this._loop === loop) this._runFrame(loop, timestampMs);`,
+		to: `if (this._loop !== null) this._runFrame(loop, timestampMs);`
+	},
+	{
+		id: "a-loop-that-asks-for-two-frames",
+		by: "steppers:inside",
+		what: "a system that pauses and plays leaves two frames waiting",
+		find: `if (this._loop === loop) this._requestNextFrame(loop);`,
+		to: `if (this._loop !== null) this._requestNextFrame(this._loop);`
+	},
+	{
+		id: "a-frame-of-a-loop-that-ended",
+		by: "steppers:sources",
+		what: "a loop that ended inside `requestFrame` keeps its frame",
+		find: `    if (this._loop !== loop) {
+      this._cancelFrame?.(handle);
+      return;
+    }`,
+		to: ``
+	},
+	{
+		id: "a-play-that-stops-its-own-loop-alone",
+		by: "steppers:mixed",
+		what: "`play()` throws and leaves the loop that its `requestFrame` started",
+		find: `      this._requestNextFrame(loop);
+    } catch (error) {
+      this.pause();`,
+		to: `      this._requestNextFrame(loop);
+    } catch (error) {
+      if (this._loop === loop) this.pause();`
+	},
+	{
+		id: "a-handle-for-the-wrong-cancel",
+		by: "steppers:globals",
+		what: "a handle of your `requestFrame` goes to `cancelAnimationFrame`",
+		find: `options.requestFrame === void 0 ? frameGlobal.cancelAnimationFrame`,
+		to: `true ? frameGlobal.cancelAnimationFrame`
+	},
+	{
+		id: "a-step-of-a-sixtieth",
+		by: "steppers:sizes",
+		what: "`step()` ignores the fixed timestep of the world",
+		find: `return this._fixedDt ?? this._ecs.fixedTimestep;`,
+		to: `return this._fixedDt ?? 1 / 60;`
+	},
+	{
+		id: "a-step-that-rounds-up-to-two",
+		by: "steppers:brinks",
+		what: "one `step()` runs two fixed steps, because of rounding",
+		find: `if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)`,
+		to: `if (false)`
+	},
+	{
+		id: "a-tag-view-that-reads-a-row",
+		by: "views:tags",
+		solid: true,
+		devOnly: true,
+		what: "a view of a tag moves its cursor",
+		find: `if (this._hasFields) this._cursor.at(eid);`,
+		to: `this._cursor.at(eid);`
+	},
+	{
+		id: "a-singleton-of-a-tag-that-reads-a-row",
+		by: "views:tags",
+		solid: true,
+		devOnly: true,
+		what: "a singleton of a tag moves its cursor",
+		find: `if (this._hasFields) this._cursor.at(this._eid);`,
+		to: `this._cursor.at(this._eid);`
+	},
+	{
+		id: "a-view-that-outlives-its-owner",
+		by: "views:owners",
+		solid: true,
+		what: "a view does not end with its owner",
+		find: `if (getOwner() === null) return;`,
+		to: `return;`
+	},
+	{
+		id: "a-list-of-views-that-changes-in-a-loop",
+		by: "views:middles",
+		solid: true,
+		what: "a view that ends in a publish takes the publish of the next one",
+		find: `    const views = this._views.slice();
+    views.splice(views.indexOf(view), 1);
+    this._views = views;`,
+		to: `    this._views.splice(this._views.indexOf(view), 1);`
+	},
+	{
+		id: "an-ended-view-that-publishes",
+		by: "views:middles",
+		solid: true,
+		what: "a view that ended in a publish publishes once more",
+		find: `if (!views[i].ended) views[i].publish(run);`,
+		to: `views[i].publish(run);`
+	},
+	{
+		id: "an-ended-view-that-ends-its-rows",
+		by: "views:middles",
+		solid: true,
+		what: "a view that ends in its own projection runs the other rows",
+		find: `for (let i = 0; i < n && !this.ended; i++) {`,
+		to: `for (let i = 0; i < n; i++) {`
+	},
+	{
+		id: "an-ended-view-that-loads",
+		by: "views:middle-loads",
+		solid: true,
+		what: "a view that ended in a restore loads the world",
+		find: `if (!view.ended) view.resync();`,
+		to: `view.resync();`
+	},
+	{
+		id: "an-ended-view-that-resolves",
+		by: "views:middles",
+		solid: true,
+		what: "a view that ended resolves the entities that waited",
+		find: `    if (this.ended) return;
+    if (this._isPublishable(eid)) this._publishOne(eid);`,
+		to: `    if (this._isPublishable(eid)) this._publishOne(eid);`
+	},
+	{
+		id: "a-failed-update-without-a-hash",
+		by: "replays:lasts",
+		what: "the recorder takes no hash of an update that threw",
+		find: `sink.closeUpdate(!ok, hash);`,
+		to: `sink.closeUpdate(!ok, ok ? hash : void 0);`
+	},
+	{
+		id: "a-startup-without-a-hash",
+		by: "replays:hashes",
+		what: "the recorder takes no hash after `startup()`",
+		find: `if (store.deterministic) sink.closeStartup?.(store.stateHash());`,
+		to: `;`
+	},
+	{
+		id: "a-hash-that-nobody-compares",
+		by: "replays:writes",
+		what: "the replay does not compare the hash of a tick",
+		find: `compare(at, tick.hash, hash, index);`,
+		to: `;`
+	},
+	{
+		id: "a-startup-hash-that-nobody-compares",
+		by: "replays:dawns",
+		what: "the replay does not compare the hash of the startup",
+		find: `compare(where, log.startupHash, ecs.snapshots.stateHash());`,
+		to: `;`
+	},
+	{
+		id: "a-world-that-cannot-compare",
+		by: "replays:hashes",
+		what: "the replay takes a log with hashes into a world without them",
+		find: `if (!deterministic && opts?.hash !== false && hashed) {`,
+		to: `if (false) {`
+	},
+	{
+		id: "a-hook-that-misses-the-first-tick",
+		by: "replays:signals",
+		what: "`beforeTick` does not run before the first entry",
+		find: `opts?.beforeTick?.(tick, index);`,
+		to: `if (index > 0) opts?.beforeTick?.(tick, index);`
+	},
+	{
+		id: "a-throw-that-nobody-misses",
+		by: "replays:booms",
+		what: "the replay accepts an update that should throw and does not",
+		find: `if (tick.failed && !threw)`,
+		to: `if (false)`
+	},
+	{
+		id: "a-throw-that-nobody-reports",
+		by: "replays:throws",
+		what: "the replay hides the error of an update",
+		find: `if (!failed && feed.fault === void 0) throw error;`,
+		to: `;`
+	},
+	{
+		id: "a-log-with-one-drain",
+		by: "replays:drains",
+		what: "the recorder puts each command into the first drain",
+		find: `this._sink.record(cmd, this._drain, this._store.simulating);`,
+		to: `this._sink.record(cmd, 0, this._store.simulating);`
+	},
+	{
+		id: "a-log-that-marks-no-command",
+		by: "replays:systems",
+		what: "the recorder does not mark what a system queued",
+		find: `this._sink.record(cmd, this._drain, this._store.simulating);`,
+		to: `this._sink.record(cmd, this._drain, false);`
+	},
+	{
+		id: "an-effect-in-the-simulation",
+		by: "replays:effects",
+		what: "a command of a Solid effect counts as one of the simulation",
+		find: `      this._schedule.runUpdate(this._ctx, dt);
+      this._store.simulating = false;`,
+		to: `      this._schedule.runUpdate(this._ctx, dt);`
+	},
+	{
+		id: "an-observer-outside-the-simulation",
+		by: "replays:systems",
+		what: "a command of an observer counts as one of the host",
+		find: `    const drained = this._setDrainCache;
+    const { simulating } = this._store;
+    this._store.simulating = true;`,
+		to: `    const drained = this._setDrainCache;
+    const { simulating } = this._store;`
+	},
+	{
+		id: "a-spawn-that-forgets-its-side",
+		by: "replays:systems",
+		what: "a command of `onSpawned` counts as one of the host",
+		find: `    const before = store.simulating;
+    store.simulating = true;`,
+		to: `    const before = store.simulating;`
+	},
+	{
+		id: "a-foreign-command-in-a-replay",
+		by: "replays:booms",
+		what: "a command that `beforeTick` queues stops nothing",
+		find: `if (foreign !== void 0) feed.refuse(foreign);`,
+		to: `;`
+	},
+	{
+		id: "a-command-that-nobody-compares",
+		by: "replays:moods",
+		what: "the replay does not compare what a system queues",
+		find: `if (!this._simulated.has(this._next) || !sameParts(cmd, recorded))`,
+		to: `if (!this._simulated.has(this._next))`
+	},
+	{
+		id: "a-command-that-nobody-misses",
+		by: "replays:moods",
+		what: "the replay accepts a system that queues less than the log says",
+		find: `    if (this._next < this._end)
+      this._fail(`,
+		to: `    if (this._next < this._end) this._next = this._end;
+    if (false)
+      this._fail(`
+	},
+	{
+		id: "a-point-that-counts-ticks-alone",
+		by: "replays:saves",
+		what: "a restore to a path that was dropped goes back by the number of ticks",
+		find: `if (ticks[count - 1] !== last) return false;`,
+		to: `;`
+	},
+	{
+		id: "a-load-without-a-mark",
+		by: "replays:others",
+		what: "the log does not say that the host loaded a save",
+		find: `point?.back() ? point.loaded ?? "rewound" : "restored"`,
+		to: `point?.back() ? point.loaded ?? "rewound" : void 0`
+	},
+	{
+		id: "a-load-that-nobody-asks-for",
+		by: "replays:others",
+		what: "the replay runs past a save that it does not have",
+		find: `if (tick.restored && opts?.beforeTick === void 0) {`,
+		to: `if (false) {`
+	},
+	{
+		id: "a-rewind-without-a-load",
+		by: "replays:saves",
+		what: "the replay does not load its world where the recording did",
+		find: `if (tick.rewound) reload(ecs, queue);`,
+		to: `;`
+	},
+	{
+		id: "a-load-before-startup-with-a-mark",
+		by: "replays:loads",
+		what: "a save that is loaded before `startup()` marks the first tick",
+		find: `if (!this._started) return;`,
+		to: `;`
+	},
+	{
+		id: "a-zero-that-loses-its-sign",
+		by: "replays:numbers",
+		what: "the JSON of a log turns -0 into 0",
+		find: `(!Number.isFinite(value) || Object.is(value, -0))`,
+		to: `!Number.isFinite(value)`
+	},
+	{
+		id: "a-number-that-turns-into-null",
+		by: "replays:numbers",
+		what: "the JSON of a log turns Infinity into null",
+		find: `(!Number.isFinite(value) || Object.is(value, -0))`,
+		to: `Object.is(value, -0)`
+	},
+	{
+		id: "an-array-that-pushes-into-nothing",
+		by: "primitives:zero-arrays",
+		what: "`push` on an array with a start capacity of 0 loses the value",
+		find: `this._buf.length * GROWTH_FACTOR || 1`,
+		to: `this._buf.length * GROWTH_FACTOR`
+	},
+	{
+		id: "a-hash-without-the-ids-of-the-rows",
+		by: "hashes:twins",
+		what: "`stateHash` does not say which entity holds which row",
+		find: `      h = mixWords(h, arch.entityIds, len);
+`,
+		to: ``
+	},
+	{
+		id: "a-hash-without-the-slots",
+		by: "hashes:twins",
+		what: "`stateHash` leaves out the entities with no component and the free slots",
+		find: `    h = this._foldEntitySlots(h);
+`,
+		to: ``
+	},
+	{
+		id: "a-hash-without-the-free-slots",
+		by: "hashes:twins",
+		what: "`stateHash` leaves out the order of the free slots",
+		find: `    for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
+`,
+		to: ``
+	},
+	{
+		id: "a-hash-without-the-generations",
+		by: "hashes:twins",
+		what: "`stateHash` leaves out the generations",
+		find: `    for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
+`,
+		to: ``
+	},
+	{
+		id: "a-hash-step-without-the-rotation",
+		by: "hashes:flips",
+		what: "two changes of a top bit cancel each other in `stateHash`",
+		find: `return Math.imul(h << 13 | h >>> 19, PRIME_1);`,
+		to: `return Math.imul(h, PRIME_1);`
+	},
+	{
+		id: "a-hash-that-loses-a-lane",
+		by: "hashes:flips",
+		what: "`stateHash` leaves out one word in four of a long column",
+		find: `a = mixWord(mixWord(mixWord(a, b), c), d);`,
+		to: `a = mixWord(mixWord(a, b), d);`
+	},
+	{
+		id: "a-hash-that-loses-the-last-bytes",
+		by: "hashes:flips",
+		what: "`stateHash` leaves out the fourth byte of a word that it reads byte by byte",
+		find: `if (k + 3 < bytes) word |= view[k + 3] << 24;`,
+		to: `;`
+	},
+	{
+		id: "a-hash-of-the-hash-of-a-mask",
+		by: "hashes:flips",
+		what: "`stateHash` folds the hash of a mask, where two components can cancel",
+		find: `h = foldMask(h, arch.mask.words);`,
+		to: `h = mixWord(h, arch.mask.hash());`
 	}
 ];
 
@@ -4870,7 +5543,17 @@ const BATTERY = [
 	// observers that come and go inside a callback.
 	{ name: "observers", args: PROD ? ["--observers", "--prod"] : ["--observers"] },
 	// each reader against each event.
-	{ name: "events", args: PROD ? ["--events", "--prod"] : ["--events"] }
+	{ name: "events", args: PROD ? ["--events", "--prod"] : ["--events"] },
+	// the primitives against native ones.
+	{ name: "primitives", args: PROD ? ["--primitives", "--prod"] : ["--primitives"] },
+	// a frame stepper against a frame source.
+	{ name: "steppers", args: PROD ? ["--steppers", "--prod"] : ["--steppers"] },
+	// Solid views and the owners that end them.
+	{ name: "views", args: PROD ? ["--views", "--prod"] : ["--views"] },
+	// a recorded session against its replay.
+	{ name: "replays", args: PROD ? ["--replays", "--prod"] : ["--replays"] },
+	// two worlds, their states and their hashes.
+	{ name: "hashes", args: PROD ? ["--hashes", "--prod"] : ["--hashes"] }
 ];
 
 function runOracle(libPath, args, solidPath = baseSolid) {
@@ -4972,6 +5655,7 @@ const escaped = [];
 const skipped = [];
 const byMechanism = { oracle: [], engine: [] };
 await inParallel(selected, runMutant);
+fs.writeFileSync(caughtFile, JSON.stringify(caughtLast, null, "\t"));
 
 async function runMutant(m) {
 	// A mutant that names a guard of a development build cannot fire in a
@@ -5015,7 +5699,8 @@ async function runMutant(m) {
 	// layer, `layer:family`. The rest still run when it does not, so the hint saves time and
 	// cannot hide an escape.
 	const small = smallCase(m);
-	const cases = [...BATTERY].sort((x, y) => (y.name === m.first) - (x.name === m.first));
+	const hint = caughtLast[m.id] ?? m.first;
+	const cases = [...BATTERY].sort((x, y) => (y.name === hint) - (x.name === hint));
 	if (SMALL) cases.length = 0;
 	if (small !== null) cases.unshift(small);
 	for (const c of cases) {
@@ -5039,6 +5724,7 @@ async function runMutant(m) {
 		escaped.push({ ...m, why });
 	} else {
 		byMechanism[caughtBy.by].push(m.id);
+		if (caughtBy.case !== m.by) caughtLast[m.id] = caughtBy.case;
 		console.log(
 			`  ${caughtBy.by === "oracle" ? "oracle " : "engine "} ${m.id.padEnd(28)} by ${catchers.join(", ")}`
 		);

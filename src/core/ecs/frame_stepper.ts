@@ -2,15 +2,17 @@ import type { ECS } from "./ecs";
 import { ECS_ERROR, ECSError } from "./utils/error";
 
 type FrameCallback = (timestampMs: number) => void;
-type RequestFrame = (callback: FrameCallback) => number;
-type CancelFrame = (handle: number) => void;
+// `any` and not `unknown`, so a `cancelFrame` that takes a number still compiles.
+type RequestFrame = (callback: FrameCallback) => any;
+type CancelFrame = (handle: any) => void;
 type FrameGlobal = {
 	requestAnimationFrame?: RequestFrame;
 	cancelAnimationFrame?: CancelFrame;
 };
 
 export interface FrameStepperOptions {
-	/** Delta used by `step()` when no dt is supplied, in seconds. Default 1/60. */
+	/** Delta used by `step()` when no dt is supplied, in seconds. Without it,
+	 * `step()` advances by `ecs.fixedTimestep`, so one call runs one fixed step. */
 	readonly fixedDt?: number;
 	/** Clamp browser-frame deltas before forwarding them to `ECS.update()`, in
 	 * seconds. Default 0.25. A backgrounded tab suspends rAF. The first frame
@@ -19,9 +21,13 @@ export interface FrameStepperOptions {
 	 * catch-up burst (bounded by `maxFixedSteps`, but still a burst). Manual
 	 * `step()` deltas are deliberately not clamped, an explicit dt is trusted. */
 	readonly maxDt?: number;
-	/** Dependency injection for tests or non-browser hosts. Defaults to `requestAnimationFrame`. */
+	/** Dependency injection for tests or non-browser hosts. Defaults to
+	 * `requestAnimationFrame`. It can return anything as the handle, such as a Node
+	 * timer. */
 	readonly requestFrame?: RequestFrame;
-	/** Dependency injection for tests or non-browser hosts. Defaults to `cancelAnimationFrame`. */
+	/** Gets the handle of a frame that `pause()` no longer needs. Defaults to
+	 * `cancelAnimationFrame` when `requestFrame` is left out too. Without it, the
+	 * frame still fires, and the stepper ignores it. */
 	readonly cancelFrame?: CancelFrame;
 	/** Start the automatic frame loop immediately. */
 	readonly autoStart?: boolean;
@@ -58,25 +64,33 @@ export class FrameStepper {
 	private readonly _ecs: ECS;
 	private readonly _requestFrame?: RequestFrame;
 	private readonly _cancelFrame?: CancelFrame;
-	private _frameHandle: number | null = null;
+	/** The callback of the current loop. A frame that carries another one was
+	 * asked for before a `pause()`. */
+	private _loop: FrameCallback | null = null;
+	private _waiting = false;
+	private _frameHandle: unknown;
 	private _lastTimestampMs: number | null = null;
-	private _running = false;
-	private _fixedDt: number;
+	private _fixedDt: number | undefined;
 	private _maxDt: number;
 
 	public constructor(ecs: ECS, options: FrameStepperOptions = {}) {
 		this._ecs = ecs;
-		this._fixedDt = validateDt("fixedDt", options.fixedDt ?? 1 / 60);
+		if (options.fixedDt !== undefined) this.fixedDt = options.fixedDt;
 		this._maxDt = validateDt("maxDt", options.maxDt ?? 0.25);
 		const frameGlobal = globalThis as FrameGlobal;
 		this._requestFrame =
 			options.requestFrame ?? frameGlobal.requestAnimationFrame?.bind(globalThis);
-		this._cancelFrame = options.cancelFrame ?? frameGlobal.cancelAnimationFrame?.bind(globalThis);
+		this._cancelFrame =
+			options.cancelFrame ??
+			(options.requestFrame === undefined
+				? frameGlobal.cancelAnimationFrame?.bind(globalThis)
+				: undefined);
 		if (options.autoStart === true) this.play();
 	}
 
+	/** The value that you set, or `ecs.fixedTimestep` as it is now. */
 	public get fixedDt(): number {
-		return this._fixedDt;
+		return this._fixedDt ?? this._ecs.fixedTimestep;
 	}
 
 	public set fixedDt(value: number) {
@@ -92,16 +106,16 @@ export class FrameStepper {
 	}
 
 	public get isRunning(): boolean {
-		return this._running;
+		return this._loop !== null;
 	}
 
 	/** Advance exactly one ECS frame. */
-	public step(dt: number = this._fixedDt): void {
+	public step(dt: number = this.fixedDt): void {
 		this._ecs.update(validateDt("dt", dt));
 	}
 
 	/** Advance several fixed-size frames, useful for replaying a paused sim. */
-	public stepFrames(count: number, dt: number = this._fixedDt): void {
+	public stepFrames(count: number, dt: number = this.fixedDt): void {
 		validateFrameCount(count);
 		const frameDt = validateDt("dt", dt);
 		for (let i = 0; i < count; i++) this._ecs.update(frameDt);
@@ -110,35 +124,39 @@ export class FrameStepper {
 	/** Start ticking with `requestAnimationFrame`. No-op when already running. A
 	 * frame that throws stops the loop, and `play` starts it again. */
 	public play(): void {
-		if (this._running) return;
+		if (this._loop !== null) return;
 		if (this._requestFrame === undefined) {
 			throw new ECSError(
 				ECS_ERROR.INVALID_FRAME_STEP,
 				"FrameStepper.play() requires requestAnimationFrame or a requestFrame option"
 			);
 		}
-		this._running = true;
+		const loop: FrameCallback = (timestampMs) => {
+			if (this._loop === loop) this._runFrame(loop, timestampMs);
+		};
+		this._loop = loop;
 		this._lastTimestampMs = null;
 		try {
-			this._requestNextFrame();
+			this._requestNextFrame(loop);
 		} catch (error) {
-			this._running = false;
+			this.pause();
 			throw error;
 		}
 	}
 
 	/** Stop the automatic frame loop. Manual `step()` still works while paused. */
 	public pause(): void {
-		this._running = false;
+		this._loop = null;
 		this._lastTimestampMs = null;
-		if (this._frameHandle !== null && this._cancelFrame !== undefined) {
-			this._cancelFrame(this._frameHandle);
-		}
-		this._frameHandle = null;
+		const waiting = this._waiting;
+		const handle = this._frameHandle;
+		this._waiting = false;
+		this._frameHandle = undefined;
+		if (waiting) this._cancelFrame?.(handle);
 	}
 
 	public toggle(): void {
-		if (this._running) this.pause();
+		if (this._loop !== null) this.pause();
 		else this.play();
 	}
 
@@ -146,23 +164,28 @@ export class FrameStepper {
 		this.pause();
 	}
 
-	private _requestNextFrame(): void {
-		this._frameHandle = this._requestFrame?.(this._onFrame) ?? null;
+	private _requestNextFrame(loop: FrameCallback): void {
+		const handle: unknown = this._requestFrame?.(loop);
+		if (this._loop !== loop) {
+			this._cancelFrame?.(handle);
+			return;
+		}
+		this._waiting = true;
+		this._frameHandle = handle;
 	}
 
-	private readonly _onFrame = (timestampMs: number): void => {
-		if (!this._running) return;
+	private _runFrame(loop: FrameCallback, timestampMs: number): void {
+		this._waiting = false;
 		// First frame after play() has no previous timestamp, use fixedDt.
 		const rawDt =
-			this._lastTimestampMs === null ? this._fixedDt : (timestampMs - this._lastTimestampMs) / 1000;
+			this._lastTimestampMs === null ? this.fixedDt : (timestampMs - this._lastTimestampMs) / 1000;
 		this._lastTimestampMs = timestampMs;
 		try {
 			this._ecs.update(Math.min(validateDt("dt", rawDt), this._maxDt));
-			if (this._running) this._requestNextFrame();
+			if (this._loop === loop) this._requestNextFrame(loop);
 		} catch (error) {
-			this._frameHandle = null;
 			this.pause();
 			throw error;
 		}
-	};
+	}
 }

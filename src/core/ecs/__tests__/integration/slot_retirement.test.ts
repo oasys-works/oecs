@@ -173,15 +173,21 @@ describe("SAFE-25 the world stays whole when the slots grow", () => {
 		const w = build({ memory: BACKINGS[name]() });
 		const { ecs, P } = w;
 		const keep = fill(w);
-		const hash = ecs.snapshots.stateHash();
+		const roomy = build({ memory: { entities: 1 << 15 } });
+		fill(roomy);
+		const slots = indexOf(roomy.ecs).capacity;
 		let moved = 0;
 		ecs.subscribeLayout({ setLayout: () => void moved++ });
 		moved = 0;
-		for (let round = 0; round < 5; round++) retire(ecs, LIMIT - 60);
+		for (let round = 0; round < 5; round++) {
+			retire(ecs, LIMIT - 60);
+			retire(roomy.ecs, LIMIT - 60);
+		}
 		expect(indexOf(ecs).capacity).toBeGreaterThan(LIMIT);
+		expect(indexOf(roomy.ecs).capacity).toBe(slots);
 		expect(moved).toBeGreaterThan(0);
 		check(w, keep);
-		expect(ecs.snapshots.stateHash()).toBe(hash);
+		expect(ecs.snapshots.stateHash()).toBe(roomy.ecs.snapshots.stateHash());
 
 		const { archetypes, rows, generations, length } = indexOf(ecs);
 		for (const e of keep) {

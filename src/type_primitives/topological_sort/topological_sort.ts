@@ -22,7 +22,7 @@ import { BinaryHeap } from "../binary_heap/binary_heap";
  * @param tiebreaker - Comparator for the ready queue (min-heap semantics: lower = higher priority).
  * @param nodeName  - Optional label function for cycle error messages. Defaults to `String(node)`.
  * @returns Sorted array in topological order.
- * @throws {TypeError} If a cycle is detected among the nodes.
+ * @throws {TypeError} If a cycle is detected among the nodes, or a node is in `nodes` twice.
  */
 export function topologicalSort<T>(
 	nodes: readonly T[],
@@ -36,10 +36,13 @@ export function topologicalSort<T>(
 	const inDegree = new Map<T, number>();
 	for (let i = 0; i < nodes.length; i++) {
 		inDegree.set(nodes[i], 0);
+		if (inDegree.size === i)
+			throw new TypeError(`topologicalSort: ${name(nodes[i])} is in nodes twice`);
 	}
 
 	// Accumulate in-degrees from the edge list.
-	for (const [, successors] of edges) {
+	for (const [node, successors] of edges) {
+		if (!inDegree.has(node)) continue;
 		for (let i = 0; i < successors.length; i++) {
 			const s = successors[i];
 			// Only count edges whose target is a declared node.

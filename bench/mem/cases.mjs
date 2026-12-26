@@ -592,6 +592,29 @@ export function hot(lib) {
 		},
 		{ bytes: 230, accepted: "one view for each dense column" }
 	);
+	const hosted = (name, recorded, budget) =>
+		add(
+			name,
+			() => {
+				const { ecs, Pos, ids } = plugged();
+				const recorder = recorded ? new lib.HostCommandRecorder() : undefined;
+				const queue = lib.installHostCommands(ecs, { recorder });
+				ecs.startup();
+				return loop(N, () => {
+					queue.setField(ids[0], Pos, "x", 5);
+					ecs.update(0.016);
+				});
+			},
+			budget
+		);
+	hosted("host/frame", false, {
+		bytes: 216,
+		accepted: "the command, and an array that each drain empties"
+	});
+	hosted("host/recorded_frame", true, {
+		bytes: 750,
+		accepted: "the log keeps an entry for each update, and takes a hash"
+	});
 	const digest = (name, bytes, fill) =>
 		add(
 			name,
@@ -842,6 +865,18 @@ export function leaks(lib) {
 		const { ecs, body, arena } = world();
 		batch(ecs, body);
 		return { arena, cycles: 100, cycle: () => ecs.snapshots.restore(ecs.snapshots.capture()) };
+	});
+	add("leak/recorded_restore", () => {
+		const { ecs, body, arena } = world();
+		batch(ecs, body);
+		lib.installHostCommands(ecs, { recorder: new lib.HostCommandRecorder() });
+		ecs.startup();
+		const cycle = () => {
+			const save = ecs.snapshots.capture();
+			ecs.update(0.016);
+			ecs.snapshots.restore(save);
+		};
+		return { arena, cycles: 100, cycle };
 	});
 	add("leak/transact", () => {
 		const { ecs, body, arena } = world();

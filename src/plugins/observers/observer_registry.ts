@@ -536,6 +536,8 @@ export class ObserverRegistry implements ObserverHooks {
 		this._bucket(ev.enaComp, ev.enaEid, ev.enaLen, this._enaBuckets);
 
 		const prev = DEV ? accessCheck.current() : null;
+		const { simulating } = this._store;
+		this._store.simulating = true;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
 			// Skip an observer disposed mid-round: a `dispose()` handle is reachable
@@ -570,6 +572,7 @@ export class ObserverRegistry implements ObserverHooks {
 			if (this._fired) this._closeRun(obs, this._faultCount === faults);
 			this._ctx.lastRunTick = callerTick;
 		}
+		this._store.simulating = simulating;
 		if (DEV && prev !== null) accessCheck.enter(prev);
 
 		this._clearBuckets(this._addBuckets);
@@ -663,6 +666,8 @@ export class ObserverRegistry implements ObserverHooks {
 		// Taken before the first callback, so an observer that one adds waits.
 		const sparse = this._sparseEntries;
 		const drained = this._setDrainCache;
+		const { simulating } = this._store;
+		this._store.simulating = true;
 		for (let oi = 0; oi < order.length; oi++) {
 			const obs = order[oi];
 			if (obs.disposed) continue;
@@ -681,6 +686,7 @@ export class ObserverRegistry implements ObserverHooks {
 			}
 			cache.clear();
 		}
+		this._store.simulating = simulating;
 		if (DEV && prev !== null) accessCheck.enter(prev);
 		this._throwFault();
 	}
@@ -847,6 +853,8 @@ export class ObserverRegistry implements ObserverHooks {
 		const callerTick = this._ctx.lastRunTick;
 		this._ctx.lastRunTick = obs.lastRunTick;
 		let ok = false;
+		const { simulating } = this._store;
+		this._store.simulating = true;
 		if (DEV) accessCheck.enter(obs.descriptor);
 		try {
 			for (let i = 0; i < eids.length; i++)
@@ -855,6 +863,7 @@ export class ObserverRegistry implements ObserverHooks {
 		} finally {
 			this._closeRun(obs, ok);
 			this._ctx.lastRunTick = callerTick;
+			this._store.simulating = simulating;
 			if (DEV) {
 				accessCheck.leave();
 				if (prev !== null) accessCheck.enter(prev);

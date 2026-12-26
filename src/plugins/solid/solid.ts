@@ -34,7 +34,7 @@
  * nothing of its own. What a projection allocates is the caller's choice.
  ***/
 
-import { batch, createSignal, type Accessor } from "solid-js";
+import { batch, createSignal, getOwner, onCleanup, type Accessor } from "solid-js";
 import { createStore, type Store } from "solid-js/store";
 import type { DenseOnly, SPARSE_ID_BASE, StorageKind } from "../../core/ecs/component";
 import { DEV } from "../../dev_flag";
@@ -170,9 +170,11 @@ interface InstalledView {
 	/** Entity ids the structural hook recorded this tick, resolved and cleared
 	 * at settle. */
 	readonly pending: Set<EntityID>;
+	readonly ended: boolean;
 	publish(run: number): void;
 	/** Make the view equal to the world, whatever it published before. */
 	resync(): void;
+	dispose(): void;
 }
 
 /**
@@ -248,6 +250,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	private readonly _def: ComponentDef<S>;
 	private readonly _project: (row: RowReader<S>) => V;
 	private readonly _cursor: ReadonlyComponentCursor<S>;
+	private readonly _hasFields: boolean;
 	private readonly _entityReader: CursorRowReader<S>;
 	private readonly _columnReader: ColumnRowReader<S> | null;
 	private readonly _setKeys: (value: readonly EntityID[]) => void;
@@ -262,7 +265,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	private readonly _equals: ((a: V | undefined, b: V | undefined) => boolean) | undefined;
 	private _keysDirty = false;
 	private _baseline: number;
-	private _disposed = false;
+	public ended = false;
 
 	constructor(
 		owner: SolidViews,
@@ -281,6 +284,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		this._project = project;
 		this.wantsSet = granularity === "entity";
 		this._cursor = host.world.cursorRead(def);
+		this._hasFields = host.store.componentFieldNames(def).length > 0;
 		this._entityReader = new CursorRowReader<S>(this._cursor);
 		this._columnReader = granularity === "archetype" ? new ColumnRowReader<S>(def) : null;
 		// A cell also holds `undefined`, which the caller's `eq` never sees. The
@@ -325,7 +329,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	 * in a `batch`. */
 	seed(): void {
 		const eids = this._changes.collectEnabledWith(this.cid);
-		for (let i = 0; i < eids.length; i++) this._publishOne(eids[i]);
+		for (let i = 0; i < eids.length && !this.ended; i++) this._publishOne(eids[i]);
 		this._flushKeys();
 	}
 
@@ -338,9 +342,9 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 			const res = this._changes.drainSet(this.cid, run);
 			// An observer can have taken the entity away since the drain.
 			const { scanned, listed } = res;
-			for (let i = 0; i < scanned.length; i++)
+			for (let i = 0; i < scanned.length && !this.ended; i++)
 				if (this._isPublishable(scanned[i])) this._publishOne(scanned[i]);
-			for (let i = 0; i < listed.length; i++)
+			for (let i = 0; i < listed.length && !this.ended; i++)
 				if (this._isPublishable(listed[i])) this._publishOne(listed[i]);
 		}
 		if (this.pending.size !== 0) {
@@ -357,8 +361,8 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	}
 
 	dispose(): void {
-		if (this._disposed) return;
-		this._disposed = true;
+		if (this.ended) return;
+		this.ended = true;
 		this._owner._remove(this);
 	}
 
@@ -369,7 +373,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 		reader.bind(arch);
 		const eids = arch.entityIds;
 		const n = arch.entityCount;
-		for (let i = 0; i < n; i++) {
+		for (let i = 0; i < n && !this.ended; i++) {
 			reader.row = i;
 			const eid = eids[i] as EntityID;
 			reader.eid = eid;
@@ -380,6 +384,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	/** One entity the structural hook recorded. Bound once, for the same
 	 * reason as `_onArchetype`. */
 	private readonly _resolvePending = (eid: EntityID): void => {
+		if (this.ended) return;
 		if (this._isPublishable(eid)) this._publishOne(eid);
 		else this._deleteOne(eid);
 	};
@@ -390,7 +395,7 @@ class ComponentView<S extends ComponentSchema, V> implements InstalledView, Soli
 	}
 
 	private _publishOne(eid: EntityID): void {
-		this._cursor.at(eid);
+		if (this._hasFields) this._cursor.at(eid);
 		this._entityReader.eid = eid;
 		this._writeRow(eid, this._project(this._entityReader));
 	}
@@ -439,9 +444,10 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	 * states its empty value instead of a blind zero. */
 	private readonly _defaults: readonly number[];
 	private readonly _cursor: ReadonlyComponentCursor<S>;
+	private readonly _hasFields: boolean;
 	private readonly _cols: Readonly<Record<string, number>>;
 	private readonly _write: (field: string, value: number) => void;
-	private _disposed = false;
+	public ended = false;
 
 	constructor(
 		owner: SolidViews,
@@ -458,6 +464,7 @@ class SingletonView<S extends ComponentSchema, V extends object>
 		this._eid = eid;
 		this._fields = fields;
 		this._cursor = host.world.cursorRead(def);
+		this._hasFields = host.store.componentFieldNames(def).length > 0;
 		this._cols = this._cursor as unknown as Readonly<Record<string, number>>;
 		const initial: Record<string, number> = {};
 		for (let i = 0; i < fields.length; i++) initial[fields[i]] = 0;
@@ -497,8 +504,8 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	dispose(): void {
-		if (this._disposed) return;
-		this._disposed = true;
+		if (this.ended) return;
+		this.ended = true;
 		this._owner._remove(this);
 	}
 
@@ -509,7 +516,7 @@ class SingletonView<S extends ComponentSchema, V extends object>
 	}
 
 	private _publish(): void {
-		this._cursor.at(this._eid);
+		if (this._hasFields) this._cursor.at(this._eid);
 		const fields = this._fields;
 		for (let i = 0; i < fields.length; i++) this._write(fields[i], this._cols[fields[i]]);
 	}
@@ -525,7 +532,8 @@ class SingletonView<S extends ComponentSchema, V extends object>
  * plugin. */
 class SolidViews implements ECSSolid {
 	private readonly _host: PluginHost;
-	private readonly _views: InstalledView[] = [];
+	// Replaced, not changed: a projection can end a view while a loop runs over the list.
+	private _views: readonly InstalledView[] = [];
 	private readonly _byCid = new Map<number, InstalledView[]>();
 	private _settled = false;
 
@@ -543,7 +551,9 @@ class SolidViews implements ECSSolid {
 	}
 
 	private _resync(): void {
-		batch(() => this._views.forEach((view) => view.resync()));
+		batch(() => {
+			for (const view of this._views) if (!view.ended) view.resync();
+		});
 	}
 
 	component<S extends ComponentSchema, V>(
@@ -622,8 +632,9 @@ class SolidViews implements ECSSolid {
 	/** Drop a view and recompute its component's ask. Idempotent through the
 	 * view's own disposed flag. */
 	_remove(view: InstalledView): void {
-		const i = this._views.indexOf(view);
-		if (i >= 0) this._views.splice(i, 1);
+		const views = this._views.slice();
+		views.splice(views.indexOf(view), 1);
+		this._views = views;
 		const bucket = this._byCid.get(view.cid);
 		if (bucket !== undefined) {
 			const j = bucket.indexOf(view);
@@ -634,7 +645,7 @@ class SolidViews implements ECSSolid {
 	}
 
 	private _add(view: InstalledView): void {
-		this._views.push(view);
+		this._views = [...this._views, view];
 		let bucket = this._byCid.get(view.cid);
 		if (bucket === undefined) {
 			bucket = [];
@@ -642,6 +653,10 @@ class SolidViews implements ECSSolid {
 		}
 		bucket.push(view);
 		this._reconfigure(view.cid);
+		if (getOwner() === null) return;
+		// Weak, because Solid keeps the clean-ups of a root without `dispose` forever.
+		const ref = new WeakRef(view);
+		onCleanup(() => ref.deref()?.dispose());
 	}
 
 	/** The OR of every live view's ask for `cid`. All-false on the last
@@ -693,7 +708,7 @@ class SolidViews implements ECSSolid {
 	private readonly _publishAll = (): void => {
 		const views = this._views;
 		const run = this._run;
-		for (let i = 0; i < views.length; i++) views[i].publish(run);
+		for (let i = 0; i < views.length; i++) if (!views[i].ended) views[i].publish(run);
 	};
 
 	/** One Solid flush for the whole plugin, whatever the number of views.

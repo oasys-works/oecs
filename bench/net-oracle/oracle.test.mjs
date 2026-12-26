@@ -40,7 +40,10 @@ import { relations, registerIsA, registerChildOf } from "../../src/plugins/relat
 import { observers } from "../../src/plugins/observers";
 import { workers } from "../../src/plugins/workers";
 import { solid } from "../../src/plugins/solid";
-import { createEffect, createRoot } from "solid-js";
+import * as primitives from "../../src/primitives";
+import * as internal from "../../src/internal";
+import * as ring from "../../src/core/store/command_ring";
+import { createEffect, createMemo, createRoot, createSignal, runWithOwner } from "solid-js";
 import { Editor } from "../../src/plugins/editor";
 import * as shared from "../../src/shared";
 import { assertRulesLinear } from "./spec.mjs";
@@ -58,10 +61,17 @@ import { FRAME_FAULTS, historyArms } from "./histories.mjs";
 import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs";
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
+import { HASH_FAMILIES, describeHashFailure, hashArms } from "./hashes.mjs";
 import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
 import { EVENT_FAMILIES, describeEventFailure, eventArms } from "./events.mjs";
 import { FAULTS, withEventRule } from "./event_reference.mjs";
 import { OBSERVER_FAMILIES, describeObserverFailure, observerArms } from "./observers.mjs";
+import { PRIMITIVE_FAMILIES, describePrimitiveFailure, primitiveArms } from "./primitives.mjs";
+import { plainPrimitives } from "./primitive_reference.mjs";
+import { REPLAY_FAMILIES, describeReplayFailure, replayArms } from "./replays.mjs";
+import { STEPPER_FAMILIES, describeStepperFailure, stepperArms } from "./steppers.mjs";
+import { withStepperRule } from "./stepper_reference.mjs";
+import { VIEW_FAMILIES, describeViewFailure, viewArms } from "./views.mjs";
 import { SYSTEM_FAMILIES, describeSystemFailure, systemArms } from "./systems.mjs";
 import { POOL_FAMILIES, describePoolFailure, poolArms } from "./pools.mjs";
 import { FAMILIES, describeFailure, queryArms } from "./queries.mjs";
@@ -78,6 +88,9 @@ const lib = {
 	observers,
 	workers,
 	Editor,
+	primitives,
+	internal,
+	ring,
 	registerIsA,
 	registerChildOf,
 	fixedSabAllocator: shared.fixedSabAllocator,
@@ -85,6 +98,8 @@ const lib = {
 	// A version without this export leaves it undefined.
 	wasmMemoryAllocator: Reflect.get(shared, "wasmMemoryAllocator")
 };
+
+const reactive = { createEffect, createMemo, createRoot, createSignal, runWithOwner };
 
 describe("interaction-net oracle (deterministic simulation, lockstep vs reference)", () => {
 	it("the rule table is linear, the precondition for every confluence claim", () => {
@@ -595,6 +610,64 @@ describe("the random events", () => {
 		const options = { families: [family], scale: 0.25, dev: true };
 		const { cases, failures } = eventArms(effects, options);
 		expect(failures.map((failure) => describeEventFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the primitives in plain code", () => {
+	const plain = { ...lib, primitives: plainPrimitives };
+	it.each(Object.keys(PRIMITIVE_FAMILIES))("%s: the model agrees with them", (family) => {
+		const { failures } = primitiveArms(plain, { families: [family], dev: true });
+		expect(failures.map((failure) => describePrimitiveFailure(failure)).join("\n")).toBe("");
+	});
+});
+
+describe("the random primitives", () => {
+	it.each(Object.keys(PRIMITIVE_FAMILIES))("%s: each one does what a native one does", (family) => {
+		const { cases, failures } = primitiveArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describePrimitiveFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the frame stepper in plain code", () => {
+	const plain = withStepperRule(lib);
+	it.each(Object.keys(STEPPER_FAMILIES))("%s: the model agrees with it", (family) => {
+		const { failures } = stepperArms(plain, { families: [family], dev: true });
+		expect(failures.map((failure) => describeStepperFailure(failure)).join("\n")).toBe("");
+	});
+});
+
+describe("the random steppers", () => {
+	it.each(Object.keys(STEPPER_FAMILIES))("%s: each frame runs what the model runs", (family) => {
+		const { cases, failures } = stepperArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeStepperFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random views", () => {
+	const views = withSolid(lib, { solid, ...reactive });
+	it.each(Object.keys(VIEW_FAMILIES))("%s: a view follows its rows until it ends", (family) => {
+		const { cases, failures } = viewArms(views, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeViewFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random replays", () => {
+	const views = withSolid(lib, { solid, ...reactive });
+	it.each(Object.keys(REPLAY_FAMILIES))("%s: a replay is its recording, or it throws", (family) => {
+		const { cases, failures } = replayArms(views, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeReplayFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the random hashes", () => {
+	it.each(Object.keys(HASH_FAMILIES))("%s: one hash is one state", (family) => {
+		const { cases, failures } = hashArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeHashFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
 });

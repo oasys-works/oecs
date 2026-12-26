@@ -143,23 +143,24 @@ describe("sparse determinism across destroy and generation bump", () => {
 		a.addSparse(a2, Ha, { hp: 30 });
 		a.destroyEntity(a1);
 
-		// World B holds the same two live members (indices 0 and 2) and never
-		// touched index 1. Purge must make these worlds agree.
+		// World B gives out the same ids, and its middle entity never had sparse
+		// data. Purge must make these worlds agree.
 		const b = capStore({ deterministic: true });
 		const Hb = b.registerSparseComponent(Hp);
 		const b0 = b.createEntity();
-		b.createEntity(); // index 1, no sparse data
+		const b1 = b.createEntity(); // index 1, no sparse data
 		const b2 = b.createEntity();
 		b.addSparse(b0, Hb, { hp: 10 });
 		b.addSparse(b2, Hb, { hp: 30 });
+		b.destroyEntity(b1);
 
 		expect(a.stateHash()).toBe(b.stateHash());
 	});
 
 	it("a recycled slot carries fresh data, not the prior occupant's", () => {
 		// Destroy index 0's occupant, recycle it (generation bumps), give the
-		// recycled entity different data. The digest must match a world built
-		// directly with that data, the stale row must not leak in.
+		// recycled entity different data. The digest must match a world whose first
+		// occupant had no data, the stale row must not leak in.
 		const a = capStore({ deterministic: true });
 		const Ha = a.registerSparseComponent(Hp);
 		const a0 = a.createEntity();
@@ -170,6 +171,7 @@ describe("sparse determinism across destroy and generation bump", () => {
 
 		const b = capStore({ deterministic: true });
 		const Hb = b.registerSparseComponent(Hp);
+		b.destroyEntity(b.createEntity());
 		const b0 = b.createEntity();
 		b.addSparse(b0, Hb, { hp: 222 });
 

@@ -1373,7 +1373,13 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._systems.delete(system);
 		this._schedule.removeSystem(system);
 		if (system.routePlan !== undefined) this._routePlanner?.release?.(system.routePlan);
-		system.onRemoved?.call(system.self);
+		const { simulating } = this._store;
+		this._store.simulating = true;
+		try {
+			system.onRemoved?.call(system.self);
+		} finally {
+			this._store.simulating = simulating;
+		}
 		return this;
 	}
 
@@ -1426,6 +1432,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		};
 		keepEvents();
 		try {
+			this._store.simulating = true;
 			for (const descriptor of this._systems.values()) {
 				if (descriptor.onAdded === undefined || this._onAddedDone.has(descriptor)) continue;
 				if (DEV) accessCheck.enter(descriptor);
@@ -1448,8 +1455,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				this._store.abandonFrame();
 				if (events !== null) events.dropAfter(keptTick);
 			}
+			this._store.simulating = false;
 			if (DEV) this._updating = false;
 		}
+		for (const watch of this._store.watches) watch.startupEnded();
 	}
 
 	private _assertNoStartupWork(): void {
@@ -1525,8 +1534,11 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._store.beginFrame();
 		this._ctx.lastRunTick = this._updateEndTick;
 		const events = this._store.hasEvents ? this._store.events : null;
+		const { simulating, watches } = this._store;
+		for (let i = 0; i < watches.length; i++) watches[i].updateBegan(clock.nextTick, dt);
 		try {
 			if (DEV) this._updating = true;
+			this._store.simulating = true;
 			if (events !== null) events.beginUpdate(dt, this._schedule.hasFixedSystems());
 			this._store.tick = clock.nextTick;
 			if (DEV) this._store.trace?.tickBegin(clock.nextTick, dt);
@@ -1540,6 +1552,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			this._store.publishRowCounts();
 
 			if (this._schedule.hasFixedSystems()) {
+				const left = clock.accumulator;
 				clock.accumulator += dt;
 				const maxAcc = this._maxFixedSteps * this._fixedTimestep;
 				if (clock.accumulator > maxAcc) {
@@ -1547,6 +1560,9 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 				}
 				while (clock.accumulator >= this._fixedTimestep) {
 					clock.accumulator -= this._fixedTimestep;
+					// `left + dt` can round up to two whole steps.
+					if (dt === this._fixedTimestep && left < dt && clock.accumulator >= dt)
+						clock.accumulator = left;
 					if (events !== null) events.beginStep();
 					this._schedule.runFixedUpdate(this._ctx, this._fixedTimestep);
 					if (events !== null) events.endStep();
@@ -1554,6 +1570,7 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			}
 
 			this._schedule.runUpdate(this._ctx, dt);
+			this._store.simulating = false;
 			// The post-update detection point:
 			// per-entity onSet drains the dirty list, archetype-granular onSet scans
 			// the change tick, both in canonical order. The point gets its own
@@ -1590,6 +1607,8 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			if (DEV) this._updating = false;
 			// Restore the outer world's access span (no-op when not nested).
 			if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);
+			this._store.simulating = simulating;
+			for (let i = 0; i < watches.length; i++) watches[i].updateEnded(settled);
 		}
 	}
 

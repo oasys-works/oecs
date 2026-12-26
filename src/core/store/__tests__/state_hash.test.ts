@@ -6,6 +6,8 @@ import {
 	fnv1a32,
 	FNV1A_OFFSET_BASIS,
 	FNV1A_PRIME,
+	mixColumn,
+	mixWords,
 	growColumnStore,
 	restoreColumnStore,
 	columnStoreStateHash,
@@ -243,5 +245,57 @@ describe("columnStoreStateHash, page-rounding allocators", () => {
 		// silently inheriting (and re-padding) the page slack.
 		expect(restored.buffer.byteLength).toBe(store.header.capacity);
 		expect(columnStoreStateHash(restored)).toBe(columnStoreStateHash(store));
+	});
+});
+
+describe("mixColumn", () => {
+	const bytes = (n: number) =>
+		Uint8Array.from({ length: n }, (_, i) => (i * 131 + (i >>> 8)) & 0xff);
+
+	it("gives one result for the same bytes at each alignment", () => {
+		for (const n of [
+			0, 1, 2, 3, 4, 5, 7, 8, 28, 31, 32, 33, 47, 4092, 4095, 4096, 4097, 4100, 8200
+		]) {
+			const source = bytes(n);
+			const results = [0, 1, 2, 3].map((offset) => {
+				const at = new Uint8Array(new ArrayBuffer(n + 8), offset, n);
+				at.set(source);
+				return mixColumn(7, at, n);
+			});
+			expect(new Set(results).size, `${n} bytes`).toBe(1);
+		}
+	});
+
+	it("reads each byte, and none after the last", () => {
+		for (const n of [1, 3, 4, 31, 32, 45, 4097]) {
+			const source = bytes(n + 4);
+			const before = mixColumn(7, source, n);
+			for (let i = 0; i < n + 4; i++) {
+				if (n > 100 && i > 40 && i < n - 40) continue;
+				source[i] ^= 0x80;
+				const after = mixColumn(7, source, n);
+				if (i < n) expect(after, `byte ${i} of ${n}`).not.toBe(before);
+				else expect(after, `byte ${i} after ${n}`).toBe(before);
+				source[i] ^= 0x80;
+			}
+		}
+	});
+
+	it("sees two words that each change the top bit, and two that change places", () => {
+		for (const n of [2, 7, 8, 9, 13, 24]) {
+			const words = Uint32Array.from({ length: n }, (_, i) => i + 1);
+			const before = mixWords(7, words, n);
+			for (let i = 0; i < n; i++) {
+				for (let j = i + 1; j < n; j++) {
+					const flipped = words.slice();
+					flipped[i] ^= 0x80000000;
+					flipped[j] ^= 0x80000000;
+					expect(mixWords(7, flipped, n), `${i} and ${j} of ${n}`).not.toBe(before);
+					const swapped = words.slice();
+					[swapped[i], swapped[j]] = [words[j], words[i]];
+					expect(mixWords(7, swapped, n), `${i} and ${j} of ${n}`).not.toBe(before);
+				}
+			}
+		}
 	});
 });

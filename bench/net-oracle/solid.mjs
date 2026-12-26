@@ -26,7 +26,7 @@ export async function buildSolid(outfile, { dev = false, from = root } = {}) {
 	const { build } = await import("vite");
 	const plugin = JSON.stringify(path.join(from, "src/plugins/solid/index.ts"));
 	const code = `export { solid } from ${plugin};
-export { createEffect, createRoot } from "solid-js";
+export { createEffect, createMemo, createRoot, createSignal, runWithOwner } from "solid-js";
 `;
 	await build({
 		configFile: false,
@@ -55,8 +55,4 @@ export { createEffect, createRoot } from "solid-js";
 }
 
 /** The exports of the engine with those of the plugin. */
-export const withSolid = (lib, { solid, createEffect, createRoot }) => ({
-	...lib,
-	solid,
-	reactive: { createEffect, createRoot }
-});
+export const withSolid = (lib, { solid, ...reactive }) => ({ ...lib, solid, reactive });

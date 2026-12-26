@@ -312,7 +312,8 @@ export const CHANGES = {
  *   - `early` emits before and in `startup()`, and `restart` lets a `startup()` throw,
  *   - `births` spawns and kills entities whose callbacks emit, `sets` does it from `onSet`, and
  *     `glows` from a Solid effect,
- *   - `watch` gives observers that read,
+ *   - `watch` gives observers that read, and `yields` lets the host and the systems make them
+ *     with `yieldExisting`,
  *   - `gates` is the chance of a system with `runIf`, `long` lets it sleep for many updates,
  *     `peeks` lets the condition read events, and `group` gives systems a condition of their set,
  *   - `late` adds and removes systems and observers between the updates,
@@ -375,16 +376,18 @@ export function historyOf(seed, rules) {
 	if (rules.watch) {
 		for (let i = 0; i < 4; i++) {
 			const on = rules.sets && (!rules.births || chance(0.5)) ? "Pet" : "Born";
+			const born = [["onAdd"], ["onRemove"], ["onAdd", "onRemove"]];
 			const hooks =
-				on === "Pet" ? ["onSet"] : pick(rand, [["onAdd"], ["onRemove"], ["onAdd", "onRemove"]]);
+				on === "Pet" ? (rules.yields ? ["onAdd", "onSet"] : ["onSet"]) : pick(rand, born);
 			const name = pick(rand, ["oa", "ob"]);
 			observers.push({
 				on,
 				hooks,
 				name,
 				reads: readsOf(),
-				late: i > 1 && chance(rules.late),
-				chatty: chance(0.3)
+				late: rules.yields === true ? i > 0 : i > 1 && chance(rules.late),
+				chatty: chance(0.3),
+				yields: rules.yields === true && hooks.includes("onAdd") && chance(0.8)
 			});
 		}
 	}
@@ -418,6 +421,7 @@ export function historyOf(seed, rules) {
 			if (chance(rules.glows && 0.6)) ops.push({ op: "glow", ch: channel() });
 			if (chance(rules.inner && 0.5)) ops.push({ op: "read", ch: channel() });
 			if (rules.refuse && chance(0.6)) ops.splice(below(3), 0, refuse());
+			if (rules.yields && chance(0.25)) ops.push({ op: "watch", key: below(observers.length) });
 			out.push({ key, run: chance(0.7) ? 1 : 2, ops });
 		}
 		return out;

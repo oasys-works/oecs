@@ -322,10 +322,10 @@ describe("command log, replay reaches the same state", () => {
 		};
 
 		const fresh = buildWorld();
-		const result = replayCommandLog(fresh.world, fresh.commands, tampered);
-
-		expect(result.stateHashes).not.toEqual(original);
-		expect(result.stateHashes[0]).not.toBe(original[0]);
+		expect(() => replayCommandLog(fresh.world, fresh.commands, tampered)).toThrow(
+			expect.objectContaining({ category: ECS_ERROR.REPLAY_DIVERGED })
+		);
+		expect(fresh.world.snapshots.stateHash()).not.toBe(original[0]);
 	});
 });
 
@@ -401,12 +401,12 @@ describe("command log, replay without determinism", () => {
 		world.update(1 / 60);
 		const log = deserializeCommandLog(serializeCommandLog(recorder.log()));
 
-		// ...but replay into a non-deterministic world. stateHash would throw, so
-		// the driver skips it (hash defaults to the world's `deterministic` flag).
+		// ...but replay into a non-deterministic world. It cannot hash, and the log
+		// holds hashes, so the replay needs `hash: false`.
 		const fresh = new ECS(); // deterministic: false (default)
 		const FreshCell = fresh.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 		const freshQueue = installHostCommands(fresh);
-		const result = replayCommandLog(fresh, freshQueue, log);
+		const result = replayCommandLog(fresh, freshQueue, log, { hash: false });
 
 		expect(result.stateHashes).toHaveLength(0);
 		// State is still reproduced, replay doesn't depend on hashing.

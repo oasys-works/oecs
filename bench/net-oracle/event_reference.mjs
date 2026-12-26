@@ -39,7 +39,9 @@ export const FAULTS = {
 	"a-warning-from-a-condition": [19, "peeks", /lost events of c\d, and it did not/],
 	"a-warning-from-before-the-load": [19, "saves", /lost events of c\d, and it did not/],
 	"a-load-without-events-that-keeps-the-pause": [17, "worlds", /(misses|wait for it)/],
-	"a-warning-without-a-skip": [19, "skips", /lost events of c\d, and it did not/]
+	"a-warning-without-a-skip": [19, "skips", /lost events of c\d, and it did not/],
+	"a-yield-that-gets-no-old-event": [4, "yields", /observer .*(misses|wait for it)/],
+	"a-yield-that-is-no-run": [4, "yields", /observer .*(previous run|wait for it)/]
 };
 
 const HOST = "the host";
@@ -497,7 +499,12 @@ function attach(lib, ecs, rule) {
 			if (config[hook] === undefined) continue;
 			own[hook] = (...args) => rule.call(entry, () => config[hook].apply(config, args));
 		}
+		// The calls of yieldExisting are a round of their own, also in the round of another observer.
+		rule.rounds += 0.5;
+		if (rule.breaks("a-yield-that-gets-no-old-event")) rule.s.ends.set(entry, rule.s.clock);
 		const handle = real.observe(def, own);
+		if (rule.breaks("a-yield-that-is-no-run")) rule.s.ends.delete(entry);
+		rule.rounds -= 0.5;
 		rule.observers.push(entry);
 		return {
 			dispose() {

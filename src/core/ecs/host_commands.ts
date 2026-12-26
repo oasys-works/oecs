@@ -44,6 +44,7 @@ import type { SystemDescriptor } from "./system";
 import { SCHEDULE, phaseLoopOf, phaseNameOf } from "./phase";
 import type { SchedulePhase } from "./phase";
 import { ECSError, ECS_ERROR } from "./utils/error";
+import type { WorldWatch } from "./world_watch";
 import { assertNever } from "../../type_primitives";
 import {
 	COMMAND_OP_EMPTY,
@@ -301,6 +302,54 @@ export function applyHostCommand(ctx: SystemContext, cmd: HostCommand): EntityID
 	}
 }
 
+/** An entry of the queue that the simulation made. */
+export class SimulatedEntry implements HostEdit {
+	readonly kind = "edit";
+	readonly settled: boolean;
+
+	constructor(
+		private readonly _store: Store,
+		private readonly _entry: HostCommand | HostEdit
+	) {
+		this.settled = _entry.kind === "edit" && _entry.settled;
+	}
+
+	run(world: HostEditWorld): void {
+		const store = this._store;
+		const entry = this._entry;
+		const before = store.simulating;
+		// A callback of the entry queues for the side that queued the entry.
+		store.simulating = true;
+		try {
+			if (entry.kind === "edit") entry.run(world);
+			else world.apply(entry);
+		} finally {
+			store.simulating = before;
+		}
+	}
+
+	save(): () => void {
+		return this._entry.kind === "edit" ? this._entry.save() : () => {};
+	}
+
+	drop(): void {
+		if (this._entry.kind === "edit") this._entry.drop();
+	}
+}
+
+/** The commands of one replayed update, or of the startup. */
+export interface ReplayFeed {
+	openDrain(): void;
+	/** The next command from outside, or `undefined` when the simulation is next
+	 * or when the drain is over. */
+	nextOutside(): HostCommand | undefined;
+	/** Compare a command of the simulation with the log. */
+	check(cmd: HostCommand): void;
+	/** Throw for a command that the log does not hold. */
+	readonly refuse: (cmd: HostCommand | HostEdit) => never;
+	closeDrain(): void;
+}
+
 function dropEdits(dropped: readonly (HostCommand | HostEdit)[]): void {
 	for (const cmd of dropped) if (cmd.kind === "edit") cmd.drop();
 }
@@ -324,6 +373,17 @@ export class HostCommandQueue {
 	/** Copies the values that a command carries. A caller's object can be a ref
 	 * into a row that moves before the drain. */
 	private _copyValues: CopyValues = (_def, values) => values;
+	/** The world whose simulation queues here, while a recorder or a replay
+	 * tells its commands from those of the host. */
+	private _tracked: Store | null = null;
+	private _replay: ReplayFeed | null = null;
+
+	private _put(entry: HostCommand | HostEdit): void {
+		const store = this._tracked;
+		this._pending.push(
+			store !== null && store.simulating ? new SimulatedEntry(store, entry) : entry
+		);
+	}
 
 	/** Spawn an entity carrying `components`. `onSpawned` receives the new id
 	 * once the spawn applies. Each entry's `values` is checked against its own
@@ -333,13 +393,13 @@ export class HostCommandQueue {
 		onSpawned?: (entityId: EntityID) => void
 	): this;
 	spawn(components: readonly SpawnEntry[], onSpawned?: (entityId: EntityID) => void): this {
-		this._pending.push({ kind: "spawn", components: this._copyEntries(components), onSpawned });
+		this._put({ kind: "spawn", components: this._copyEntries(components), onSpawned });
 		return this;
 	}
 
 	despawn(entityId: StoredEntity): this {
 		if (DEV) assertEntityId("HostCommandQueue.despawn", entityId);
-		this._pending.push({ kind: "despawn", eid: entityId });
+		this._put({ kind: "despawn", eid: entityId });
 		return this;
 	}
 
@@ -356,7 +416,7 @@ export class HostCommandQueue {
 	): this {
 		if (DEV) assertEntityId("HostCommandQueue.add", entityId);
 		const added = def as ComponentDef;
-		this._pending.push({
+		this._put({
 			kind: "add_component",
 			eid: entityId,
 			def: added,
@@ -369,7 +429,7 @@ export class HostCommandQueue {
 	 * matching `ctx.commands.remove`, see `add`. */
 	remove(entityId: StoredEntity, def: ComponentDef): this {
 		if (DEV) assertEntityId("HostCommandQueue.remove", entityId);
-		this._pending.push({ kind: "remove_component", eid: entityId, def });
+		this._put({ kind: "remove_component", eid: entityId, def });
 		return this;
 	}
 
@@ -386,7 +446,7 @@ export class HostCommandQueue {
 		value: number
 	): this {
 		if (DEV) assertEntityId("HostCommandQueue.setField", entityId);
-		this._pending.push({
+		this._put({
 			kind: "set_field",
 			eid: entityId,
 			def: def as ComponentDef,
@@ -398,13 +458,13 @@ export class HostCommandQueue {
 
 	disable(entityId: StoredEntity): this {
 		if (DEV) assertEntityId("HostCommandQueue.disable", entityId);
-		this._pending.push({ kind: "disable", eid: entityId });
+		this._put({ kind: "disable", eid: entityId });
 		return this;
 	}
 
 	enable(entityId: StoredEntity): this {
 		if (DEV) assertEntityId("HostCommandQueue.enable", entityId);
-		this._pending.push({ kind: "enable", eid: entityId });
+		this._put({ kind: "enable", eid: entityId });
 		return this;
 	}
 
@@ -413,21 +473,21 @@ export class HostCommandQueue {
 	 * directly rather than calling the typed sugar above. */
 	push(cmd: HostCommand | HostEdit): this {
 		if (cmd.kind === "spawn")
-			this._pending.push({
+			this._put({
 				...cmd,
 				kind: "spawn",
 				components: this._copyEntries(cmd.components),
 				onSpawned: cmd.onSpawned?.bind(cmd)
 			});
 		else if (cmd.kind === "add_component")
-			this._pending.push({
+			this._put({
 				...cmd,
 				kind: "add_component",
 				eid: cmd.eid,
 				def: cmd.def,
 				values: this._copyValues(cmd.def, cmd.values)
 			});
-		else this._pending.push(cmd);
+		else this._put(cmd);
 		return this;
 	}
 
@@ -481,6 +541,7 @@ export class HostCommandQueue {
 	 * un-recorded drain pays nothing.
 	 */
 	drain(ctx: SystemContext, tap?: (cmd: HostCommand) => void): number {
+		if (this._replay !== null) return this._drainReplay(ctx, this._replay, tap);
 		if (this._pending.length === 0 || this._batch.length > 0) return 0;
 		// Take the batch: a command's `onSpawned` could enqueue more, those run
 		// next drain, not this one (keeps a frame's commands within one tick).
@@ -508,6 +569,51 @@ export class HostCommandQueue {
 			return this._next;
 		} finally {
 			if (this._next < batch.length) this._pending = batch.slice(this._next).concat(this._pending);
+			batch.length = 0;
+			this._next = 0;
+		}
+	}
+
+	/** The drain of a replay. The log gives the commands from outside, and the
+	 * simulation has queued its own again. */
+	private _drainReplay(
+		ctx: SystemContext,
+		feed: ReplayFeed,
+		tap: ((cmd: HostCommand) => void) | undefined
+	): number {
+		if (this._batch.length > 0) return 0;
+		const store = ctx["_store"];
+		const { simulating } = store;
+		const batch = this._pending;
+		this._pending = this._batch;
+		this._batch = batch;
+		const world = new HostEditWorld(ctx, (cmd) => {
+			feed.check(cmd);
+			tap?.(cmd);
+		});
+		let outside = 0;
+		store.simulating = false;
+		try {
+			feed.openDrain();
+			while (true) {
+				for (let cmd = feed.nextOutside(); cmd !== undefined; cmd = feed.nextOutside()) {
+					outside++;
+					tap?.(cmd);
+					applyHostCommand(ctx, cmd);
+				}
+				if (this._next >= batch.length) break;
+				const entry = batch[this._next];
+				if (!(entry instanceof SimulatedEntry)) throw feed.refuse(entry);
+				if (entry.settled) world.settle();
+				if (this._next >= batch.length) continue;
+				this._next++;
+				entry.run(world);
+			}
+			feed.closeDrain();
+			return outside + this._next;
+		} finally {
+			store.simulating = simulating;
+			this._pending = batch.splice(this._next).concat(this._pending);
 			batch.length = 0;
 			this._next = 0;
 		}
@@ -759,19 +865,114 @@ export class HostCommandDispatcher {
  * is the in-tree implementation.
  *
  * The protocol the apply system follows: at each `UPDATE`-phase drain it calls
- * `openTick(tick, dt)` to open that tick's bucket. A `STARTUP`-phase drain skips
- * `openTick`, so seed-time commands land in the recorder's startup bucket. Then
- * every applied command (both transports) is handed to `record`.
+ * `openTick(tick, dt)`. A `STARTUP`-phase drain skips `openTick`, so seed-time
+ * commands land in the recorder's startup bucket. Then every applied command
+ * (both transports) is handed to `record`. A sink that also has the optional
+ * methods hears of each update and each save of the world.
  */
 export interface HostCommandSink {
-	/** Open (or reuse) the bucket for update `tick` with its `dt`. Multiple drains
-	 * in one tick (several update phases) reuse the one bucket. */
+	/** Called at each drain of an update phase, before its commands. Several
+	 * drains in one update give the same `tick` and `dt`. */
 	openTick(tick: number, dt: number): void;
-	/** Record one applied command, in apply order. Pre-bound so it can be passed
-	 * straight as a drain `tap` without per-tick closure allocation. */
-	readonly record: (cmd: HostCommand) => void;
+	/** Record one applied command, in apply order. `drain` counts the drains of
+	 * this update, or of the startup, from 0. `simulated` says that the
+	 * simulation queued the command: a system, its hooks, a run condition or an
+	 * observer. */
+	readonly record: (cmd: HostCommand, drain: number, simulated: boolean) => void;
 	/** Lets `ecs.transact` drop what a failed frame recorded. */
 	save?(): () => void;
+	/** An update begins. `loaded` says that the world loaded a save since the
+	 * last one: `"rewound"` after `mark` took the log back to that save, and
+	 * `"restored"` for a save that the log does not hold. */
+	openUpdate?(tick: number, dt: number, loaded: "restored" | "rewound" | undefined): void;
+	/** The first `startup()` that did not throw has ended. Called only on a
+	 * deterministic world, with its state hash. */
+	closeStartup?(hash: number): void;
+	/** The update has ended. A deterministic world gives its state hash. */
+	closeUpdate?(failed: boolean, hash: number | undefined): void;
+	/** A save is captured between two updates. The returned call takes the log
+	 * back to this point, and returns `false` when the log does not hold the
+	 * point any more. */
+	mark?(): () => boolean;
+}
+
+type Loaded = "restored" | "rewound" | undefined;
+
+interface LogPoint {
+	readonly back: () => boolean;
+	readonly loaded: Loaded;
+}
+
+/** Feeds one sink with the updates, the drains and the restores of a world. */
+export class HostRecording implements WorldWatch {
+	private readonly _points = new WeakMap<Uint8Array, LogPoint>();
+	private _loaded: Loaded;
+	private _drain = -1;
+	private _depth = 0;
+	private _started = false;
+
+	constructor(
+		private readonly _store: Store,
+		private readonly _sink: HostCommandSink,
+		private readonly _clearQueue: () => void
+	) {}
+
+	readonly tap = (cmd: HostCommand): void => {
+		this._sink.record(cmd, this._drain, this._store.simulating);
+	};
+
+	openDrain(): void {
+		this._drain++;
+	}
+
+	startupEnded(): void {
+		this._started = true;
+		const { _sink: sink, _store: store } = this;
+		if (store.deterministic) sink.closeStartup?.(store.stateHash());
+	}
+
+	updateBegan(tick: number, dt: number): void {
+		if (this._depth++ > 0) return;
+		this._drain = -1;
+		const loaded = this._loaded;
+		this._loaded = undefined;
+		this._sink.openUpdate?.(tick, dt, loaded);
+	}
+
+	updateEnded(ok: boolean): void {
+		if (--this._depth > 0) return;
+		this._started = true;
+		const { _sink: sink, _store: store } = this;
+		if (sink.closeUpdate === undefined) return;
+		let hash: number | undefined;
+		try {
+			if (store.deterministic) hash = store.stateHash();
+		} catch (error) {
+			// The error of an update that threw is on its way to the caller.
+			if (ok) throw error;
+		}
+		sink.closeUpdate(!ok, hash);
+	}
+
+	captured(save: Uint8Array): void {
+		if (this._depth > 0 || !this._started || this._sink.mark === undefined) return;
+		this._points.set(save, { back: this._sink.mark(), loaded: this._loaded });
+	}
+
+	restored(save: Uint8Array): void {
+		this._clearQueue();
+		// A save that is loaded before `startup()` is a part of the world that a replay gets.
+		if (!this._started) return;
+		const point = this._depth > 0 ? undefined : this._points.get(save);
+		this._loaded = point?.back() ? (point.loaded ?? "rewound") : "restored";
+	}
+
+	save(): () => void {
+		const { _loaded: loaded } = this;
+		return () => {
+			this._loaded = loaded;
+		};
+	}
 }
 
 /** Options for {@link installHostCommands}. */
@@ -849,11 +1050,15 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 	const name = opts?.name ?? "host_command_apply";
 	const ring = opts?.ring;
 	const recorder = opts?.recorder;
+	const recording =
+		recorder === undefined ? undefined : new HostRecording(store, recorder, () => queue.clear());
 	const offTransact = ecs.onTransact(() => {
 		const pending = queue.save();
+		const loaded = recording?.save();
 		const recorded = recorder?.save?.();
 		return () => {
 			pending();
+			loaded?.();
 			recorded?.();
 		};
 	});
@@ -861,10 +1066,13 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 	seamSavers.set(queue, () => {
 		offTransact();
 		offRestore();
+		// A new list, so an update in progress still ends for each watch.
+		store.watches = store.watches.filter((watch) => watch !== recording);
+		queue["_tracked"] = null;
 	});
-	// The drain tap: the recorder's pre-bound `record`, or undefined (tap-free
-	// drain). Stable across ticks, no per-tick allocation.
-	const tap = recorder?.record;
+	// The drain tap, or undefined for a tap-free drain. Stable across ticks, no
+	// per-tick allocation.
+	const tap = recording?.tap;
 	const schedules: readonly SchedulePhase[] = opts?.schedules ?? [
 		SCHEDULE.PRE_STARTUP,
 		SCHEDULE.PRE_UPDATE
@@ -886,6 +1094,32 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 			);
 		}
 	}
+	if (recording !== undefined) {
+		store.watches = [...store.watches, recording];
+		queue["_tracked"] = store;
+	}
+	const drain = (ctx: SystemContext): void => {
+		// Both transports resolve to the same `applyHostCommand`: the typed
+		// in-process queue, then the SAB ring (cross-thread or wire) if bound.
+		// `tap` (the recorder, if any) observes each in apply order.
+		try {
+			queue.drain(ctx, tap);
+			if (ring !== undefined) {
+				const buffer = ecs.columnStore;
+				const ringOff = buffer.header.commandRingOff;
+				if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, queue["_replay"]?.refuse ?? tap);
+			}
+		} catch (error) {
+			// The commands before the one that threw have left the queue, so
+			// apply them before the frame drops what is pending.
+			try {
+				ctx.flush();
+			} catch {
+				// The caller throws the error that came first.
+			}
+			throw error;
+		}
+	};
 	// One descriptor per phase: a descriptor can only be scheduled once, and we
 	// want the queue drained at the head of each listed phase. All share the one
 	// queue, so a command enqueued before startup drains at `PRE_STARTUP` and a
@@ -902,32 +1136,22 @@ export function installHostCommands(ecs: ECS, opts?: HostCommandsOptions): HostC
 			reads: [],
 			writes: [],
 			exclusive: true,
-			fn: (ctx, dt) => {
-				// Recording: open this update tick's bucket before draining so both
-				// transports' commands log under it. A `STARTUP`-phase drain skips this,
-				// landing seed-time commands in the recorder's startup bucket.
-				if (recorder !== undefined && isUpdateDrain) recorder.openTick(ctx.ecsTick, dt);
-				// Both transports resolve to the same `applyHostCommand`: the typed
-				// in-process queue, then the SAB ring (cross-thread or wire) if bound.
-				// `tap` (the recorder, if any) observes each in apply order.
-				try {
-					queue.drain(ctx, tap);
-					if (ring !== undefined) {
-						const buffer = ecs.columnStore;
-						const ringOff = buffer.header.commandRingOff;
-						if (ringOff !== 0) ring.drain(ctx, buffer.view, ringOff, tap);
-					}
-				} catch (error) {
-					// The commands before the one that threw have left the queue, so
-					// apply them before the frame drops what is pending.
-					try {
-						ctx.flush();
-					} catch {
-						// The caller throws the error that came first.
-					}
-					throw error;
-				}
-			}
+			fn:
+				recorder === undefined || recording === undefined
+					? drain
+					: (ctx, dt) => {
+							const { simulating } = store;
+							store.simulating = false;
+							recording.openDrain();
+							// A `STARTUP`-phase drain skips this, landing seed-time commands in
+							// the recorder's startup bucket.
+							if (isUpdateDrain) recorder.openTick(ctx.ecsTick, dt);
+							try {
+								drain(ctx);
+							} finally {
+								store.simulating = simulating;
+							}
+						}
 		});
 		ecs.addSystems(label, apply);
 		installed.push(apply);

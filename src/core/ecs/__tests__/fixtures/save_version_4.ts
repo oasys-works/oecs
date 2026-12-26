@@ -19,7 +19,7 @@ const DEFLATED =
 	"c71yX9XFqtX1srZX/XP/Fw==";
 
 export const SAVE_VERSION_4 = new Uint8Array(inflateRawSync(Buffer.from(DEFLATED, "base64")));
-export const HASH_VERSION_4 = 1442881573;
+export const HASH_VERSION_4 = 3003805772;
 
 /** A world with the same components, relation and event, and no entity. */
 export function oldWorld() {
