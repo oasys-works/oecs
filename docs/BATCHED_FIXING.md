@@ -639,13 +639,12 @@ These rows of `node bench/ab/ref.mjs` are slower:
 | `struct/spawn_overrides` | 35.3 ns | 36.3 ns | the same |
 | `cmd/spawn_despawn_1000` | 29.1 ns | 30.7 ns | the same |
 | `sparse/spawn_2_despawn` | 58.9 ns | 66.6 ns | the same, for each sparse component |
-| `iter/sparse_batch_1` | 3.4 ns | 3.9 ns | several callers share the inner loop now. With a loop of its own the row is as fast as before |
-| `iter/sparse_batch_2` | 3.9 ns | 4.9 ns | the walk goes by slot, and here every entity has both components |
+| `iter/sparse_batch_2` | 3.9 ns | 4.5 ns | the walk goes by slot, and here every entity has both components |
 | `iter/sparse_forEachEntity_2` | 11.0 ns | 11.9 ns | the same. It is a third faster when it runs without the other rows |
 
 Two more things got slower. A pass of 3 workers over 1,000 small archetypes takes 392 µs, and it took 319 µs. `transact()` in a dev build with 100,000 entities takes about 1.2 ms, and it took 0.4 ms, because it looks for unreported writes.
 
-**Next:** give the walk over one sparse component its own loop again.
+**Fixed after the batch:** `iter/sparse_batch_1` had gone from 3.4 to 3.9 ns, and it is back at 3.4 ns. V8 builds the shared loop well only when the list comes as one object and the limit is never longer than the buffer.
 
 **What we learned:**
 
