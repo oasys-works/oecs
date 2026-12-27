@@ -1544,13 +1544,9 @@ const MUTANTS = [
 		by: "queries:where",
 		what: "`forEachIds` skips one entity between two runs of ids",
 		first: "queries",
-		find: `        buf.length,
-        i
-      );
+		find: `      const m = this._fillSparseRun(driver, driver, other, rest, filter, buf, buf.length, i);
       i = this._runNext;`,
-		to: `        buf.length,
-        i
-      );
+		to: `      const m = this._fillSparseRun(driver, driver, other, rest, filter, buf, buf.length, i);
       i = this._runNext + 1;`
 	},
 	{
@@ -1572,12 +1568,8 @@ const MUTANTS = [
 		by: "queries:where",
 		what: "`forEachIds` from the archetypes never tests the first sparse term",
 		first: "queries",
-		find: `          rows,
-          first,
-          first,`,
-		to: `          rows,
-          first,
-          null,`
+		find: `this._fillSparseRun(run, first, first, rest,`,
+		to: `this._fillSparseRun(run, first, null, rest,`
 	},
 	{
 		id: "a-walk-starts-from-the-archetypes-without-the-bare-entities",

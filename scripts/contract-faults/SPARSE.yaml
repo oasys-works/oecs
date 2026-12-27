@@ -73,17 +73,11 @@ SPARSE-5:
     to: return ((this as any).keptPos ??= this._pos);
   - file: src/core/ecs/store.ts
     from: |-
-      			const m = this._fillSparseRun(
-      				driver.members,
-      				driver.size,
-      				driver,
-      				other,
+      			const m = this._fillSparseRun(driver, driver, other,
     to: |-
-      			const m = this._fillSparseRun(
-      				i === 0 ? ((this as any).kept = driver.members) : (this as any).kept,
-      				driver.size,
-      				driver,
-      				other,
+      			if (i === 0) (this as any).kept = driver.members;
+      			const list = { members: (this as any).kept, size: driver.size };
+      			const m = this._fillSparseRun(list, driver, other,
 SPARSE-6:
   - file: src/core/ecs/store.ts
     from: if (other.size < driver.size) {
@@ -222,14 +216,15 @@ SPARSE-8:
       (this._settledRows[this._settledDepth] = this._settledRows[0] ??= new Uint32Array(size))
   - file: src/core/ecs/store.ts
     build: production
+    from: this._fillSparseRun(run, first, first, rest,
+    to: this._fillSparseRun(run, first, null, rest,
+  - file: src/core/ecs/store.ts
     from: |-
-      					first,
-      					first,
-      					rest,
+      			for (;;) {
+      				const run = this._runOf(members, rows);
     to: |-
-      					first,
-      					null,
-      					rest,
+      			const run = this._runOf(members, rows);
+      			for (;;) {
   - file: src/core/ecs/store.ts
     from: |-
       const members = this._settleRows(rows, denseArchetypes, includesDisabled);

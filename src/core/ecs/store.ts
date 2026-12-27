@@ -186,6 +186,13 @@ const ROW_COST = 4;
 const FROM_MEMBERS = -1;
 const FROM_SLOTS = -2;
 
+interface Members {
+	members: Uint32Array;
+	size: number;
+}
+
+const NO_MEMBERS = new Uint32Array(0);
+
 // contract: ARCH-7
 const COMPOSITE_ADD_ID_STRIDE = 129;
 // contract: ARCH-7
@@ -3630,6 +3637,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private _leaveSettledRows(): void {
 		const depth = --this._settledDepth;
 		// contract: PRIMITIVE-9
+		this._heldRun.members = NO_MEMBERS;
 		if (this._settledRows[depth].length > MAX_KEPT_ENTRIES) this._settledRows.length = depth;
 	}
 
@@ -3774,7 +3782,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		for (let next = 0; next < span;) {
 			const n = this._fillJoinedSlots(filter.terms, span, buf, buf.length, next);
 			next = this._runNext;
-			const m = this._fillSparseRun(buf, n, null, null, null, filter, buf, n, 0);
+			const m = this._fillSparseRun(this._runOf(buf, n), null, null, null, filter, buf, n, 0);
 			if (m > 0) cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
 		}
 	}
@@ -3811,17 +3819,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const driver =
 			this._sparseStores[sparseIncludes[this._smallestInclude(sparseIncludes)] as number];
 		const rest = sparseIncludes.length > 1 || sparseExcludes.length > 0 ? filter.terms : null;
-		return this._fillSparseRun(
-			driver.members,
-			driver.size,
-			driver,
-			null,
-			rest,
-			filter,
-			ids,
-			limit,
-			0
-		);
+		return this._fillSparseRun(driver, driver, null, rest, filter, ids, limit, 0);
 	}
 
 	private _firstRows(
@@ -3849,14 +3847,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const span = this._joinSpan(filter.terms);
 		let first: number | undefined;
 		let found = 0;
-		let run = limit;
+		let room = limit;
 		for (let next = 0; next < span && found < limit;) {
-			const n = this._fillJoinedSlots(filter.terms, span, ids, run, next);
+			const n = this._fillJoinedSlots(filter.terms, span, ids, room, next);
 			next = this._runNext;
-			const m = this._fillSparseRun(ids, n, null, null, null, filter, ids, limit, 0);
+			const run = this._runOf(ids, n);
+			const m = this._fillSparseRun(run, null, null, null, filter, ids, limit, 0);
 			if (m > 0) first = ids[0];
 			found += m;
-			run = Math.min(run * 2, ids.length);
+			room = Math.min(room * 2, ids.length);
 		}
 		return found === 1 ? (first as EntityID) : undefined;
 	}
@@ -3864,6 +3863,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private readonly _batchBufs: Uint32Array[] = [];
 	private _batchDepth = 0;
 	private _runNext = 0;
+	private readonly _heldRun: Members = { members: NO_MEMBERS, size: 0 };
+
+	private _runOf(members: Uint32Array, size: number): Readonly<Members> {
+		this._heldRun.members = members;
+		this._heldRun.size = size;
+		return this._heldRun;
+	}
 
 	public forEachSparseIds(
 		filter: ArchetypeFilter,
@@ -3940,17 +3946,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		let i = 0;
 		for (;;) {
-			const m = this._fillSparseRun(
-				driver.members,
-				driver.size,
-				driver,
-				other,
-				rest,
-				filter,
-				buf,
-				buf.length,
-				i
-			);
+			const m = this._fillSparseRun(driver, driver, other, rest, filter, buf, buf.length, i);
 			i = this._runNext;
 			if (m === 0) return;
 			cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
@@ -3971,17 +3967,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		try {
 			let i = 0;
 			for (;;) {
-				const m = this._fillSparseRun(
-					members,
-					rows,
-					first,
-					first,
-					rest,
-					filter,
-					buf,
-					buf.length,
-					i
-				);
+				const run = this._runOf(members, rows);
+				const m = this._fillSparseRun(run, first, first, rest, filter, buf, buf.length, i);
 				i = this._runNext;
 				if (m === 0) return;
 				cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
@@ -3992,14 +3979,13 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _fillSparseRun(
-		members: Uint32Array,
-		size: number,
+		from: Readonly<Members>,
 		driver: SparseComponentStore | null,
 		other: SparseComponentStore | null,
 		rest: QueryTerms | null,
 		filter: ArchetypeFilter,
 		buf: Uint32Array,
-		cap: number,
+		limit: number,
 		start: number
 	): number {
 		// contract: ENTITY-14
@@ -4008,7 +3994,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const entRow = this._entityRows;
 		const archetypes = this._archGraph.archetypes;
 		const { includesDisabled } = filter.terms;
+		const { members, size } = from;
 		const otherPos = other !== null ? other.positions : null;
+		const cap = Math.min(limit, buf.length);
 		let m = 0;
 		let memoArch = -2;
 		let memoOk = false;

@@ -1010,6 +1010,9 @@ PRIMITIVE-9:
       			this.values = NO_VALUES;
     to: ""
   - file: src/core/ecs/store.ts
+    from: this._heldRun.members = NO_MEMBERS;
+    to: ""
+  - file: src/core/ecs/store.ts
     from: |-
       if (this._settledRows[depth].length > MAX_KEPT_ENTRIES)
     to: |-

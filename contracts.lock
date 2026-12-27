@@ -993,7 +993,7 @@ ENTITY-7 2d160076417e 99d9967ea3be src/core/ecs/archetype.ts#Archetype._unplaced
 ENTITY-7 2d160076417e 7882278c0e2c src/core/ecs/archetype.ts#Archetype.materializesRows
 ENTITY-7 2d160076417e dce84d52a8af src/core/ecs/archetype.ts#Archetype.moveEntityFrom
 ENTITY-7 2d160076417e 190c69d0ec7d src/core/ecs/archetype.ts#Archetype.moveEntityFromTag
-ENTITY-7 2d160076417e 76f100d49ac3 src/core/ecs/store.ts#Store._fillSparseRun
+ENTITY-7 2d160076417e 70860a31fbe2 src/core/ecs/store.ts#Store._fillSparseRun
 ENTITY-7 2d160076417e 89bf1b1b2ec9 src/core/ecs/store.ts#Store._forEachJoinedSlot
 ENTITY-7 2d160076417e 755bac7245f2 src/core/ecs/store.ts#Store._forEachSparsePair
 ENTITY-7 2d160076417e 2fd23b24aba0 src/core/ecs/store.ts#Store.batchRemoveComponent
@@ -1068,7 +1068,7 @@ ENTITY-14 717321cd60a4 8919e630159d src/core/ecs/__tests__/integration/slot_reti
 ENTITY-14 717321cd60a4 bd9cf28adfd6 src/core/ecs/__tests__/integration/slot_retirement.test.ts: SAFE-25 the readers that hold on to the slots > a walk over three sparse components, when the slots grow inside it
 ENTITY-14 717321cd60a4 610fd6180ee4 src/core/ecs/__tests__/integration/slot_retirement.test.ts: SAFE-25 the world stays whole when the slots grow > the rollback takes the columns back and keeps the slots that grew %s
 ENTITY-14 717321cd60a4 2c1035ad734a src/core/ecs/__tests__/integration/slot_retirement.test.ts: SAFE-25 the world stays whole when the slots grow > while a walk is open, for each walk that reads the slots
-ENTITY-14 717321cd60a4 76f100d49ac3 src/core/ecs/store.ts#Store._fillSparseRun
+ENTITY-14 717321cd60a4 70860a31fbe2 src/core/ecs/store.ts#Store._fillSparseRun
 ENTITY-14 717321cd60a4 c1f7a5de6ed9 src/core/ecs/store.ts#Store._flushAdds
 ENTITY-14 717321cd60a4 c374ffa96306 src/core/ecs/store.ts#Store._flushRemoves
 ENTITY-14 717321cd60a4 89bf1b1b2ec9 src/core/ecs/store.ts#Store._forEachJoinedSlot
@@ -1888,7 +1888,7 @@ PRIMITIVE-8 b19dd8b73029 a9119aee8730 src/type_primitives/bitset/bitset.ts#BitSe
 PRIMITIVE-8 b19dd8b73029 e33f3a902f71 src/type_primitives/typed_arrays/__tests__/typed_array_edges.test.ts: SAFE-89 a growable array with any start capacity > ${tag}, ${capacity === 0 ? "" : "control: "}capacity ${capacity}
 PRIMITIVE-8 b19dd8b73029 ab8c17028716 src/type_primitives/typed_arrays/typed_arrays.ts#GrowableTypedArray._grow
 PRIMITIVE-8 b19dd8b73029 ccc78ab967a8 src/type_primitives/typed_arrays/typed_arrays.ts#GrowableTypedArray.reserve
-PRIMITIVE-9 6338ee3b664f 55a4b2d68e57 scripts/contract-faults/PRIMITIVE.yaml
+PRIMITIVE-9 6338ee3b664f 3f2c73133661 scripts/contract-faults/PRIMITIVE.yaml
 PRIMITIVE-9 6338ee3b664f 6dc2207d2d3d src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: Deferred queue memory > applies commands in warm frames without allocating a list of archetypes
 PRIMITIVE-9 6338ee3b664f 1ca455fdf8cf src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: Deferred queue memory > gives back the buffers of one very large frame that adds and removes one component
 PRIMITIVE-9 6338ee3b664f 50f6f63fc6a6 src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: Deferred queue memory > gives back the memory of one very large frame
@@ -1900,7 +1900,7 @@ PRIMITIVE-9 6338ee3b664f 56e3f969e6f6 src/core/ecs/__tests__/unit/sparse_walk_me
 PRIMITIVE-9 6338ee3b664f edbc04927bb5 src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: a sparse walk from the archetypes > keeps no more buffers after callbacks that throw: %s
 PRIMITIVE-9 6338ee3b664f 47d8935e218f src/core/ecs/deferred_commands.ts#DeferredCommandBuffer.clearAdds
 PRIMITIVE-9 6338ee3b664f 144d65221a07 src/core/ecs/deferred_commands.ts#release
-PRIMITIVE-9 6338ee3b664f fbeca6b05ef6 src/core/ecs/store.ts#Store._leaveSettledRows
+PRIMITIVE-9 6338ee3b664f 4eff7b3b9c19 src/core/ecs/store.ts#Store._leaveSettledRows
 PRIMITIVE-9 6338ee3b664f f99ef57a0414 src/core/ecs/store.ts#Store._settleCommandOrder
 PRIMITIVE-9 6338ee3b664f 34d9dbd91760 src/core/ecs/utils/__tests__/arrays.test.ts: emptyArray > gives back the room of a very large array
 PRIMITIVE-9 6338ee3b664f 04e35ae9d0a7 src/core/ecs/utils/arrays.ts#emptyArray
@@ -2068,7 +2068,7 @@ QUERY-15 b03b583ee2ca 2dbb02cbea78 src/core/ecs/changed_query.ts#ChangedQuery.fo
 QUERY-16 cb93f3ba7b41 e88a92913fd4 scripts/contract-faults/QUERY.yaml
 QUERY-16 cb93f3ba7b41 b6595558621b src/core/ecs/__tests__/integration/query_filter_and_identity.test.ts: SAFE-26 where() filters every walk > driver: %s
 QUERY-16 cb93f3ba7b41 e4a033b8ab9f src/core/ecs/query_terms.ts#ArchetypeFilter.admits
-QUERY-16 cb93f3ba7b41 76f100d49ac3 src/core/ecs/store.ts#Store._fillSparseRun
+QUERY-16 cb93f3ba7b41 70860a31fbe2 src/core/ecs/store.ts#Store._fillSparseRun
 QUERY-16 cb93f3ba7b41 89bf1b1b2ec9 src/core/ecs/store.ts#Store._forEachJoinedSlot
 QUERY-16 cb93f3ba7b41 755bac7245f2 src/core/ecs/store.ts#Store._forEachSparsePair
 QUERY-16 cb93f3ba7b41 48a7b10b3ecd src/core/ecs/store.ts#Store.forEachSparseMatch
@@ -2601,7 +2601,7 @@ ROW-5 1cb890f0cfcb eb4002afe1b0 src/core/ecs/__tests__/integration/disabled_with
 ROW-5 1cb890f0cfcb 7eaaf2ebda34 src/core/ecs/__tests__/integration/disabled_without_components.test.ts: disable takes an entity with no component > a save loads into %s
 ROW-5 1cb890f0cfcb 99d9967ea3be src/core/ecs/archetype.ts#Archetype._unplacedRow
 ROW-5 1cb890f0cfcb 469bbcdf79e6 src/core/ecs/archetype.ts#Archetype.holdsUnplacedDisabled
-ROW-5 1cb890f0cfcb 76f100d49ac3 src/core/ecs/store.ts#Store._fillSparseRun
+ROW-5 1cb890f0cfcb 70860a31fbe2 src/core/ecs/store.ts#Store._fillSparseRun
 ROW-5 1cb890f0cfcb 7f6662dd4001 src/core/ecs/store.ts#Store._foldUnplacedDisabled
 ROW-5 1cb890f0cfcb c937cba4dfda src/core/ecs/store.ts#Store.disableEntity
 ROW-5 1cb890f0cfcb 0fa5968531be src/core/ecs/store.ts#Store.snapshotHost
@@ -2838,7 +2838,7 @@ SPARSE-4 80e61df7fce1 fabb186b95ca src/core/ecs/sparse_store.ts#assertSparseStor
 SPARSE-4 80e61df7fce1 b29be1eb17ea src/core/ecs/sparse_store.ts#restoreSparseStores
 SPARSE-4 80e61df7fce1 e0a627e2a444 src/core/ecs/sparse_store.ts#schemaFingerprint
 SPARSE-4 80e61df7fce1 17442718a863 src/plugins/snapshots/__tests__/restore_atomic.test.ts: a refused restore changes nothing > %s
-SPARSE-5 fa3644f6a721 dab35e4d550c scripts/contract-faults/SPARSE.yaml
+SPARSE-5 fa3644f6a721 86c3bfa9899d scripts/contract-faults/SPARSE.yaml
 SPARSE-5 fa3644f6a721 9391dd4c1459 src/core/ecs/__tests__/integration/sparse_id_indexed.test.ts: the member list of a sparse component > a walk after the member list grew sees every member
 SPARSE-5 fa3644f6a721 e0ac613a4b85 src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: forEachIds > releases its buffer when the callback throws: %s
 SPARSE-5 fa3644f6a721 dfbda801a425 src/core/ecs/sparse_store.ts#SparseComponentStore.members
@@ -2869,7 +2869,7 @@ SPARSE-7 2a08ca88bd93 cc9c651144ae src/core/ecs/__tests__/integration/sparse_que
 SPARSE-7 2a08ca88bd93 11ac901d6181 src/core/ecs/store.ts#Store._openRun
 SPARSE-7 2a08ca88bd93 44d1b0e69e6b src/core/ecs/store.ts#Store.firstSparseMatch
 SPARSE-7 2a08ca88bd93 04a79adba249 src/core/ecs/store.ts#Store.forEachSparseIds
-SPARSE-8 b02f0840a093 a41e2f06a55c scripts/contract-faults/SPARSE.yaml
+SPARSE-8 b02f0840a093 3f76b05355c5 scripts/contract-faults/SPARSE.yaml
 SPARSE-8 b02f0840a093 e6e608c083d6 src/core/ecs/__tests__/integration/sparse_query_side.test.ts: a sparse walk %s > a callback %s
 SPARSE-8 b02f0840a093 a4fb2c043abb src/core/ecs/__tests__/integration/sparse_query_side.test.ts: a sparse walk %s > a callback moves one that came to an archetype to come
 SPARSE-8 b02f0840a093 2b9abb772df6 src/core/ecs/__tests__/integration/sparse_query_side.test.ts: a sparse walk %s > a callback moves the next one to the archetype of the walk: %s
