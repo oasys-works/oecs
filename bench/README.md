@@ -62,6 +62,8 @@ Each directory has a `README.md` file with more data about the tool.
 | `suite.mjs` | Holds the benchmark cases. `run.mjs` and `ab/` use the same cases. |
 | `harness.mjs` | Does the warmup and the timed samples for `run.mjs`. |
 | `run.mjs` | Measures one build. It can also keep a baseline, and compare with a baseline. |
+| `record.mjs` | Saves the result of each benchmark run in `results/`. |
+| `record-probe.mjs` | A probe imports this file, and its result is then saved. |
 | `profile.mjs` | Runs one scenario for the CPU profiler of Node. |
 | `readprof.mjs` | Reads a `.cpuprofile` file. Shows the functions that have the highest self time. |
 | `readlines.mjs` | Reads a `.cpuprofile` file. Shows the self time of each line in one function. |
@@ -108,6 +110,33 @@ node --cpu-prof --cpu-prof-dir=bench/.out/prof bench/profile.mjs addComponent
 node bench/readprof.mjs bench/.out/prof/<name>.cpuprofile
 node bench/readlines.mjs bench/.out/prof/<name>.cpuprofile addComponent src/core/ecs/ecs.ts
 ```
+
+## The saved results
+
+Each benchmark run saves what it printed in `bench/results/<tool>/`. Git ignores that directory, so
+the results stay on this machine. Nothing deletes them, and no tool can make an old one again.
+
+```
+bench/results/ab/2026-12-24T05-14-05-048Z_c577dd0_c577dd0+9cbee47.txt
+bench/results/foundations/2026-12-24T05-20-00-000Z_c577dd0+9cbee47_p09-byid.txt
+```
+
+| file | content |
+| --- | --- |
+| `.txt` | the commit, the command, the time and the machine, then the output as you saw it |
+| `.json` | the same data. For `ab/`, `vs/`, `mem/` and `run.mjs` it also holds the numbers |
+| `.patch` | the changes that were not committed. Apply it to the commit to get the same source again |
+
+- **The time** is in UTC, and it is the start of the run.
+- **`c577dd0+9cbee47`** is commit `c577dd0` with changes that are not committed. The second part is
+  the hash of those sources, so two runs with the same name part had the same source.
+- **`_null`** marks a calibration. **`_exit1`** marks a run that ended with that exit code.
+- **The probes in `foundations/`** measure `dist/`. The record gives a warning if `src/` changed
+  after that build.
+- **A run that you stop with Ctrl-C** saves nothing.
+
+To save the result of a new probe, add `import "../record-probe.mjs";` to it. A probe that imports
+`foundations/harness.mjs` has this already.
 
 ## The output files
 

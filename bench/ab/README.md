@@ -63,6 +63,12 @@ Use `bundles.mjs` if the working tree has other changes that you did not make fo
 this test. `ref.mjs` compares the tree with a ref, and the difference includes
 those other changes. `bundles.mjs` does not touch the tree.
 
+## Where the results go
+
+Each run saves its result in `bench/results/ab/`, with the time and the commits of A and B in the
+name. `bench/README.md` gives the format. `bundles.mjs` cannot know which commit a build came from,
+so give it `--a <ref>` and `--b <ref>`.
+
 ## Why the design is like this
 
 A null comparison uses the same code on both sides. The correct result is 0%. Each
