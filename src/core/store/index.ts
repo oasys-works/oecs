@@ -165,6 +165,8 @@ export {
 	restoreColumnStore
 } from "./snapshot";
 
+export { packColumnStore } from "./pack";
+
 export {
 	FNV1A_OFFSET_BASIS,
 	FNV1A_PRIME,

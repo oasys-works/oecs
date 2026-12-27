@@ -81,12 +81,12 @@ export function sortIds<T extends number>(ids: T[]): T[] {
 
 // contract: PRIMITIVE-10
 export function radixSortByIndex(
-	eids: number[],
+	eids: number[] | Uint32Array,
 	out: Uint32Array,
 	c0: Int32Array,
-	c1: Int32Array
+	c1: Int32Array,
+	K: number = eids.length
 ): Uint32Array {
-	const K = eids.length;
 	if (K < 2) return out;
 	if (out.length < K) {
 		let n = out.length;

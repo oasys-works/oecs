@@ -136,6 +136,10 @@ export type ParallelColumn<D> =
  * byte offset of the column's first row and addresses row `r` at
  * `ptr + r * stride`, with the stride it knows from the field type.
  *
+ * The workers take the rows in chunks. One worker can therefore get several calls
+ * for one archetype, and another worker gets those rows in the next frame. Every
+ * row comes once in a frame, so let the result for a row depend on that row alone.
+ *
  * A parallel system stays a normal system: the same ordering, the same run
  * conditions, the same sets. Its `fn` runs below the row threshold, on a world
  * with no pool, and on a heap world.

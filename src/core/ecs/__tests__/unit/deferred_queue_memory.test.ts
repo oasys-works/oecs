@@ -56,7 +56,7 @@ describe("Deferred queue memory", () => {
 		};
 		for (let i = 0; i < 100; i++) cycle();
 
-		const cycles = 200;
+		const cycles = 1000;
 		const bytes = await bytesAllocatedIn(
 			["queueAdd", "queueRemove", "queueDestroy", "queueToggle"],
 			() => {

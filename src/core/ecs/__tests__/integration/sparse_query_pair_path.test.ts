@@ -59,6 +59,8 @@ function randomWorld(seed: number) {
 		else if (roll < 0.2 && ecs.hasComponent(e, Pos)) ecs.disable(e);
 		else if (roll < 0.25) ecs.removeComponent(e, A);
 	}
+	// Used slots make a walk by slot dear, so both loops start from the members.
+	for (let i = 0; i < 4000; i++) ecs.spawn();
 	return { ecs, Pos, Tag, Other, A, B, Never, live };
 }
 

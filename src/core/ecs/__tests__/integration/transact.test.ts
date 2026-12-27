@@ -213,7 +213,7 @@ function lockstepWorld(seed: number, float: boolean) {
 
 describe("transact: a world that fails and retries equals a world that never failed", () => {
 	for (const float of [false, true]) {
-		// contract: RELATION-12, RESTORE-13, ROW-6, QUERY-10
+		// contract: CHANGE-5, RESTORE-13, RESTORE-19, ROW-6, QUERY-10
 		it(`random faults in every frame, ${float ? "float" : "integer"} columns`, () => {
 			let failures = 0;
 			for (let seed = 1; seed <= 25; seed++) {

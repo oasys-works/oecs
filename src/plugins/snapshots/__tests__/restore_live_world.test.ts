@@ -439,17 +439,27 @@ describe("SAFE-42 a loaded world loops in the order of the saved one", () => {
 		a.w.ecs.addSystems(
 			SCHEDULE.UPDATE,
 			a.w.ecs.registerSystem({
+				exclusive: true,
 				reads: [],
 				writes: [],
-				fn: () => {
-					if (bad) throw new Error("boom");
+				fn: (ctx) => {
+					if (!bad) return;
+					for (const rel of [a.w.One, a.w.Many]) {
+						ctx.removeRelation(a.ids[0], rel);
+						ctx.addRelation(a.ids[0], rel, a.ids[4]);
+					}
+					moved = orders(a.w, a.ids[4]);
+					throw new Error("boom");
 				}
 			})
 		);
 		a.w.ecs.startup();
 		const before = orders(a.w, a.ids[4]);
+		let moved = before;
 		bad = true;
 		expect(() => a.w.ecs.transact(0)).toThrow("boom");
+		expect(moved.one).not.toEqual(before.one);
+		expect(moved.many).not.toEqual(before.many);
 		expect(orders(a.w, a.ids[4])).toEqual(before);
 	});
 });

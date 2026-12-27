@@ -227,3 +227,10 @@ MEMORY-15:
   - file: src/core/ecs/ecs_memory.ts
     from: clamp(ceilPow2(entities * 2), 1 << 12, 1 << 20)
     to: clamp(ceilPow2(entities), 1 << 12, 1 << 20)
+MEMORY-16:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: if (array.length >= count && array.length <= 2 * count + MAX_KEPT_ENTRIES) return array;
+    to: if (array.length >= count) return array;
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "kept.matched = roomFor(found, count) === found ? found : found.slice(0, count);"
+    to: kept.matched = found;

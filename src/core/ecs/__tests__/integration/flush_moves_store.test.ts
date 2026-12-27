@@ -145,6 +145,8 @@ class Queue {
 }
 
 interface Case {
+	/** Takes the steps between archetypes that the flush must know already. */
+	readonly before?: (w: World) => void;
 	readonly live?: readonly Values[];
 	readonly queue: (q: Queue, live: readonly EntityID[]) => void;
 	/** The archetypes that the flush needs. */
@@ -199,6 +201,28 @@ const CASES: Record<string, Case> = {
 		},
 		archetypes: [{ B: 1, Big: 1 }, { Big: 1 }, { B: 1 }]
 	},
+	"queued removes, in a row and one by one": {
+		before: (w) => {
+			const e = w.ecs.spawn(plant(w, { A: 1, B: 1, Big: 1 }));
+			w.ecs.removeComponent(e, w.defs.A).despawn(e);
+		},
+		live: sixOf({ A: 1, B: 1, Big: 1 }),
+		queue: (q, live) => {
+			live.forEach((e, i) => {
+				q.remove(e, "A");
+				if (i % 2 === 0) q.remove(e, "B");
+			});
+		},
+		archetypes: [{ Big: 1 }]
+	},
+	"spawns beside the rows from before the move": {
+		live: sixOf({ A: 1 }).slice(0, 3),
+		queue: (q, live) => {
+			q.add(live[0], "Big", 13);
+			times(6, (i) => q.spawn({ A: i + 7 }));
+		},
+		archetypes: [{ A: 1, Big: 1 }]
+	},
 	"a mix of commands": {
 		live: [...sixOf({ A: 1 }), ...sixOf({ A: 1, B: 1, Big: 1 })],
 		queue: (q, live) => {
@@ -238,7 +262,7 @@ interface Options {
 	readonly memory?: ECSMemoryOptions;
 }
 
-function run({ live = [], queue, archetypes }: Case, options: Options) {
+function run({ before, live = [], queue, archetypes }: Case, options: Options) {
 	const { size, observed, planted, memory } = options;
 	const w = build(size, memory);
 	const { ecs, defs } = w;
@@ -259,6 +283,7 @@ function run({ live = [], queue, archetypes }: Case, options: Options) {
 			ecs.observe(defs[name], { access, granularity: "entity", onSet: note("set") });
 		}
 
+	before?.(w);
 	const q = new Queue(w);
 	const ids = live.map((values) => q.live(values));
 	const at = { queued: 0, frame: 0 };
@@ -365,6 +390,7 @@ describe.each(Object.keys(MEMORY))("on %s", (backing) => {
 		expect(moving.result).toEqual(still.result);
 	});
 
+	// contract: ROW-6
 	it.each([
 		["of a new world", false],
 		["after retired slots made it longer", true]

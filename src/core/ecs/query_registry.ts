@@ -11,7 +11,6 @@ import type { BitSet } from "../../type_primitives";
 import { BITS_PER_WORD_MASK, BITS_PER_WORD_SHIFT } from "../../type_primitives";
 import type { Archetype, ArchetypeID } from "./archetype";
 import { insertCanonical } from "./archetype_graph";
-import type { Query } from "./query";
 
 export interface QueryRegistryHost {
 	readonly archetypes: () => readonly Archetype[];
@@ -19,16 +18,28 @@ export interface QueryRegistryHost {
 	readonly archetypeAt: (id: ArchetypeID) => Archetype;
 }
 
-interface RegisteredQuery {
-	includeMask: BitSet;
-	excludeMask: BitSet | null;
-	anyOfMask: BitSet | null;
-	result: Archetype[];
-	query: Query<any> | null;
+export class MatchedArchetypes {
+	public epoch = 0;
+
+	constructor(
+		public readonly archetypes: Archetype[],
+		public readonly include: BitSet,
+		public readonly exclude: BitSet | null,
+		public readonly anyOf: BitSet | null
+	) {}
+}
+
+// contract: QUERY-10
+export function staleQueryLists(archetype: Archetype): void {
+	// contract: QUERY-21
+	if (archetype.queryListsStale) return;
+	archetype.queryListsStale = true;
+	const lists = archetype.queryLists;
+	for (let i = 0; i < lists.length; i++) lists[i].epoch++;
 }
 
 export class QueryRegistry {
-	private readonly _registered: RegisteredQuery[] = [];
+	private readonly _registered: MatchedArchetypes[] = [];
 	private readonly _host: QueryRegistryHost;
 
 	constructor(host: QueryRegistryHost) {
@@ -92,42 +103,40 @@ export class QueryRegistry {
 		return result;
 	}
 
-	public register(include: BitSet, exclude?: BitSet, anyOf?: BitSet): Archetype[] {
-		const result = this.matching(include, exclude, anyOf) as Archetype[];
+	public register(include: BitSet, exclude?: BitSet, anyOf?: BitSet): MatchedArchetypes {
+		const archetypes = this.matching(include, exclude, anyOf) as Archetype[];
 		// contract: QUERY-2
-		this._registered.push({
-			includeMask: include.copy(),
-			excludeMask: exclude ? exclude.copy() : null,
-			anyOfMask: anyOf ? anyOf.copy() : null,
-			result,
-			query: null
-		});
+		const matched = new MatchedArchetypes(
+			archetypes,
+			include.copy(),
+			exclude ? exclude.copy() : null,
+			anyOf ? anyOf.copy() : null
+		);
+		this._registered.push(matched);
+		for (let i = 0; i < archetypes.length; i++) archetypes[i].queryLists.push(matched);
 		// contract: QUERY-1
-		return result;
+		return matched;
 	}
 
-	public updateRef(result: Archetype[], query: Query<any>): void {
+	// contract: QUERY-10
+	public staleAll(): void {
 		const registered = this._registered;
-		for (let i = 0; i < registered.length; i++) {
-			if (registered[i].result === result) {
-				registered[i].query = query;
-				return;
-			}
-		}
+		for (let i = 0; i < registered.length; i++) registered[i].epoch++;
 	}
 
 	// contract: QUERY-1
 	public fanIn(archetype: Archetype): void {
 		const registered = this._registered;
 		for (let i = 0; i < registered.length; i++) {
-			const rq = registered[i];
+			const matched = registered[i];
 			if (
-				archetype.matches(rq.includeMask) &&
-				(!rq.excludeMask || !archetype.mask.overlaps(rq.excludeMask)) &&
-				(!rq.anyOfMask || archetype.mask.overlaps(rq.anyOfMask))
+				archetype.matches(matched.include) &&
+				(!matched.exclude || !archetype.mask.overlaps(matched.exclude)) &&
+				(!matched.anyOf || archetype.mask.overlaps(matched.anyOf))
 			) {
 				// contract: ARCH-1
-				insertCanonical(rq.result, archetype);
+				insertCanonical(matched.archetypes, archetype);
+				archetype.queryLists.push(matched);
 			}
 		}
 	}

@@ -26,12 +26,11 @@ import type {
 	SnapshotHost
 } from "../../core/ecs/snapshot";
 import { assertRelations, snapshotRelations, restoreRelations } from "../relations/relation_store";
-import { columnStoreBytesView } from "../../core/store";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
 import type { StorageProvider } from "../../core/ecs/storage_provider";
 import {
 	ECSRestoreError,
-	frameWorldSnapshot,
+	frameWithDense,
 	parseHostState,
 	parseStorageSections,
 	serializeHostState,
@@ -164,9 +163,6 @@ export class SnapshotService implements SnapshotHooks {
 	}
 
 	public snapshot(): Uint8Array {
-		// contract: RESTORE-12
-		this._host.publishRowCounts();
-		const dense = new Uint8Array(columnStoreBytesView(this._host.columnStore()));
 		const sparse = this._sparseSections();
 		const host = serializeHostState(this._collectHostState());
 		const storages = this._host.storages();
@@ -183,9 +179,12 @@ export class SnapshotService implements SnapshotHooks {
 			sources: this._host.relationStores().map((rel) => rel.sourceOrder())
 		});
 		const saved = this._host.captureEvents();
-		const events = saved === null ? undefined : serializeSavedEvents(saved);
+		const events = saved === null ? new Uint8Array(0) : serializeSavedEvents(saved);
 		const storage = serializeStorageSections(sections);
-		return frameWorldSnapshot(dense, sparse, host, storage, order, events);
+		// contract: RESTORE-12
+		this._host.publishRowCounts();
+		// contract: SAVE-6
+		return frameWithDense(this._host.packColumns, [sparse, host, storage, order, events]);
 	}
 
 	private _matchStorageSections(

@@ -1010,25 +1010,31 @@ PRIMITIVE-9:
       			this.values = NO_VALUES;
     to: ""
   - file: src/core/ecs/store.ts
-    from: if (this._settledRows[depth].members.length > MAX_KEPT_ENTRIES)
-    to: if (false)
+    from: |-
+      if (this._settledRows[depth].length > MAX_KEPT_ENTRIES)
+    to: |-
+      if (false)
   - file: src/core/ecs/store.ts
-    from: if (this._settledRows[depth].members.length > MAX_KEPT_ENTRIES)
+    from: |-
+      if (this._settledRows[depth].length > MAX_KEPT_ENTRIES)
     to: ""
   - file: src/core/ecs/store.ts
     from: |-
-      cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+      (this._batchBufs[this._batchDepth++] ??= new Uint32Array(SPARSE_BATCH))
+    to: |-
+      (this._batchBufs[this._batchDepth++] = new Uint32Array(SPARSE_BATCH))
+  - file: src/core/ecs/store.ts
+    from: |-
+      idx) as EntityID);
       			}
       		} finally {
       			this._leaveSettledRows();
-      		}
     to: |-
-      cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+      idx) as EntityID);
       			}
       			this._leaveSettledRows();
       		} finally {
       			void 0;
-      		}
 PRIMITIVE-10:
   - file: src/core/ecs/utils/arrays.ts
     from: if (K < 2) return out;

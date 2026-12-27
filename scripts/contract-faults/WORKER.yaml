@@ -66,18 +66,27 @@ WORKER-7:
     to: ""
 WORKER-8:
   - file: src/plugins/workers/worker_loop.ts
-    from: readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity);
-    to: ((bound[b] as any).rows ??= readEnabledCount(buffer, bound[b].descriptorOff)), bound[b].rowCapacity);
+    from: arch.rows = Math.min(
+    to: arch.rows ||= Math.min(
   - file: src/plugins/workers/worker_bind.ts
     from: ARCHETYPE_DESCRIPTOR_OFFSETS.enabled_count
     to: ARCHETYPE_DESCRIPTOR_OFFSETS.row_count
 WORKER-9:
   - file: src/plugins/workers/worker_loop.ts
-    from: const end = Math.floor((rows * (index + 1)) / count);
-    to: const end = begin + Math.floor(rows / (count + 1));
+    from: let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk);
+    to: let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk - 1);
   - file: src/plugins/workers/worker_loop.ts
-    from: const begin = Math.floor((rows * index) / count);
-    to: const begin = 0;
+    from: const end = Math.min(bound[b].rows, stop - first);
+    to: const end = bound[b].rows;
+  - file: src/plugins/workers/worker_loop.ts
+    from: while (row >= first + bound[b].rows) first += bound[b++].rows;
+    to: if (row >= first + bound[b].rows) first += bound[b++].rows;
+  - file: src/plugins/workers/worker_loop.ts
+    from: const chunk = Math.ceil(Math.sqrt((total / count) * CLAIM_COST_ROWS));
+    to: const chunk = Math.ceil(total / count);
+  - file: src/plugins/workers/pool.ts
+    from: Atomics.store(ctl, CTL_NEXT_ROW, 0);
+    to: ""
 WORKER-10:
   - file: src/plugins/workers/worker_loop.ts
     from: for (let c = 0; c < columns; c++) args[c] = source[c];
@@ -373,8 +382,8 @@ WORKER-29:
     to: ""
 WORKER-30:
   - file: src/plugins/workers/worker_loop.ts
-    from: Math.min(readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity)
-    to: readEnabledCount(buffer, bound[b].descriptorOff)
+    from: Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity)
+    to: readEnabledCount(buffer, arch.descriptorOff)
 WORKER-31:
   - file: src/plugins/workers/pool.ts
     from: if (this._waitForThreads(this._joinTimeoutMs)) return "";
@@ -409,7 +418,7 @@ WORKER-33:
 WORKER-34:
   - file: src/plugins/workers/protocol.ts
     from: (CTL_WORDS + 1) >> 1
-    to: CTL_WORDS >> 1
+    to: (CTL_WORDS - 1) >> 1
 WORKER-35:
   - file: src/plugins/workers/worker_bind.ts
     from: |-
@@ -447,6 +456,12 @@ WORKER-38:
     from: if (failed < 0) {
     to: if (failed < 0 && plan === null) {
   - file: src/plugins/workers/worker_loop.ts
-    from: |
-      				Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
+    from: Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
     to: ""
+WORKER-39:
+  - file: src/plugins/workers/worker_loop.ts
+    from: const chunk = Math.ceil(Math.sqrt((total / count) * CLAIM_COST_ROWS));
+    to: const chunk = Math.ceil(Math.sqrt(total * CLAIM_COST_ROWS));
+  - file: src/plugins/workers/worker_loop.ts
+    from: const CLAIM_COST_ROWS = 64;
+    to: const CLAIM_COST_ROWS = 256;

@@ -94,7 +94,7 @@ describe("runEveryNTicks in the fixed loop", () => {
 		const first = counted(PHASE.FIXED_UPDATE, 3);
 		first.ecs.update(2 * STEP);
 		const save = first.ecs.snapshots.capture();
-		expect(new DataView(save.buffer, save.byteOffset).getUint32(4, true)).toBe(6);
+		expect(new DataView(save.buffer, save.byteOffset).getUint32(4, true)).toBe(7);
 		const other = counted(PHASE.FIXED_UPDATE, 3);
 		other.ecs.snapshots.restore(save);
 		other.ecs.update(4 * STEP);

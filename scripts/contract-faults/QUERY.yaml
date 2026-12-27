@@ -1,32 +1,25 @@
 QUERY-1:
   - file: src/core/ecs/query_registry.ts
-    from: |-
-      return result;
-      	}
-
-      	public updateRef(
-    to: |-
-      return result.slice();
-      	}
-
-      	public updateRef(
+    from: this._registered.push(matched);
+    to: "this._registered.push(new MatchedArchetypes(archetypes.slice(), matched.include, matched.exclude, matched.anyOf));"
   - file: src/core/ecs/query_registry.ts
-    from: insertCanonical(rq.result, archetype);
-    to: insertCanonical((rq.result = rq.result.slice()), archetype);
+    from: insertCanonical(matched.archetypes, archetype);
+    to: ""
   - file: src/core/ecs/query.ts
-    from: this._archetypes = archetypes;
-    to: this._archetypes = archetypes.slice();
+    from: this._matched = matched;
+    to: |-
+      this._matched = { ...matched, archetypes: matched.archetypes.slice() };
   - file: src/core/ecs/ecs.ts
     from: |-
-      			result,
+      			matched,
       			defs as ComponentDef[],
     to: |-
-      			result.slice(),
+      			{ ...matched, archetypes: matched.archetypes.slice() },
       			defs as ComponentDef[],
 QUERY-2:
   - file: src/core/ecs/query_registry.ts
-    from: "includeMask: include.copy(),"
-    to: "includeMask: include,"
+    from: "\t\t\tinclude.copy(),"
+    to: "\t\t\tinclude,"
   - file: src/core/ecs/query.ts
     from: this.include.copy();
     to: this.include;
@@ -286,11 +279,11 @@ QUERY-10:
     from: if (this._lastSeenEpoch !== epoch)
     to: if (true)
   - file: src/core/ecs/store.ts
-    from: if ((preEnabled === 0) !== (arch.enabledCount === 0)) this.queryDirtyEpoch++;
+    from: if ((preEnabled === 0) !== (arch.enabledCount === 0)) staleQueryLists(arch);
     to: ""
   - file: src/core/ecs/store.ts
-    from: "\t\t\t\tthis.queryDirtyEpoch++;"
-    to: "\t\t\t\t"
+    from: this._queries.staleAll();
+    to: ""
   - file: src/core/ecs/store.ts
     from: |-
       						this._flushAdds();
@@ -318,8 +311,27 @@ QUERY-10:
 
       \t\t\t\t\t\t"
   - file: src/core/ecs/store.ts
-    from: if (arch.enabledCount === 0) this.queryDirtyEpoch++;
+    from: |-
+      		this._rowCountsDirty = true;
+      		if (arch.enabledCount === 0) staleQueryLists(arch);
+    to: "\t\tthis._rowCountsDirty = true;"
+  - file: src/core/ecs/query_registry.ts
+    from: |-
+      if (archetype.queryListsStale) return;
+      	archetype.queryListsStale = true;
+    to: |-
+      if (archetype.queryListsStale) return;
+      	archetype.queryListsStale = true;
+      	if (archetype.queryLists.length > 1) archetype.queryLists.at(-1)!.epoch--;
+  - file: src/core/ecs/query_registry.ts
+    from: "for (let i = 0; i < archetypes.length; i++) archetypes[i].queryLists.push(matched);"
     to: ""
+  - file: src/core/ecs/query_registry.ts
+    from: archetype.queryLists.push(matched);
+    to: ""
+  - file: src/core/ecs/query_registry.ts
+    from: "for (let i = 0; i < archetypes.length; i++) archetypes[i].queryLists.push(matched);"
+    to: for (const arch of this._host.archetypes()) arch.queryLists.push(matched);
   - file: src/core/ecs/store.ts
     from: "preLen === 0 || "
     to: ""
@@ -335,7 +347,9 @@ QUERY-10:
       				(arch.flushPreEnabled === 0) !== (arch.enabledCount === 0)
     to: ""
   - file: src/core/ecs/store.ts
-    from: if (arch.enabledCount === 0) crossed = true;
+    from: |-
+      				// contract: QUERY-10
+      				if (arch.enabledCount === 0) staleQueryLists(arch);
     to: ""
   - file: src/core/ecs/store.ts
     from: if (srcRow >= 0 && src.flushSeenEpoch !== epoch) {
@@ -381,6 +395,21 @@ QUERY-10:
       			}
       			// contract: QUERY-10
       			if (false) {
+  - file: src/core/ecs/store.ts
+    from: "if (srcRow >= 0) this._touchInFlush(src);"
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "this._touchInFlush(tgt);\n\t\tconst tagOnly"
+    to: "const tagOnly"
+  - file: src/core/ecs/store.ts
+    from: "this._touchInFlush(src);\n\t\tthis._touchInFlush(tgt);\n\t\tconst entRow = this._entityRows;\n\t\tif (!tgt.hasColumns"
+    to: "this._touchInFlush(tgt);\n\t\tconst entRow = this._entityRows;\n\t\tif (!tgt.hasColumns"
+  - file: src/core/ecs/store.ts
+    from: "this._touchInFlush(src);\n\t\tthis._touchInFlush(tgt);\n\t\tconst entRow = this._entityRows;\n\t\tif (!tgt.hasColumns"
+    to: "this._touchInFlush(src);\n\t\tconst entRow = this._entityRows;\n\t\tif (!tgt.hasColumns"
+  - file: src/core/ecs/store.ts
+    from: "arch.flushPreLen = arch.length;\n\t\tarch.flushPreEnabled = arch.enabledCount;\n\t\tthis._flushTouched"
+    to: "arch.flushPreEnabled = arch.enabledCount;\n\t\tthis._flushTouched"
 QUERY-11:
   - file: src/core/ecs/query.ts
     from: const view = new ChunkColumns<Defs>();
@@ -506,9 +535,6 @@ QUERY-16:
       			if (!filter.admits(arch)) continue;
     to: ""
   - file: src/core/ecs/store.ts
-    from: "\t\t\t\t\t// contract: QUERY-16\n\t\t\t\t\tmemoOk = filter.admits(arch);"
-    to: "\t\t\t\t\tmemoOk = true;"
-  - file: src/core/ecs/store.ts
     from: |-
       			const archId = this._entityArchetypes[idx];
       			if (archId === UNASSIGNED) continue;
@@ -542,6 +568,42 @@ QUERY-16:
       				memoArch = archId;
       				// contract: QUERY-16
       				memoOk = true;
+  - file: src/core/ecs/store.ts
+    from: |-
+      // contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+      				if (archId === UNASSIGNED) continue;
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+    to: |-
+      // contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+      				if (archId === UNASSIGNED) continue;
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = true;
+  - file: src/core/ecs/store.ts
+    from: |-
+      // contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+    to: |-
+      // contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = true;
 QUERY-17:
   - file: src/core/ecs/query.ts
     build: production
@@ -604,4 +666,72 @@ QUERY-18:
 QUERY-19:
   - file: src/core/ecs/query_terms.ts
     from: if (DEV) assertDenseDef(e, op);
+    to: ""
+QUERY-20:
+  - file: src/core/ecs/query.ts
+    from: "this.terms.hierarchyTerm === null ? this._firstMatch(false) : this._walkAll().first"
+    to: this._walkAll().first
+  - file: src/core/ecs/query.ts
+    from: if (this.terms.hierarchyTerm === null) found = this._firstMatch(true);
+    to: ""
+  - file: src/core/ecs/query.ts
+    from: found = this._firstMatch(true);
+    to: found = this._firstMatch(false);
+  - file: src/core/ecs/query.ts
+    from: "this.terms.hierarchyTerm === null ? this._firstMatch(false) : this._walkAll().first"
+    to: this._firstMatch(false)
+  - file: src/core/ecs/store.ts
+    from: "const limit = only ? 2 : 1;"
+    to: "const limit = only ? 3 : 2;"
+  - file: src/core/ecs/store.ts
+    from: |-
+      a < archetypes.length && m < limit; a++) {
+      			const arch = archetypes[a];
+      			const eids = arch.entityIds;
+      			const rows = terms.includesDisabled ? arch.totalCount : arch.enabledCount;
+      			for (let r = 0; r < rows && m < limit; r++)
+      				if (
+    to: |-
+      a < archetypes.length; a++) {
+      			const arch = archetypes[a];
+      			const eids = arch.entityIds;
+      			const rows = terms.includesDisabled ? arch.totalCount : arch.enabledCount;
+      			for (let r = 0; r < rows; r++)
+      				if (
+  - file: src/core/ecs/store.ts
+    from: r < rows && m < limit; r++
+    to: r < rows; r++
+  - file: src/core/ecs/store.ts
+    from: next < span && found < limit;
+    to: next < span;
+  - file: src/core/ecs/store.ts
+    from: "const side = sparseIncludes.length > 0 ? this._cheapestSide(filter, denseArchetypes) : 0;"
+    to: "const side = sparseIncludes.length > 0 ? FROM_MEMBERS : 0;"
+  - file: src/core/ecs/store.ts
+    from: |-
+      const eids = arch.entityIds;
+      			const rows = terms.includesDisabled ? arch.totalCount : arch.enabledCount;
+      			for (let r = 0; r < rows && m
+    to: |-
+      const eids = arch.entityIds;
+      			const rows = arch.enabledCount;
+      			for (let r = 0; r < rows && m
+QUERY-21:
+  - file: src/core/ecs/query_registry.ts
+    from: if (archetype.queryListsStale) return;
+    to: ""
+  - file: src/core/ecs/query.ts
+    from: |-
+      src[i].queryListsStale = false;
+      				if (src[i].enabledCount > 0) dst.push(src[i]);
+    to: if (src[i].enabledCount > 0) dst.push(src[i]);
+  - file: src/core/ecs/query.ts
+    from: |-
+      src[i].queryListsStale = false;
+      				if (src[i].totalCount > 0)
+    to: |-
+      if (src[i].totalCount > 0)
+  - file: src/core/ecs/query.ts
+    from: |-
+      			arch.queryListsStale = false;
     to: ""

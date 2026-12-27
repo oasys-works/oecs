@@ -19,7 +19,7 @@ import {
 	entityIndexLength,
 	STORE_HEADER_OFFSETS
 } from "../../../store";
-import { MAX_LIVE_GENERATION } from "../../entity";
+import { FIRST_WORN_GENERATION, MAX_LIVE_GENERATION } from "../../entity";
 
 /** The number of entities that `memory: { entities: 1 }` has room for. */
 const LIMIT = 4096;
@@ -81,7 +81,7 @@ describe("SAFE-25 a retired slot does not count against memory.entities", () => 
 		expect(ecs.entityCount).toBe(LIMIT);
 	});
 
-	it("spawns on after every slot retired, in a small world with the public calls alone", () => {
+	it("spawns on after every slot was worn, in a small world with the public calls alone", () => {
 		const { ecs } = build();
 		let last = -1;
 		let spawns = 0;
@@ -90,7 +90,7 @@ describe("SAFE-25 a retired slot does not count against memory.entities", () => 
 			last = getEntityIndex(e);
 			ecs.despawn(e);
 		}
-		expect([last, spawns]).toEqual([LIMIT, LIMIT * MAX_LIVE_GENERATION + 1]);
+		expect([last, spawns]).toEqual([LIMIT, LIMIT * (FIRST_WORN_GENERATION - 1) + 1]);
 		expect(ecs.entityCount).toBe(0);
 	}, 60_000);
 
@@ -415,14 +415,14 @@ describe("SAFE-25 the errors say what happened and what helps", () => {
 	});
 
 	// contract: ENTITY-15
-	it("a memory limit that stops the growth names the retired slots and maxBytes", () => {
+	it("a memory limit that stops the growth names the slots that are used up and maxBytes", () => {
 		const { ecs, P } = build({ memory: { entities: 1, columnCapacity: 4, maxBytes: 200_000 } });
 		const keep = ecs.spawnBundle(P({ x: 1 }));
 		retire(ecs, LIMIT - 1);
 		for (let i = 0; i < 2; i++) {
 			const err = errorOf(() => ecs.spawn());
 			expect(err.category).toBe(ECS_ERROR.EID_MAX_INDEX_OVERFLOW);
-			expect(err.message).toMatch(/4095 .*retired.*memory\.maxBytes/);
+			expect(err.message).toMatch(/4095 of its 4096 slots are used up.*memory\.maxBytes/);
 			expect(err.message).not.toMatch(/unused entities/);
 		}
 		expect([ecs.entityCount, ecs.getField(keep, P, "x")]).toEqual([1, 1]);
@@ -452,7 +452,7 @@ describe("SAFE-25 the errors say what happened and what helps", () => {
 		expect(onWarn).not.toHaveBeenCalled();
 		retire(ecs, LIMIT / 2 - 100);
 		expect(onWarn.mock.calls.length).toBe(DEV ? 1 : 0);
-		if (DEV) expect(onWarn.mock.calls[0][0]).toMatch(/2048 of 4096 .*retired.*memory\.maxBytes/);
+		if (DEV) expect(onWarn.mock.calls[0][0]).toMatch(/2048 of 4096 .*used up.*memory\.maxBytes/);
 		expect(ecs.isAlive(ecs.spawn())).toBe(true);
 	});
 
@@ -496,6 +496,38 @@ describe("SAFE-25 the readers that hold on to the slots", () => {
 		ecs
 			.query()
 			.and(S, T, U)
+			.not(Q)
+			.forEachEntity((e) => {
+				seen.push(e);
+				if (seen.length > 1) return;
+				ecs.spawn();
+				ecs.addComponent(ids[5], Q, { y: 1 });
+			});
+		expect(indexOf(ecs).capacity).toBeGreaterThan(capacity);
+		expect(seen).toEqual(ids.filter((e) => e !== ids[5]));
+	});
+
+	// contract: ENTITY-14
+	it("a sparse walk by slot, when the slots grow inside it", () => {
+		const { ecs, P, Q, S } = build();
+		const T = ecs.registerComponent({ t: "i32" }, { storage: "sparse" });
+		const spawn = (x: number) => ecs.spawnBundle(P({ x }), S({ s: x }), T({ t: x }));
+		// More members than the two bitmaps have words, and in the order opposite to the slots.
+		const ids = Array.from({ length: LIMIT / 2 }, (_, i) => spawn(i));
+		for (const e of ids.slice().reverse()) {
+			ecs.removeComponent(e, S);
+			ecs.addComponent(e, S, { s: 1 });
+			ecs.removeComponent(e, T);
+			ecs.addComponent(e, T, { t: 1 });
+		}
+		const Z = ecs.registerTag();
+		for (const e of [ids[5], ids[6]]) ecs.addComponent(e, Z);
+		retire(ecs, LIMIT / 2);
+		const { capacity } = indexOf(ecs);
+		const seen: EntityID[] = [];
+		ecs
+			.query()
+			.and(S, T)
 			.not(Q)
 			.forEachEntity((e) => {
 				seen.push(e);

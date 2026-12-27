@@ -138,15 +138,6 @@ ENTITY-7:
     from: if (row < 0) return row === UNPLACED_DISABLED;
     to: ""
   - file: src/core/ecs/store.ts
-    from: "\t\t\t\t\tif (row === UNPLACED_DISABLED) continue;"
-    to: ""
-  - file: src/core/ecs/store.ts
-    from: |-
-      				const row = this._entityRows[idx];
-      				// contract: ENTITY-7, SPARSE-8
-      				if (row === UNPLACED_DISABLED) continue;
-    to: "\t\t\t\tconst row = this._entityRows[idx];"
-  - file: src/core/ecs/store.ts
     from: |-
       				const row = entRow[idx];
       				// contract: ENTITY-7
@@ -158,6 +149,74 @@ ENTITY-7:
   - file: src/core/ecs/store.ts
     from: "\t\t\t\tentRow[idx] = UNASSIGNED;"
     to: "\t\t\t\tentRow[idx] = i;"
+  - file: src/core/ecs/store.ts
+    from: |-
+      				// contract: ENTITY-7, SPARSE-8
+      				if (row === UNPLACED_DISABLED) continue;
+      				if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: |-
+      				// contract: ENTITY-7, SPARSE-8
+      				if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+  - file: src/core/ecs/store.ts
+    from: |-
+      				const archId = this._entityArchetypes[idx];
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+      					enabled = arch.enabledCount;
+      				}
+      				if (!memoOk) continue;
+      				if (!includesDisabled) {
+      					const row = this._entityRows[idx];
+      					// contract: ENTITY-7, SPARSE-8
+      					if (row === UNPLACED_DISABLED) continue;
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: |-
+      				const archId = this._entityArchetypes[idx];
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+      					enabled = arch.enabledCount;
+      				}
+      				if (!memoOk) continue;
+      				if (!includesDisabled) {
+      					const row = this._entityRows[idx];
+      					// contract: ENTITY-7, SPARSE-8
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+  - file: src/core/ecs/store.ts
+    from: |-
+      				if (archId === UNASSIGNED) continue;
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+      					enabled = arch.enabledCount;
+      				}
+      				if (!memoOk) continue;
+      				if (!includesDisabled) {
+      					const row = this._entityRows[idx];
+      					// contract: ENTITY-7, SPARSE-8
+      					if (row === UNPLACED_DISABLED) continue;
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: |-
+      				if (archId === UNASSIGNED) continue;
+      				if (archId !== memoArch) {
+      					arch = archetypes[archId];
+      					memoArch = archId;
+      					// contract: QUERY-16
+      					memoOk = filter.admits(arch);
+      					enabled = arch.enabledCount;
+      				}
+      				if (!memoOk) continue;
+      				if (!includesDisabled) {
+      					const row = this._entityRows[idx];
+      					// contract: ENTITY-7, SPARSE-8
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
 ENTITY-8:
   - file: src/core/store/entity_index.ts
     from: |-
@@ -368,27 +427,40 @@ ENTITY-14:
     to: "\t\t// contract: ENTITY-14\n\t\t"
   - file: src/core/ecs/store.ts
     from: |-
-      				reserved = this._reserveAdds(i, archs[entArch[idx]]);
+      				const end = this._flushAddRun(i, eid, idx, settled);
       				// contract: ENTITY-14
       				entArch = this._entityArchetypes;
-    to: "\t\t\t\treserved = this._reserveAdds(i, archs[entArch[idx]]);
-
-      \t\t\t\t// contract: ENTITY-14
-
-      \t\t\t\t"
+    to: |-
+      				const end = this._flushAddRun(i, eid, idx, settled);
+      				// contract: ENTITY-14
   - file: src/core/ecs/store.ts
     from: |-
-      				reserved = this._reserveAdds(i, archs[entArch[idx]]);
+      				const end = this._flushAddRun(i, eid, idx, settled);
       				// contract: ENTITY-14
       				entArch = this._entityArchetypes;
       				entRow = this._entityRows;
-    to: "\t\t\t\treserved = this._reserveAdds(i, archs[entArch[idx]]);
-
-      \t\t\t\t// contract: ENTITY-14
-
-      \t\t\t\tentArch = this._entityArchetypes;
-
-      \t\t\t\t"
+    to: |-
+      				const end = this._flushAddRun(i, eid, idx, settled);
+      				// contract: ENTITY-14
+      				entArch = this._entityArchetypes;
+  - file: src/core/ecs/store.ts
+    from: |-
+      				i = this._flushRemoveRun(i, eid, idx) - 1;
+      				// contract: ENTITY-14
+      				entArch = this._entityArchetypes;
+    to: |-
+      				i = this._flushRemoveRun(i, eid, idx) - 1;
+      				// contract: ENTITY-14
+  - file: src/core/ecs/store.ts
+    from: |-
+      				i = this._flushRemoveRun(i, eid, idx) - 1;
+      				// contract: ENTITY-14
+      				entArch = this._entityArchetypes;
+      				entRow = this._entityRows;
+    to: |-
+      				i = this._flushRemoveRun(i, eid, idx) - 1;
+      				// contract: ENTITY-14
+      				entArch = this._entityArchetypes;
   - file: src/core/ecs/store.ts
     from: |-
       				tgtId = this._archResolveAdd(srcArchId, compId);
@@ -494,70 +566,6 @@ ENTITY-14:
       		// contract: ENTITY-14
   - file: src/core/ecs/store.ts
     from: |-
-      let driver = stores[sparseIncludes[0] as number];
-      			for (let i = 1; i < sparseIncludes.length; i++) {
-      				const s = stores[sparseIncludes[i] as number];
-      				if (s.size < driver.size) driver = s;
-      			}
-      			const archetypes = this._archGraph.archetypes;
-      			let memoArch = -2;
-      			let memoOk = false;
-      			let arch = archetypes[0];
-      			let enabled = 0;
-      			for (let i = 0; i < driver.size; i++) {
-      				const idx = driver.indexAt(i);
-      				let ok = true;
-      				for (let j = 0; j < sparseIncludes.length; j++) {
-      					const s = stores[sparseIncludes[j] as number];
-      					if (s !== driver && !s.has(idx)) {
-      						ok = false;
-      						break;
-      					}
-      				}
-      				if (!ok) continue;
-      				for (let j = 0; j < sparseExcludes.length; j++) {
-      					if (stores[sparseExcludes[j] as number].has(idx)) {
-      						ok = false;
-      						break;
-      					}
-      				}
-      				if (!ok) continue;
-      				// contract: ENTITY-14
-      				const archId = this._entityArchetypes[idx];
-    to: |-
-      const live = this._entityArchetypes;
-      			let driver = stores[sparseIncludes[0] as number];
-      			for (let i = 1; i < sparseIncludes.length; i++) {
-      				const s = stores[sparseIncludes[i] as number];
-      				if (s.size < driver.size) driver = s;
-      			}
-      			const archetypes = this._archGraph.archetypes;
-      			let memoArch = -2;
-      			let memoOk = false;
-      			let arch = archetypes[0];
-      			let enabled = 0;
-      			for (let i = 0; i < driver.size; i++) {
-      				const idx = driver.indexAt(i);
-      				let ok = true;
-      				for (let j = 0; j < sparseIncludes.length; j++) {
-      					const s = stores[sparseIncludes[j] as number];
-      					if (s !== driver && !s.has(idx)) {
-      						ok = false;
-      						break;
-      					}
-      				}
-      				if (!ok) continue;
-      				for (let j = 0; j < sparseExcludes.length; j++) {
-      					if (stores[sparseExcludes[j] as number].has(idx)) {
-      						ok = false;
-      						break;
-      					}
-      				}
-      				if (!ok) continue;
-      				// contract: ENTITY-14
-      				const archId = live[idx];
-  - file: src/core/ecs/store.ts
-    from: |-
       cb: (entityId: EntityID) => void
       	): void {
       		const archetypes = this._archGraph.archetypes;
@@ -586,16 +594,75 @@ ENTITY-14:
       			const archId = live[idx];
   - file: src/core/ecs/store.ts
     from: |-
-      		try {
-      			for (let i = 0; i < rows; i++) {
+      		this._rowCountsDirty = true;
+      		this._refreshEntityIndexViews();
+    to: "\t\tthis._rowCountsDirty = true;"
+  - file: src/core/ecs/store.ts
+    from: |-
+      const driver = stores[sparseIncludes[this._smallestInclude(sparseIncludes)] as number];
+      			const archetypes = this._archGraph.archetypes;
+      			let memoArch = -2;
+      			let memoOk = false;
+      			let arch = archetypes[0];
+      			let enabled = 0;
+      			for (let i = 0; i < driver.size; i++) {
+      				const idx = driver.indexAt(i);
+      				let ok = true;
+      				for (let j = 0; j < sparseIncludes.length; j++) {
+      					const s = stores[sparseIncludes[j] as number];
+      					if (s !== driver && !s.has(idx)) {
+      						ok = false;
+      						break;
+      					}
+      				}
+      				if (!ok) continue;
+      				for (let j = 0; j < sparseExcludes.length; j++) {
+      					if (stores[sparseExcludes[j] as number].has(idx)) {
+      						ok = false;
+      						break;
+      					}
+      				}
+      				if (!ok) continue;
+      				// contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+    to: |-
+      const live = this._entityArchetypes;
+      			const driver = stores[sparseIncludes[this._smallestInclude(sparseIncludes)] as number];
+      			const archetypes = this._archGraph.archetypes;
+      			let memoArch = -2;
+      			let memoOk = false;
+      			let arch = archetypes[0];
+      			let enabled = 0;
+      			for (let i = 0; i < driver.size; i++) {
+      				const idx = driver.indexAt(i);
+      				let ok = true;
+      				for (let j = 0; j < sparseIncludes.length; j++) {
+      					const s = stores[sparseIncludes[j] as number];
+      					if (s !== driver && !s.has(idx)) {
+      						ok = false;
+      						break;
+      					}
+      				}
+      				if (!ok) continue;
+      				for (let j = 0; j < sparseExcludes.length; j++) {
+      					if (stores[sparseExcludes[j] as number].has(idx)) {
+      						ok = false;
+      						break;
+      					}
+      				}
+      				if (!ok) continue;
+      				// contract: ENTITY-14
+      				const archId = live[idx];
+  - file: src/core/ecs/store.ts
+    from: |-
+      for (let i = 0; i < rows; i++) {
       				const idx = members[i];
       				if (!first.has(idx)) continue;
       				if (rest !== null && !this._sparseTermsHold(rest, first, idx)) continue;
       				// contract: ENTITY-14
       				const archId = this._entityArchetypes[idx];
     to: |-
-      		const live = this._entityArchetypes;
-      		try {
+      const live = this._entityArchetypes;
       			for (let i = 0; i < rows; i++) {
       				const idx = members[i];
       				if (!first.has(idx)) continue;
@@ -604,9 +671,28 @@ ENTITY-14:
       				const archId = live[idx];
   - file: src/core/ecs/store.ts
     from: |-
-      		this._rowCountsDirty = true;
-      		this._refreshEntityIndexViews();
-    to: "\t\tthis._rowCountsDirty = true;"
+      for (let w = 0; w < words; w++) {
+      			const readAt = slotBitChanges;
+      			let word = this._joinWord(terms, w);
+      			while (word !== 0) {
+      				const idx = (w << WORD_SHIFT) + 31 - Math.clz32(word & -word);
+      				word &= word - 1;
+      				// contract: SPARSE-8, SPARSE-9
+      				if (slotBitChanges !== readAt && !this._sparseTermsHold(terms, null, idx)) continue;
+      				// contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+    to: |-
+      const live = this._entityArchetypes;
+      		for (let w = 0; w < words; w++) {
+      			const readAt = slotBitChanges;
+      			let word = this._joinWord(terms, w);
+      			while (word !== 0) {
+      				const idx = (w << WORD_SHIFT) + 31 - Math.clz32(word & -word);
+      				word &= word - 1;
+      				// contract: SPARSE-8, SPARSE-9
+      				if (slotBitChanges !== readAt && !this._sparseTermsHold(terms, null, idx)) continue;
+      				// contract: ENTITY-14
+      				const archId = live[idx];
 ENTITY-15:
   - file: src/core/ecs/store.ts
     from: if (this._storeBase + grownIndexSpan(this._columnStore, capacity) <= limit)
@@ -622,11 +708,20 @@ ENTITY-15:
     to: throw this._explainRefusal(cause);
 ENTITY-16:
   - file: src/core/ecs/store.ts
-    from: if (this._warnedRetired || retired * 2 < capacity) return;
-    to: if (retired * 2 < capacity) return;
+    from: if (this._warnedUsedUp || lost * 2 < capacity) return;
+    to: if (lost * 2 < capacity) return;
   - file: src/core/ecs/store.ts
-    from: if (!usedUp && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
+    from: "const lost = full ? this._entityAllocator.retiredCount : this._entityAllocator.usedUpCount;"
+    to: const lost = this._entityAllocator.usedUpCount;
+  - file: src/core/ecs/store.ts
+    from: "const lost = full ? this._entityAllocator.retiredCount : this._entityAllocator.usedUpCount;"
+    to: const lost = this._entityAllocator.retiredCount;
+  - file: src/core/ecs/store.ts
+    from: if (!full && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
     to: ""
+  - file: src/core/ecs/entity_allocator.ts
+    from: return this._highWater - this._aliveCount - this._freeIndices.length;
+    to: return this._highWater - this._aliveCount + this._freeIndices.length;
 ENTITY-17:
   - file: src/core/ecs/store.ts
     from: if (this.isAlive(next)) this._destroyOne(next, work);
@@ -644,3 +739,22 @@ ENTITY-18:
   - file: src/core/ecs/observer.ts
     from: "export type RemoveObserverFn = (entityId: StoredEntity,"
     to: "export type RemoveObserverFn = (entityId: EntityID,"
+ENTITY-19:
+  - file: src/core/ecs/entity_allocator.ts
+    from: if (nextGen < FIRST_WORN_GENERATION) {
+    to: if (nextGen <= FIRST_WORN_GENERATION) {
+  - file: src/core/ecs/entity_allocator.ts
+    from: ": this._highWater <= MAX_INDEX"
+    to: ": this._wornIndices.length === 0"
+  - file: src/core/ecs/entity_allocator.ts
+    from: if (needed > MAX_INDEX + 1 + this._wornIndices.length) {
+    to: if (needed > MAX_INDEX + 1) {
+  - file: src/core/ecs/entity_allocator.ts
+    from: return Math.min(needed, MAX_INDEX + 1);
+    to: "return needed <= this._generations.length + this._wornIndices.length ? 0 : Math.min(needed, MAX_INDEX + 1);"
+  - file: src/core/ecs/entity_allocator.ts
+    from: const worn = ~generations[index] >= FIRST_WORN_GENERATION;
+    to: const worn = false;
+  - file: src/core/ecs/entity_allocator.ts
+    from: return this._wornIndices.concat(this._freeIndices);
+    to: return this._wornIndices.slice().reverse().concat(this._freeIndices);

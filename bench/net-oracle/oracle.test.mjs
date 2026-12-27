@@ -62,6 +62,7 @@ import { assertNetSpecValid, dupTree, erasureTree, randomNet } from "./nets.mjs"
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { HASH_FAMILIES, describeHashFailure, hashArms } from "./hashes.mjs";
+import { STALE_FAMILIES, describeStaleFailure, staleArms } from "./stale.mjs";
 import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
 import { EVENT_FAMILIES, describeEventFailure, eventArms } from "./events.mjs";
 import { FAULTS, withEventRule } from "./event_reference.mjs";
@@ -669,6 +670,14 @@ describe("the random hashes", () => {
 	it.each(Object.keys(HASH_FAMILIES))("%s: one hash is one state", (family) => {
 		const { cases, failures } = hashArms(lib, { families: [family], scale: 0.25, dev: true });
 		expect(failures.map((failure) => describeHashFailure(failure)).join("\n")).toBe("");
+		expect(cases).toBeGreaterThan(0);
+	});
+});
+
+describe("the stale layer", () => {
+	it.each(Object.keys(STALE_FAMILIES))("%s: an answer is never an old one", (family) => {
+		const { cases, failures } = staleArms(lib, { families: [family], scale: 0.25, dev: true });
+		expect(failures.map((failure) => describeStaleFailure(failure)).join("\n")).toBe("");
 		expect(cases).toBeGreaterThan(0);
 	});
 });

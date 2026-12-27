@@ -1,13 +1,16 @@
 /**
- * A walk with sparse components starts from the cheaper side: the members of a sparse
- * component, or the rows of the archetypes. The side changes the order and nothing else.
+ * A walk with sparse components takes the cheapest of three orders: the members of a sparse
+ * component, the slots, or the rows of the archetypes. The choice changes the order and
+ * nothing else.
  */
 
 import { describe, expect, it } from "vitest";
 import { DEV } from "../../../../dev_flag";
-import { ECS, or, type EntityID } from "../../../../index";
+import { ECS, or, SCHEDULE, type EntityID } from "../../../../index";
 import { relations } from "../../../../plugins/relations";
+import { snapshots } from "../../../../plugins/snapshots";
 import type { Query } from "../../query";
+import type { Store } from "../../store";
 
 type Q = Query<any>;
 
@@ -16,6 +19,14 @@ type Q = Query<any>;
 const FEWER = 4;
 /** The strangers that let `rows` rows just win. */
 const crowd = (rows: number): number => rows * (FEWER - 1);
+/** The slots that one word of a term covers. */
+const WORD = 32;
+/** More slots than any walk here wants to read. */
+const MANY = 4000;
+
+const slotOf = (e: EntityID): number => (e as number) & 0xfffff;
+const bySlot = (ids: readonly EntityID[]): EntityID[] =>
+	ids.slice().sort((x, y) => slotOf(x) - slotOf(y));
 
 function walk(q: Q): EntityID[] {
 	const out: EntityID[] = [];
@@ -32,15 +43,16 @@ function walkIds(q: Q): EntityID[] {
 }
 
 /** The rows are in three archetypes, and every row is a member of each sparse component. The
- * members joined from the last row to the first, so the order names the side. `strangers`
- * are members with no row in the query. */
-function world({ a = 2, b = 2, c = 1, strangers = 0 } = {}) {
-	const ecs = ECS.create({ plugins: [relations()] });
-	const P = ecs.registerComponent({ x: "f64" });
+ * rows of the last archetype have the first slots, and the members joined from the last row
+ * to the first, so the order names the side. `strangers` are members with no row in the
+ * query. The world has used `slots` slots. */
+function world({ a = 2, b = 2, c = 1, strangers = 0, slots = 0 } = {}) {
+	const ecs = ECS.create({ plugins: [relations(), snapshots()], deterministic: true });
+	const P = ecs.registerComponent({ x: "i32" });
 	const B = ecs.registerTag();
 	const C = ecs.registerTag();
 	const Elsewhere = ecs.registerTag();
-	const S = ecs.registerComponent({ s: "f64" }, { storage: "sparse" });
+	const S = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });
 	const T = ecs.registerTag({ storage: "sparse" });
 	const U = ecs.registerTag({ storage: "sparse" });
 	const Never = ecs.registerTag({ storage: "sparse" });
@@ -53,9 +65,9 @@ function world({ a = 2, b = 2, c = 1, strangers = 0 } = {}) {
 		for (const tag of tags) ecs.addComponent(e, tag);
 		return e;
 	};
-	for (let i = 0; i < a; i++) spawn();
-	for (let i = 0; i < b; i++) spawn(B);
 	for (let i = 0; i < c; i++) spawn(C);
+	for (let i = 0; i < b; i++) spawn(B);
+	for (let i = 0; i < a; i++) spawn();
 	const rows = walk(ecs.query(P));
 
 	const join = (e: EntityID): void => {
@@ -71,6 +83,8 @@ function world({ a = 2, b = 2, c = 1, strangers = 0 } = {}) {
 	}
 	const joined = rows.slice().reverse();
 	joined.forEach(join);
+	const spare = slots - 1 - a - b - c - strangers;
+	if (spare > 0) ecs.spawnMany(ecs.template(Elsewhere()), spare);
 
 	/** Moves `e` to the archetype of `other`. */
 	const moveTo = (e: EntityID, other: EntityID): void => {
@@ -84,23 +98,25 @@ function world({ a = 2, b = 2, c = 1, strangers = 0 } = {}) {
 }
 type World = ReturnType<typeof world>;
 
-const SHAPES: [string, (w: World) => Q][] = [
-	["one sparse component", (w) => w.ecs.query(w.P).and(w.S)],
-	["two", (w) => w.ecs.query(w.P).and(w.S, w.T)],
-	["three", (w) => w.ecs.query(w.P).and(w.S, w.T, w.U)],
-	["one, and not another", (w) => w.ecs.query(w.P).and(w.S).not(w.Never)],
-	["two, and not another", (w) => w.ecs.query(w.P).and(w.S, w.T).not(w.Never)],
-	["a relation", (w) => w.ecs.query(w.P).andRelation(w.Child)],
-	["a relation and a sparse component", (w) => w.ecs.query(w.P).andRelation(w.Child).and(w.S)],
-	["one, with the disabled entities", (w) => w.ecs.query(w.P).includeDisabled().and(w.S)]
+/** Each has the number of its sparse terms last. */
+const SHAPES: [string, (w: World) => Q, number][] = [
+	["one sparse component", (w) => w.ecs.query(w.P).and(w.S), 1],
+	["two", (w) => w.ecs.query(w.P).and(w.S, w.T), 2],
+	["three", (w) => w.ecs.query(w.P).and(w.S, w.T, w.U), 3],
+	["one, and not another", (w) => w.ecs.query(w.P).and(w.S).not(w.Never), 2],
+	["two, and not another", (w) => w.ecs.query(w.P).and(w.S, w.T).not(w.Never), 3],
+	["a relation", (w) => w.ecs.query(w.P).andRelation(w.Child), 1],
+	["a relation and a sparse component", (w) => w.ecs.query(w.P).andRelation(w.Child).and(w.S), 2],
+	["one, with the disabled entities", (w) => w.ecs.query(w.P).includeDisabled().and(w.S), 1]
 ];
+const JOINS = SHAPES.filter(([, , terms]) => terms > 1);
 
-describe("the side that a sparse walk starts from", () => {
+describe("the order of a sparse walk", () => {
 	// contract: SPARSE-6
 	it.each(SHAPES)(
 		"starts from the archetypes when they have a quarter as many rows: %s",
 		(_, shape) => {
-			const w = world({ strangers: crowd(5) });
+			const w = world({ strangers: crowd(5), slots: MANY });
 			expect(walk(shape(w))).toEqual(w.rows);
 			expect(walkIds(shape(w))).toEqual(w.rows);
 		}
@@ -110,11 +126,97 @@ describe("the side that a sparse walk starts from", () => {
 	it.each(SHAPES)(
 		"starts from the sparse component when it has one member less: %s",
 		(_, shape) => {
-			const w = world({ strangers: crowd(5) - 1 });
+			const w = world({ strangers: crowd(5) - 1, slots: MANY });
 			expect(walk(shape(w))).toEqual(w.joined);
 			expect(walkIds(shape(w))).toEqual(w.joined);
 		}
 	);
+
+	// contract: SPARSE-6
+	it.each(JOINS)("goes by slot when it reads fewer words than members: %s", (_, shape, terms) => {
+		const words = 4;
+		const sized = (members: number, slots: number) =>
+			world({ strangers: members - 5, slots: slots });
+		const cost = words * terms;
+		for (const [members, slots, order] of [
+			[cost + 1, words * WORD, "slots"],
+			[cost, words * WORD, "members"],
+			[cost + 1, words * WORD + 1, "members"]
+		] as const) {
+			const w = sized(members, slots);
+			const want = order === "slots" ? bySlot(w.rows) : w.joined;
+			expect(walk(shape(w)), order).toEqual(want);
+			expect(walkIds(shape(w)), order).toEqual(want);
+		}
+	});
+
+	// contract: SPARSE-6
+	it.each(JOINS)(
+		"starts from the archetypes when their rows cost as much as the words: %s",
+		(_, shape, terms) => {
+			const rows = 3 * terms;
+			const words = (rows * FEWER) / terms;
+			for (const [slots, order] of [
+				[words * WORD, "rows"],
+				[(words - 1) * WORD, "slots"]
+			] as const) {
+				const w = world({ a: rows - 2, b: 1, c: 1, strangers: 200, slots });
+				const want = order === "slots" ? bySlot(w.rows) : w.rows;
+				expect(walk(shape(w)), order).toEqual(want);
+				expect(walkIds(shape(w)), order).toEqual(want);
+			}
+		}
+	);
+
+	// contract: SPARSE-6
+	it("counts a slot that the world has used, also after its entity is gone", () => {
+		const w = world({ strangers: 50 });
+		const q = w.ecs.query().and(w.S, w.T);
+		const inSlotOrder = walk(q);
+		expect(inSlotOrder).toEqual(bySlot(inSlotOrder));
+		for (const e of Array.from({ length: MANY }, () => w.ecs.spawn())) w.ecs.despawn(e);
+		const inMemberOrder = walk(w.ecs.query().and(w.S));
+		expect(inMemberOrder).not.toEqual(inSlotOrder);
+		expect(walk(q)).toEqual(inMemberOrder);
+		expect(walkIds(q)).toEqual(inMemberOrder);
+	});
+
+	// contract: SPARSE-6
+	it.each(SHAPES)("takes the same order after a restore and a rollback: %s", (_, shape) => {
+		for (const options of [
+			{ strangers: 50 },
+			{ strangers: 50, slots: MANY },
+			{ strangers: 9, slots: MANY },
+			{ a: 20, b: 20, c: 20 }
+		]) {
+			const w = world(options);
+			const want = walk(shape(w));
+			const saved = w.ecs.snapshots.capture();
+			const other = world({ a: 60, b: 1, c: 1, slots: 3 * MANY });
+			walk(shape(other));
+			other.ecs.snapshots.restore(saved);
+			expect(walk(shape(other))).toEqual(want);
+			const { ecs, S, T, Never } = w;
+			const fails = ecs.registerSystem({
+				exclusive: true,
+				reads: [],
+				writes: [],
+				fn: () => {
+					// The world refuses direct calls from a system, and its store does not.
+					const store = (ecs as unknown as { _store: Store })._store;
+					for (let i = 0; i < 2 * MANY; i++) store.addSparse(store.createEntity(), T);
+					for (const e of w.rows) store.addSparse(e, Never);
+					store.removeSparse(w.rows[0], S);
+					throw new Error("undo");
+				}
+			});
+			ecs.addSystems(SCHEDULE.UPDATE, fails);
+			ecs.startup();
+			expect(() => ecs.transact(1)).toThrow("undo");
+			expect(walk(shape(w))).toEqual(want);
+			expect(walkIds(shape(w))).toEqual(want);
+		}
+	});
 
 	// contract: SPARSE-6
 	it("counts the rows of the archetypes that where() leaves", () => {
@@ -144,7 +246,7 @@ describe("the side that a sparse walk starts from", () => {
 	// contract: SPARSE-6
 	it("finds the entities with no dense component, however few rows there are", () => {
 		const ecs = new ECS();
-		const P = ecs.registerComponent({ x: "f64" });
+		const P = ecs.registerComponent({ x: "i32" });
 		const Gone = ecs.registerTag();
 		const S = ecs.registerTag({ storage: "sparse" });
 		const bare = Array.from({ length: 4 }, () => ecs.spawn());
@@ -163,10 +265,10 @@ describe("the side that a sparse walk starts from", () => {
 	});
 
 	// contract: SPARSE-6
-	it("agrees with a model of the two sides, across random worlds", () => {
-		const sides = { members: 0, rows: 0 };
+	it("agrees with a model of the three orders, across random worlds", () => {
+		const sides = { members: 0, rows: 0, slots: 0 };
 		for (let seed = 1; seed <= 40; seed++) {
-			const { ecs, P, Tag, Other, S, T, U } = randomWorld(seed);
+			const { ecs, P, Tag, Other, S, T, U, slots } = randomWorld(seed);
 			const members = (def: typeof S | typeof T) =>
 				walk(
 					ecs
@@ -186,16 +288,22 @@ describe("the side that a sparse walk starts from", () => {
 					const rows = walk(base);
 					const lists = terms.map(members);
 					const smallest = lists.reduce((best, list) => (list.length < best.length ? list : best));
-					const fromRows = rows.length * FEWER <= smallest.length;
-					sides[fromRows ? "rows" : "members"]++;
-					const all = [rows, ...lists].map((list) => new Set(list));
-					const want = (fromRows ? rows : smallest).filter((e) => all.every((set) => set.has(e)));
+					const words = terms.length > 1 ? Math.ceil(slots / WORD) * terms.length : Infinity;
+					const [side, list] =
+						rows.length * FEWER <= Math.min(words, smallest.length)
+							? (["rows", rows] as const)
+							: words < smallest.length
+								? (["slots", bySlot(smallest)] as const)
+								: (["members", smallest] as const);
+					sides[side]++;
+					const all = [rows, ...lists].map((ids) => new Set(ids));
+					const want = list.filter((e) => all.every((set) => set.has(e)));
 					const q = terms.reduce((sofar, def) => sofar.and(def as typeof S), base);
 					expect(walk(q), `seed ${seed}`).toEqual(want);
 					expect(walkIds(q), `seed ${seed}`).toEqual(want);
 				}
 		}
-		expect(Math.min(sides.members, sides.rows)).toBeGreaterThan(200);
+		expect(Math.min(sides.members, sides.rows, sides.slots)).toBeGreaterThan(100);
 	});
 });
 
@@ -235,14 +343,21 @@ const UNCHECKED: Change[] = [
 ];
 
 describe.each([
-	["the sparse component", false],
-	["the archetypes", true]
-])("a sparse walk from %s", (_, fromRows) => {
+	["from the sparse component", "members"],
+	["from the archetypes", "rows"],
+	["by slot", "slots"]
+] as const)("a sparse walk %s", (_, side) => {
 	const query = (w: World): Q => w.ecs.query(w.P).and(w.S).not(w.Never);
-	const orderOf = (w: World): EntityID[] => (fromRows ? w.rows : w.joined);
+	const orderOf = (w: World): EntityID[] =>
+		side === "rows" ? w.rows : side === "slots" ? bySlot(w.rows) : w.joined;
+	/** The strangers and the slots that make a walk over `rows` rows take this order. */
+	const forced = (rows: number): { strangers: number; slots: number } => ({
+		strangers: side === "rows" ? crowd(rows) : 0,
+		slots: side === "slots" ? 0 : (rows * FEWER * WORD) / 2
+	});
 
 	const inEach = (...[, comes, act]: Change): void => {
-		const w = world({ strangers: fromRows ? crowd(5) : 0 });
+		const w = world(forced(5));
 		const order = orderOf(w);
 		const last = order[order.length - 1];
 		const seen: EntityID[] = [];
@@ -253,7 +368,7 @@ describe.each([
 		expect(seen).toEqual(comes ? order : order.slice(0, -1));
 	};
 	const inRuns = (...[, comes, act]: Change): void => {
-		const w = world({ a: 1100, b: 2, c: 1100, strangers: fromRows ? crowd(2202) : 0 });
+		const w = world({ a: 1100, b: 2, c: 1100, ...forced(2202) });
 		const order = orderOf(w);
 		const last = order[order.length - 1];
 		const seen: EntityID[] = [];
@@ -274,15 +389,15 @@ describe.each([
 
 	// contract: SPARSE-8
 	it.each([
-		["one sparse component", (w: World) => w.ecs.query(w.P).and(w.S)],
+		["two sparse components", (w: World) => w.ecs.query(w.P).and(w.S, w.T)],
 		["one, and not another", query]
 	])("a callback moves the next one to the archetype of the walk: %s", (_shape, shape) => {
-		const w = world({ a: 1, b: 0, c: 1, strangers: fromRows ? crowd(2) : 0 });
+		const w = world({ a: 2, b: 0, c: 2, ...forced(4) });
 		const order = orderOf(w);
 		const seen: EntityID[] = [];
 		shape(w).forEachEntity((e) => {
 			seen.push(e);
-			if (e === order[0]) w.moveTo(order[1], e);
+			if (e === order[1]) w.moveTo(order[2], e);
 		});
 		expect(seen).toEqual(order);
 	});
@@ -295,7 +410,7 @@ describe.each([
 
 	// contract: SPARSE-8
 	it("a callback moves one that came to an archetype to come", () => {
-		const w = world({ strangers: fromRows ? crowd(5) : 0 });
+		const w = world(forced(5));
 		const order = orderOf(w);
 		const seen: EntityID[] = [];
 		query(w).forEachEntity((e) => {
@@ -309,7 +424,7 @@ describe.each([
 	it.each(["forEachEntity", "forEachIds"] as const)(
 		"keeps the outer walk intact through other walks inside it: %s",
 		(form) => {
-			const w = world({ a: 1100, b: 2, c: 1100, strangers: fromRows ? crowd(2202) : 0 });
+			const w = world({ a: 1100, b: 2, c: 1100, ...forced(2202) });
 			const order = orderOf(w);
 			const inner = w.ecs.query(w.P, w.S).where(or(w.C));
 			const want = walk(inner);
@@ -351,13 +466,14 @@ function rng(seed: number): () => number {
 function randomWorld(seed: number) {
 	const r = rng(seed);
 	const ecs = new ECS();
-	const P = ecs.registerComponent({ x: "f64" });
+	const P = ecs.registerComponent({ x: "i32" });
 	const Tag = ecs.registerTag();
 	const Other = ecs.registerTag();
-	const S = ecs.registerComponent({ s: "f64" }, { storage: "sparse" });
+	const S = ecs.registerComponent({ s: "i32" }, { storage: "sparse" });
 	const T = ecs.registerTag({ storage: "sparse" });
 	const U = ecs.registerTag({ storage: "sparse" });
 	const placed = r() ** 2;
+	const spare = r() < 0.5 ? 0 : 1000;
 	const live = Array.from({ length: 120 }, () => {
 		const e = ecs.spawn();
 		if (r() < placed) ecs.addComponent(e, P, { x: 1 });
@@ -380,5 +496,6 @@ function randomWorld(seed: number) {
 		if (roll < 0.1) ecs.despawn(e);
 		else if (roll < 0.2) ecs.disable(e);
 	}
-	return { ecs, P, Tag, Other, S, T, U };
+	for (let i = 0; i < spare; i++) ecs.spawn();
+	return { ecs, P, Tag, Other, S, T, U, slots: live.length + spare };
 }

@@ -3,8 +3,8 @@ ARCH-1:
     from: const order = at(middle).mask.compare(archetype.mask);
     to: const order = at(middle).id - archetype.id;
   - file: src/core/ecs/store.ts
-    from: "\t\tconst archs = this._archGraph.ordered"
-    to: "\t\tconst archs = this._archGraph.archetypes"
+    from: digest.foldArchetypes(FNV1A_OFFSET_BASIS | 0, this._archGraph.ordered)
+    to: digest.foldArchetypes(FNV1A_OFFSET_BASIS | 0, this._archGraph.archetypes)
 ARCH-2:
   - file: src/core/ecs/archetype.ts
     from: "this.length = save === undefined ? 0 : save.length;"
@@ -64,6 +64,12 @@ ARCH-7:
   - file: src/core/ecs/store.ts
     from: key = key * COMPOSITE_ADD_ID_STRIDE + (cid + 1);
     to: key = key * 8 + (cid + 1);
+  - file: src/core/ecs/store.ts
+    from: "let key = dense > COMPOSITE_ADD_MAX_ENTRIES ? COMPOSITE_ADD_UNKEYABLE : dense;"
+    to: "let key = dense;"
+  - file: src/core/ecs/store.ts
+    from: "if (key !== COMPOSITE_ADD_UNKEYABLE)\n\t\t\t\tsrc.cache"
+    to: "src.cache"
 ARCH-8:
   - file: src/core/ecs/store.ts
     from: |-
@@ -86,6 +92,12 @@ ARCH-8:
       		let on = currentArch.id;
       		for (const one of defs) if (!isSparseDef(one)) on = this._archResolveRemove(on, one.id);
       		const targetArchetypeId = on;
+  - file: src/core/ecs/store.ts
+    from: if (nextId === eid && i + 1 < n) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (i + 1 < n && ids[i + 1] === eid) {
+    to: if (false) {
 ARCH-9:
   - file: src/plugins/observers/index.ts
     from: |

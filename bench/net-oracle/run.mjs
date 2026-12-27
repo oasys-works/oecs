@@ -155,6 +155,7 @@
  *   node bench/net-oracle/run.mjs --replays            # a recorded session against its replay
  *   node bench/net-oracle/run.mjs --hashes             # two worlds, their states and their hashes
  *   node bench/net-oracle/run.mjs --frames             # what an update owes to its callbacks
+ *   node bench/net-oracle/run.mjs --stale              # worlds that are asked often and late
  *
  * Options:
  *   --net=spec     erase:D | dup:D | random:seed,nCon,nDup,nEra
@@ -264,6 +265,10 @@
  *                  flushes.mjs, endings.mjs, watchers.mjs, walks.mjs, schedules.mjs, values.mjs
  *                  and passes.mjs. `--seed` and `--soak` work as they do above.
  *   --frames=0     omit the random frames from the suite and from the soak
+ *   --stale        run the stale layer alone. `--family=name[,name]` picks from hashes, late,
+ *                  undos, saves and the families of stale_reads.mjs, stale_joins.mjs and
+ *                  stale_calls.mjs. `--seed` and `--soak` work as they do above.
+ *   --stale=0      omit the stale layer from the suite and from the soak
  *   --quiet        less per-case detail. The random layers then stop at the first
  *                  difference, and make no smaller case of it
  *
@@ -295,6 +300,7 @@ import {
 import { ENTITY_FAMILIES, describeEntityFailure, entityArms } from "./entities.mjs";
 import { CHANGE_FAMILIES, changeArms, describeChangeFailure } from "./changes.mjs";
 import { HASH_FAMILIES, describeHashFailure, hashArms } from "./hashes.mjs";
+import { STALE_FAMILIES, describeStaleFailure, staleArms } from "./stale.mjs";
 import { LIMIT_FAMILIES, describeLimitFailure, limitArms } from "./limits.mjs";
 import { EVENT_FAMILIES, describeEventFailure, eventArms } from "./events.mjs";
 import { OBSERVER_FAMILIES, describeObserverFailure, observerArms } from "./observers.mjs";
@@ -678,6 +684,7 @@ const runReplayArms = async (lib) => runReplays(withSolid(lib, await loadSolid()
 const runFrames = randomLayer("frames", FRAME_FAMILIES, frameArms, describeFrameFailure);
 const runFrameArms = async (lib) => runFrames(withSolid(lib, await loadSolid()));
 const runHashArms = randomLayer("hashes", HASH_FAMILIES, hashArms, describeHashFailure);
+const runStaleArms = randomLayer("stale", STALE_FAMILIES, staleArms, describeStaleFailure);
 const WITH_SYSTEMS = flag("systems", "1") !== "0";
 const WITH_OBSERVERS = flag("observers", "1") !== "0";
 const WITH_EVENTS = flag("events", "1") !== "0";
@@ -687,6 +694,7 @@ const WITH_VIEWS = flag("views", "1") !== "0";
 const WITH_REPLAYS = flag("replays", "1") !== "0";
 const WITH_HASHES = flag("hashes", "1") !== "0";
 const WITH_FRAMES = flag("frames", "1") !== "0";
+const WITH_STALE = flag("stale", "1") !== "0";
 
 /** The lives and the late kernels of `pools.mjs`. */
 async function runPoolArms(lib) {
@@ -789,6 +797,9 @@ try {
 	} else if (argv.includes("--frames")) {
 		console.log(`net-oracle frames (${OPT.prod ? "prod" : "dev"} build)`);
 		cases = (await runFrameArms(lib)).cases;
+	} else if (argv.includes("--stale")) {
+		console.log(`net-oracle stale (${OPT.prod ? "prod" : "dev"} build)`);
+		cases = runStaleArms(lib).cases;
 	} else if (OPT.net !== null) {
 		// ── single explicit case ────────────────────────────────────────────
 		const spec = netFromArg(OPT.net, OPT.seed);
@@ -947,6 +958,7 @@ try {
 		if (WITH_VIEWS) cases += (await runViewArms(lib)).cases;
 		if (WITH_REPLAYS) cases += (await runReplayArms(lib)).cases;
 		if (WITH_FRAMES) cases += (await runFrameArms(lib)).cases;
+		if (WITH_STALE) cases += runStaleArms(lib).cases;
 		// A soak measures duration, and it builds none of the arms of the suite.
 		// Therefore the floors for those arms do not apply to it. Refer to
 		// `Pressure.assert`.
@@ -1288,6 +1300,10 @@ try {
 		if (WITH_FRAMES) {
 			console.log(`\n[20] random frames, and what each one owes to its callbacks`);
 			cases += (await runFrameArms(lib)).cases;
+		}
+		if (WITH_STALE) {
+			console.log(`\n[21] worlds that are asked often, beside worlds that are asked late`);
+			cases += runStaleArms(lib).cases;
 		}
 	}
 

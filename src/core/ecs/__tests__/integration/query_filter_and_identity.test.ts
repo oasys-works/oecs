@@ -35,8 +35,9 @@ function build() {
 }
 
 /** Every dense shape, spawned in turn, so neighbours in a sparse store sit in
- * different archetypes. The sparse steps are coprime to the shape count. */
-function populated() {
+ * different archetypes. The sparse steps are coprime to the shape count. A world that has
+ * used many more slots walks over the members of a sparse component, and not by slot. */
+function populated(slots = 0) {
 	const w = build();
 	const { ecs, Pos, Vel, Frozen, Extra, Sa, Sb, Sc, Child, Likes } = w;
 	const rows: Row[] = [];
@@ -70,6 +71,7 @@ function populated() {
 		}
 		rows.push(row);
 	}
+	for (const e of Array.from({ length: slots }, () => ecs.spawn())) ecs.despawn(e);
 	return { ...w, rows, hubs };
 }
 
@@ -179,8 +181,13 @@ describe("SAFE-26 where() filters every walk", () => {
 	});
 
 	// contract: QUERY-6, QUERY-16
-	it.each(drivers)("driver: %s", (_, drive, drivesOn) => {
-		const w = populated();
+	it.each(
+		drivers.flatMap(([name, ...rest]) => [
+			[name, 0, ...rest] as const,
+			[`${name}, with many slots`, 10_000, ...rest] as const
+		])
+	)("driver: %s", (_, slots, drive, drivesOn) => {
+		const w = populated(slots);
 		const wrong: string[] = [];
 		for (const [baseName, base, baseTests] of bases)
 			for (const [whereName, where, whereTest] of wheres)

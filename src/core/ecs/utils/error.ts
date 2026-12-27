@@ -89,6 +89,10 @@ export enum ECS_ERROR {
 	SNAPSHOT_RESTORE_FAILED = "SNAPSHOT_RESTORE_FAILED",
 	SNAPSHOT_PENDING_COMMANDS = "SNAPSHOT_PENDING_COMMANDS",
 	TRANSACTION_REFUSED = "TRANSACTION_REFUSED",
+	/** A value changed and no change tick tells it: a write straight into memory,
+	 * or through a column, ref or cursor that an earlier run took. Take write
+	 * access again for each run, or call `ctx.markChanged`. In a dev build. */
+	UNREPORTED_WRITE = "UNREPORTED_WRITE",
 	NON_DETERMINISTIC_COLUMN_TYPE = "NON_DETERMINISTIC_COLUMN_TYPE",
 	INVALID_MEMORY_OPTIONS = "INVALID_MEMORY_OPTIONS",
 	STORE_CAP_EXCEEDED = "STORE_CAP_EXCEEDED",

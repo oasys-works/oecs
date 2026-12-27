@@ -13,7 +13,7 @@ import type { ArchetypeID } from "./archetype_types";
 import type { RelationStoreView } from "./relation";
 import type { SparseComponentStore } from "./sparse_store";
 import type { StorageProvider } from "./storage_provider";
-import type { ColumnStore } from "../store";
+import type { BufferAllocator, ColumnStore } from "../store";
 import type { BitSet } from "../../type_primitives";
 import type { SaveState } from "./saved_state";
 import type { SavedEvents } from "./event";
@@ -26,9 +26,10 @@ import type { SavedEvents } from "./event";
  * the relations, and a restore still reads version 3. Version 5 adds the waiting
  * events and the position of each reader, and a restore still reads version 4.
  * Version 6 adds the count of the fixed steps and what a reader did not read of its
- * own flush, and a restore still reads version 5. */
+ * own flush, and a restore still reads version 5. Version 7 holds only the rows and
+ * the entity slots in use, and a restore still reads version 6. */
 // contract: SAVE-5
-export const ECS_SNAPSHOT_VERSION = 6;
+export const ECS_SNAPSHOT_VERSION = 7;
 
 export interface FrameClock {
 	nextTick: number;
@@ -58,9 +59,11 @@ export interface SnapshotHost {
 	readonly storages: () => readonly StorageProvider[];
 	readonly generations: () => Int32Array;
 	readonly archetypes: () => readonly Archetype[];
-	readonly columnStore: () => ColumnStore;
+	readonly packColumns: (allocate: BufferAllocator, at: number) => void;
 	readonly entityLimit: () => number;
 	readonly tick: () => number;
+	readonly advanceChangeTick: () => number;
+	readonly componentLabel: (cid: number) => string;
 	readonly setTick: (tick: number) => void;
 	readonly frameClock: () => FrameClock;
 	readonly publishRowCounts: () => void;

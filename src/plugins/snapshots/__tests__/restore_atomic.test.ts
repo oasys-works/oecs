@@ -128,7 +128,7 @@ describe("a save that is no good save", () => {
 			for (let at = from; at + 4 <= to; at += 4) places.push(at);
 		};
 		add(0, start + 128);
-		add(start + layout, start + layout + 1024);
+		add(start + layout, Math.min(start + layout + 1024, SAVE.length));
 		add(start + slots, start + slots + 64);
 		add(start + dense.byteLength, SAVE.length);
 

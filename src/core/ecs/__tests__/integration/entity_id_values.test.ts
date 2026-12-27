@@ -16,7 +16,7 @@ import { Editor } from "../../../../plugins/editor";
 import { observers } from "../../../../plugins/observers";
 import { relations } from "../../../../plugins/relations";
 import { snapshots } from "../../../../plugins/snapshots";
-import { getEntityGeneration, MAX_ENTITY_ID, MAX_LIVE_GENERATION } from "../../entity";
+import { getEntityGeneration, MAX_ENTITY_ID, MAX_INDEX, MAX_LIVE_GENERATION } from "../../entity";
 
 function build() {
 	const ecs = ECS.create({
@@ -109,15 +109,18 @@ describe("SAFE-18 zero names no entity", () => {
 
 	// contract: ENTITY-2
 	it("a slot is used once for each live generation, and no id comes twice", () => {
-		const { ecs } = build();
-		const seen = new Set<number>();
+		const ecs = ECS.create({ memory: { entities: MAX_INDEX + 1 } });
 		let id = ecs.spawn();
-		for (; getEntityIndex(id) === 0; id = ecs.spawn()) {
+		ecs.spawnMany(ecs.template(), MAX_INDEX);
+		const seen = new Set<number>();
+		for (; ; id = ecs.spawn()) {
+			expect(getEntityIndex(id)).toBe(0);
 			seen.add(id);
 			ecs.despawn(id);
+			if (seen.size === MAX_LIVE_GENERATION) break;
 		}
 		expect(seen.size).toBe(MAX_LIVE_GENERATION);
-		expect(getEntityIndex(id)).toBe(1);
+		expect(() => ecs.spawn()).toThrow(/A slot retires after 2046 entities/);
 	});
 });
 
@@ -158,8 +161,8 @@ describe("SAFE-18 a save from the version before", () => {
 		const a = load();
 		const b = build();
 		b.ecs.snapshots.restore(a.ecs.snapshots.capture());
-		expect(b.ecs.snapshots.stateHash()).toBe(250955812);
-		expect(a.ecs.snapshots.stateHash()).toBe(250955812);
+		expect(b.ecs.snapshots.stateHash()).toBe(1161751022);
+		expect(a.ecs.snapshots.stateHash()).toBe(1161751022);
 	});
 
 	it.each(FOREIGN)("%s is not alive, though id 0 is", (_, value) => {

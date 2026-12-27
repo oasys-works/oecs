@@ -33,10 +33,11 @@ Atomics.or = (words, at, value) => {
 	return was;
 };
 
-/** A worker ends each pass with one add to the control words. */
+/** The word of the control buffer that counts the workers that ended the pass. */
+const DONE = 1;
 const { add } = Atomics;
 Atomics.add = (words, at, value) => {
-	if (words.buffer === control) {
+	if (words.buffer === control && at === DONE) {
 		reads = 0;
 		looked = false;
 		Atomics.store(latch, busy, 0);

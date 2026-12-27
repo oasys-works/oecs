@@ -148,6 +148,9 @@ DEFER-7:
   - file: src/core/ecs/deferred_commands.ts
     from: "\t\t\t\t\t\tif (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();"
     to: "\t\t\t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: const replaces = settled === null || settled[i] !== 2;
+    to: const replaces = true;
 DEFER-8:
   - file: src/core/ecs/deferred_commands.ts
     from: |
@@ -727,14 +730,29 @@ DEFER-10:
     to: void done;
 DEFER-11:
   - file: src/core/ecs/store.ts
-    from: reserved = this._reserveAdds(i, archs[entArch[idx]]);
-    to: ""
+    from: if (nextId === eid && i + 1 < n) {
+    to: if (false) {
   - file: src/core/ecs/store.ts
-    from: "archs[next].isFull ? null : archs[next]"
-    to: archs[next]
+    from: if (i + 1 < n && ids[i + 1] === eid) {
+    to: if (false) {
   - file: src/core/ecs/store.ts
-    from: this._archGraph.getOrCreateFromMasks(masks, () => 1);
-    to: this._archGraph.getOrCreateFromMasks(masks, () => 0);
+    from: |-
+      		const arch = arrives ? this._moveAddRun(from, end, dense, eid, idx, src) : src;
+    to: |-
+      		for (let i = from; i < end; i++) {
+      			const def = addDefs[i];
+      			if (isSparseDef(def)) this._sparseStoreOf(def).setRowFrom(idx, values, addValues[i]);
+      		}
+      		const arch = arrives ? this._moveAddRun(from, end, dense, eid, idx, src) : src;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		const tgt = leaves ? this._removeRunTarget(left) : src;
+    to: |-
+      		for (let i = from; i < end; i++) {
+      			const def = removeDefs[i];
+      			if (isSparseDef(def)) this._sparseStoreOf(def).removeFrom(idx, eid);
+      		}
+      		const tgt = leaves ? this._removeRunTarget(left) : src;
 DEFER-12:
   - file: src/core/ecs/deferred_commands.ts
     from: |-

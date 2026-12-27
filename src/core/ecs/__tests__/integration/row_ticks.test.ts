@@ -755,7 +755,12 @@ describe("the by-id record of a dense component", () => {
 	});
 
 	// contract: CHANGE-8
-	it.each(["removeComponent", "removeComponents", "batchRemoveComponent"] as const)(
+	it.each([
+		"removeComponent",
+		"removeComponents",
+		"batchRemoveComponent",
+		"a run of queued removes"
+	] as const)(
 		"a stamped row that %s takes away is still heard when the component comes back",
 		(remove) => {
 			const { ecs, Pos, Tag, ids, fired } = world();
@@ -770,6 +775,10 @@ describe("the by-id record of a dense component", () => {
 			});
 			if (remove === "removeComponent") ecs.removeComponent(ids[2], Pos);
 			if (remove === "removeComponents") ecs.removeComponents(ids[2], Pos);
+			if (remove === "a run of queued removes") {
+				for (const def of [Tag, Pos]) ecs["_store"].removeComponentDeferred(ids[2], def);
+				ecs["_store"].flushStructural();
+			}
 			if (remove === "batchRemoveComponent") {
 				const from: Parameters<typeof ecs.batchRemoveComponent>[0][] = [];
 				q.forEachArchetype((arch) => from.push(arch.id));

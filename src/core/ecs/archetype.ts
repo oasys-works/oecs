@@ -45,13 +45,14 @@ import {
 const NO_SWAP = NO_SWAP_IMPORT;
 const UNASSIGNED = UNASSIGNED_IMPORT;
 const UNPLACED_DISABLED = UNPLACED_DISABLED_IMPORT;
+import type { MatchedArchetypes } from "./query_registry";
 import type { BitSet } from "../../type_primitives";
-import { NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
+import { NO_COLUMN, valuesAfterThrow, type AccessorColumns, type ChangeClock } from "./ref";
 import { accessCheck } from "./access_check";
 import { changedByGetterError, enterValues, fieldValue, leaveValues } from "./value_read";
 import { UNPLACED_DISABLED as UNPLACED_DISABLED_IMPORT } from "./utils/unplaced";
 import { DEV } from "../../dev_flag";
-import { keepPrefix, putPrefix } from "./saved_state";
+import { keepPrefix, NO_CLOCK, NO_TICK, putPrefix, samePrefix } from "./saved_state";
 
 const NO_COLUMN_CAP = 0x7fffffff;
 const EMPTY_U8 = new Uint8Array(0);
@@ -109,6 +110,7 @@ function missingColumnError(component: number, field: string): ECSError {
 }
 
 export interface SavedRows {
+	rowsTick: number;
 	length: number;
 	enabledCount: number;
 	eids: Uint32Array;
@@ -132,6 +134,10 @@ export class Archetype implements ArchetypeView {
 	public flushSeenEpoch: number = -1;
 	public flushPreLen: number = 0;
 	public flushPreEnabled: number = 0;
+	// contract: QUERY-10
+	public readonly queryLists: MatchedArchetypes[] = [];
+	// contract: QUERY-21
+	public queryListsStale = false;
 	// contract: ROW-11
 	public iterDepth: number = 0;
 	private _allRows: Archetype | null = null;
@@ -163,6 +169,9 @@ export class Archetype implements ArchetypeView {
 	private readonly _fieldGid: Int32Array[] = [];
 	public readonly columnIds: number[] = [];
 	public readonly changedTick: number[] = [];
+	// contract: HASH-10
+	public rowsTick = 0;
+	#clock: ChangeClock = NO_CLOCK;
 
 	private readonly _mutGroupCache: (Record<string, AnyTypedArray> | undefined)[] = [];
 	private readonly _readGroupCache: (Record<string, AnyTypedArray> | undefined)[] = [];
@@ -227,29 +236,73 @@ export class Archetype implements ArchetypeView {
 		this._syncRowPlane();
 	}
 
-	// contract: CHANGE-5
+	public follow(clock: ChangeClock): void {
+		this.#clock = clock;
+	}
+
+	// contract: HASH-10
+	public stampRowsMoved(): void {
+		this.rowsTick = this.#clock.changeTick;
+	}
+
+	// contract: CHANGE-5, RESTORE-18
 	public saveRows(into?: SavedRows): SavedRows {
 		const n = this.length;
 		const save: SavedRows = into ?? {
+			rowsTick: NO_TICK,
 			length: 0,
 			enabledCount: 0,
 			eids: this._eids,
 			bufs: [],
 			ticks: []
 		};
-		save.length = n;
-		save.enabledCount = this.enabledCount;
-		save.eids = keepPrefix(into?.eids, this._eids, n);
 		const bufs = this._widthBufs;
-		for (let i = 0; i < bufs.length; i++) save.bufs[i] = keepPrefix(save.bufs[i], bufs[i], n);
-		save.bufs.length = bufs.length;
-		for (let i = 0; i < this.columnIds.length; i++)
-			save.ticks[i] = this.changedTick[this.columnIds[i]];
+		const stayed = this._rowsStayed(save);
+		save.rowsTick = NO_TICK;
+		if (!stayed) {
+			save.length = n;
+			save.enabledCount = this.enabledCount;
+			save.eids = keepPrefix(into?.eids, this._eids, n);
+			save.bufs.length = bufs.length;
+		}
+		for (let i = 0; i < this.columnIds.length; i++) {
+			const cid = this.columnIds[i];
+			const tick = this.changedTick[cid];
+			if (stayed && save.ticks[i] === tick) continue;
+			const end = this.colOffset[cid] + this.fieldCount[cid];
+			for (let b = this.colOffset[cid]; b < end; b++)
+				save.bufs[b] = keepPrefix(save.bufs[b], bufs[b], n);
+			const plane = this._tickCids.indexOf(cid);
+			if (plane >= 0) {
+				const b = this.flatColumns.length + plane;
+				save.bufs[b] = keepPrefix(save.bufs[b], bufs[b], n);
+			}
+			save.ticks[i] = tick;
+		}
+		save.rowsTick = this.rowsTick;
 		return save;
+	}
+
+	private _rowsStayed(save: SavedRows): boolean {
+		return save.rowsTick === this.rowsTick && save.bufs.length === this._widthBufs.length;
+	}
+
+	// contract: HASH-12
+	public unreportedIn(save: SavedRows): number | null {
+		if (!this._rowsStayed(save)) return null;
+		for (let i = 0; i < this.columnIds.length; i++) {
+			const cid = this.columnIds[i];
+			if (save.ticks[i] !== this.changedTick[cid]) continue;
+			const end = this.colOffset[cid] + this.fieldCount[cid];
+			for (let b = this.colOffset[cid]; b < end; b++)
+				if (!samePrefix(save.bufs[b], this._widthBufs[b], save.length)) return cid;
+		}
+		return null;
 	}
 
 	// contract: ARCH-2, CHANGE-5
 	public loadRows(save: SavedRows | undefined): void {
+		this.stampRowsMoved();
 		this.length = save === undefined ? 0 : save.length;
 		this.enabledCount = save === undefined ? 0 : save.enabledCount;
 		if (save === undefined) return;
@@ -262,6 +315,7 @@ export class Archetype implements ArchetypeView {
 		}
 		for (let i = 0; i < this.columnIds.length; i++)
 			this.changedTick[this.columnIds[i]] = save.ticks[i];
+		this.rowsTick = save.rowsTick;
 	}
 
 	// contract: ROW-8
@@ -298,6 +352,7 @@ export class Archetype implements ArchetypeView {
 	}
 
 	public resetTicks(): void {
+		this.stampRowsMoved();
 		const bufs = this._tickBufs;
 		for (let i = 0; i < bufs.length; i++) bufs[i].fill(0);
 	}
@@ -560,6 +615,7 @@ export class Archetype implements ArchetypeView {
 
 	public swapRows(a: number, b: number): void {
 		if (a === b) return;
+		this.stampRowsMoved();
 		const eids = this._eids;
 		const tmp = eids[a];
 		eids[a] = eids[b];
@@ -569,6 +625,7 @@ export class Archetype implements ArchetypeView {
 
 	// contract: ROW-1
 	private _placeTail(tail: number, entityRows?: Int32Array): number {
+		this.stampRowsMoved();
 		const ec = this.enabledCount;
 		if (ec === tail) {
 			this.enabledCount = tail + 1;
@@ -586,6 +643,7 @@ export class Archetype implements ArchetypeView {
 
 	// contract: ROW-2
 	private _placeTailBulk(start: number, count: number): number {
+		this.stampRowsMoved();
 		if (DEV && this.enabledCount !== start) throw bulkIntoDisabledError();
 		this.enabledCount += count;
 		return start;
@@ -594,6 +652,7 @@ export class Archetype implements ArchetypeView {
 	// contract: ROW-1, ROW-11
 	public disableRow(row: number, entityRows: Int32Array): void {
 		if (DEV && this.iterDepth > 0) throw structuralMidWalkError("disable");
+		this.stampRowsMoved();
 		const lastEnabled = this.enabledCount - 1;
 		if (row !== lastEnabled) {
 			this.swapRows(row, lastEnabled);
@@ -607,6 +666,7 @@ export class Archetype implements ArchetypeView {
 	// contract: ROW-1, ROW-11
 	public enableRow(row: number, entityRows: Int32Array): void {
 		if (DEV && this.iterDepth > 0) throw structuralMidWalkError("enable");
+		this.stampRowsMoved();
 		const firstDisabled = this.enabledCount;
 		if (row !== firstDisabled) {
 			this.swapRows(row, firstDisabled);
@@ -619,6 +679,7 @@ export class Archetype implements ArchetypeView {
 
 	// contract: ROW-1
 	public removeRow(row: number, entityRows: Int32Array): void {
+		this.stampRowsMoved();
 		if (this.enabledCount === this.length) {
 			const eids = this._eids;
 			const last = this.length - 1;
@@ -969,6 +1030,7 @@ export class Archetype implements ArchetypeView {
 		const tail = this.length;
 		this._eids[tail] = entityId as number;
 		this._zeroRow(tail);
+		this.stampRowsMoved();
 		this.length++;
 		return disabled ? tail : this._placeTail(tail, entityRows);
 	}
@@ -1040,11 +1102,13 @@ export class Archetype implements ArchetypeView {
 		this._eids[tail] = entityId as number;
 		const ids = this.columnIds;
 		for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+		this.stampRowsMoved();
 		this.length++;
 		return disabled ? tail : this._placeTail(tail, entityRows);
 	}
 
 	public swapRemoveRow(row: number): number {
+		this.stampRowsMoved();
 		const lastRow = this.length - 1;
 		let swappedEntityIndex = NO_SWAP;
 		const eids = this._eids;
@@ -1065,6 +1129,7 @@ export class Archetype implements ArchetypeView {
 		this.reserveRows(1);
 		const tail = this.length;
 		this._eids[tail] = entityId as number;
+		this.stampRowsMoved();
 		this.length++;
 		return disabled ? tail : this._placeTail(tail, entityRows);
 	}
@@ -1150,6 +1215,7 @@ export class Archetype implements ArchetypeView {
 	}
 
 	public swapRemoveRowTag(row: number): number {
+		this.stampRowsMoved();
 		const lastRow = this.length - 1;
 		let swappedEntityIndex = NO_SWAP;
 		const eids = this._eids;
@@ -1217,6 +1283,7 @@ export class Archetype implements ArchetypeView {
 		this.reserveRows(1);
 		const tail = this.length;
 		this._eids[tail] = entityId as number;
+		this.stampRowsMoved();
 		this.length++;
 
 		// contract: ROW-4
@@ -1264,6 +1331,7 @@ export class Archetype implements ArchetypeView {
 			this.changedTick[ids[i]] = tick;
 		}
 
+		this.stampRowsMoved();
 		this.length += count;
 
 		// contract: ROW-2
@@ -1276,6 +1344,7 @@ export class Archetype implements ArchetypeView {
 	}
 
 	public clearRows(): void {
+		this.stampRowsMoved();
 		this.length = 0;
 		this.enabledCount = 0;
 		this._entityIds.clear();
@@ -1300,6 +1369,7 @@ export class Archetype implements ArchetypeView {
 		for (let r = 0; r < len; r++) eids[r] = rowEntityIds[r];
 		const cols = this.flatColumns;
 		for (let i = 0; i < cols.length; i++) cols[i].setLength(len);
+		this.stampRowsMoved();
 		this.length = len;
 		this.enabledCount = enabledCount;
 	}

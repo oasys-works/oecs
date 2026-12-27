@@ -1,25 +1,8 @@
 /**
- * `Store.queryDirtyEpoch` only bumps on 0-crossings.
+ * A query makes its list of archetypes again only when an archetype gets its first
+ * row or its first enabled row, or loses the last one.
  *
- * The epoch makes the mark O(1), and narrows _what_ counts as a
- * mark: only an archetype crossing the boundary between 0 and non-zero changes
- * `Query._nonEmptyArchetypes`. A mutation that takes an arch from 5 → 6
- * (or 6 → 5) leaves the non-empty set unchanged and must not invalidate
- * cached query results.
- *
- * This closes a latent bug as a side-effect: immediate
- * `Store.destroyEntity` previously only flagged row counts, leaving
- * cached queries stale when the destroyed entity was the last in its
- * archetype. The shared `_onArchShrink` helper now bumps the
- * query epoch on that 1→0 case.
- *
- * The crossing test covers `length` or `enabledCount`, because the
- * non-empty filter is split by partition. An enabled
- * row appended to an archetype that is non-empty but all-disabled
- * (`length > 0, enabledCount == 0`) crosses `enabledCount` 0→1 without
- * touching `length`, so the old length-only bump missed it and a cached
- * default query stayed stale. The final `describe` block covers that, for both
- * the immediate and the deferred-flush paths.
+ * A list is a new array each time, so the same array means that it was not made again.
  */
 
 import { describe, expect, it } from "vitest";
@@ -34,14 +17,12 @@ function getStore(world: ECS): Store {
 	return (world as unknown as { _store: Store })._store;
 }
 
-describe("Store._query_dirty_epoch 0-crossings only", () => {
-	it("same-side mutations (e.g. 5→6, 6→5) do not bump the epoch", () => {
+describe("the first and the last row of an archetype", () => {
+	it("a row more or a row less keeps the list", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const store = getStore(world);
 
-		// Prime: 5 entities in [Pos] archetype. This includes the initial
-		// 0→1 crossing on the first add plus the install of [Pos] itself.
 		const ids: EntityID[] = [];
 		for (let i = 0; i < 5; i++) {
 			const e = world.spawn();
@@ -49,19 +30,18 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 			ids.push(e);
 		}
 
-		const epochAfterPrime = store.queryDirtyEpoch;
+		const q = world.query(Pos);
+		const list = q.nonEmptyArchs();
 
 		// Add a 6th entity to the same archetype, 5→6, not a 0-crossing.
 		const e6 = world.spawn();
 		world.addComponent(e6, Pos, { x: 99, y: 99 });
-		expect(store.queryDirtyEpoch).toBe(epochAfterPrime);
+		expect(q.nonEmptyArchs()).toBe(list);
 
 		// Remove one entity, 6→5, not a 0-crossing.
 		store.destroyEntity(ids[0]);
-		expect(store.queryDirtyEpoch).toBe(epochAfterPrime);
+		expect(q.nonEmptyArchs()).toBe(list);
 
-		// Sanity: query still returns the right count after the no-bump path.
-		const q = world.query(Pos);
 		let total = 0;
 		q.forEachArchetype((a) => {
 			total += a.entityCount;
@@ -69,11 +49,10 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		expect(total).toBe(5);
 	});
 
-	it("0→non-zero bumps on the first add into a fresh archetype", () => {
+	it("the first row of a new archetype gives a new list", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const Vel = world.registerComponent(Velocity);
-		const store = getStore(world);
 
 		// Establish [Pos] archetype with one entity. The query caches.
 		const a = world.spawn();
@@ -82,17 +61,13 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		expect(q.archetypeCount).toBe(1);
 		q.forEachArchetype(() => {});
 
-		const epochBefore = store.queryDirtyEpoch;
+		const list = q.nonEmptyArchs();
 
-		// New archetype [Pos, Vel]. ArchetypeGraph.install does not bump (still empty),
-		// but the move into it crosses 0→1 and bumps once on the tgt side.
-		// (The src side, the previously [Pos] arch, drops from 1→0, that's
-		//  another 0-crossing, so two bumps total are expected.)
 		const b = world.spawn();
 		world.addComponent(b, Pos, { x: 1, y: 1 });
 		world.addComponent(b, Vel, { vx: 0, vy: 0 });
 
-		expect(store.queryDirtyEpoch).toBeGreaterThan(epochBefore);
+		expect(q.nonEmptyArchs()).not.toBe(list);
 		expect(q.archetypeCount).toBe(2);
 	});
 
@@ -117,9 +92,7 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		// A component-less (`UNASSIGNED`) entity gains Vel. This installs the
 		// brand-new [Vel] archetype and crosses its entity count 0→1. The
 		// observable contract is that the cached query now reports exactly this
-		// entity. (Whether the install itself bumps the dirty epoch is an
-		// internal optimisation and is invisible here: bumps coalesce
-		// into a single cache rebuild on the next read regardless of count.)
+		// entity.
 		const b = world.spawn();
 		world.addComponent(b, Vel, { vx: 0, vy: 0 });
 
@@ -151,9 +124,6 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		});
 		expect(count).toBe(1);
 
-		// Immediate destroy, previously left _nonEmptyArchetypes stale
-		// because the path only set _rowCountsDirty. With the
-		// epoch bumping on the 1→0 crossing, the query rebuilds.
 		store.destroyEntity(e);
 
 		count = 0;
@@ -164,7 +134,7 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 	});
 
 	// contract: QUERY-10
-	it("deferred destroy + flush bumps the epoch once when an archetype empties", () => {
+	it("a queued despawn of every entity gives a new list", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const store = getStore(world);
@@ -177,16 +147,11 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 			ids.push(e);
 		}
 		const q = world.query(Pos);
-		q.forEachArchetype(() => {});
+		const list = q.nonEmptyArchs();
 
-		const epochBefore = store.queryDirtyEpoch;
-
-		// Defer-destroy all three, then flush. The [Pos] arch crosses 3→0, so
-		// `flushDestroys`'s inline detector must bump the epoch exactly
-		// once, replacing the old per-entity pre-length Map.
 		for (const e of ids) store.destroyEntityDeferred(e);
 		store.flushDestroys();
-		expect(store.queryDirtyEpoch - epochBefore).toBe(1);
+		expect(q.nonEmptyArchs()).not.toBe(list);
 
 		// And the cached query rebuilds: the emptied archetype is gone.
 		let total = 0;
@@ -196,7 +161,7 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		expect(total).toBe(0);
 	});
 
-	it("deferred destroy + flush does not bump the epoch when no archetype empties", () => {
+	it("a queued despawn of some entities keeps the list", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const store = getStore(world);
@@ -207,16 +172,12 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 			world.addComponent(e, Pos, { x: i, y: i });
 			ids.push(e);
 		}
-		world.query(Pos).forEachArchetype(() => {});
+		const list = world.query(Pos).nonEmptyArchs();
 
-		const epochBefore = store.queryDirtyEpoch;
-
-		// Destroy 2 of 5, the [Pos] arch goes 5→3, never reaching 0. No
-		// 0-crossing, so the epoch must stay put (queries remain valid).
 		store.destroyEntityDeferred(ids[0]);
 		store.destroyEntityDeferred(ids[1]);
 		store.flushDestroys();
-		expect(store.queryDirtyEpoch).toBe(epochBefore);
+		expect(world.query(Pos).nonEmptyArchs()).toBe(list);
 
 		let total = 0;
 		world.query(Pos).forEachArchetype((a) => {
@@ -225,7 +186,7 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		expect(total).toBe(3);
 	});
 
-	it("batchAddComponent bumps once per 0-crossing (src always, tgt iff it was empty)", () => {
+	it("a batch that empties one archetype and fills up another keeps the list of the other", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const Vel = world.registerComponent(Velocity);
@@ -246,14 +207,11 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 		const posArch = store.getEntityArchetype(posOnly[0]);
 		expect(posArch.length).toBe(3);
 
-		const epochBefore = store.queryDirtyEpoch;
-
-		// Bulk add Vel to all of [Pos] arch:
-		//  - src [Pos] crosses 3→0 (bump)
-		//  - tgt [Pos, Vel] is currently 1 (non-zero), goes to 4. No cross.
-		// Total: exactly 1 bump.
+		const [emptied, filled] = [world.query(Pos).not(Vel), world.query(Pos, Vel)];
+		const lists = [emptied.nonEmptyArchs(), filled.nonEmptyArchs()];
 		store.batchAddComponent(posArch.id, Vel, { vx: 0, vy: 0 });
-		expect(store.queryDirtyEpoch - epochBefore).toBe(1);
+		expect(emptied.nonEmptyArchs()).toEqual([]);
+		expect(filled.nonEmptyArchs()).toBe(lists[1]);
 	});
 
 	it("preserves correctness over a stress sequence of mixed mutations", () => {
@@ -296,10 +254,8 @@ describe("Store._query_dirty_epoch 0-crossings only", () => {
 });
 
 /**
- * An enabled row added to an archetype that is non-empty but all-disabled
- * (`length > 0, enabledCount == 0`) crosses `enabledCount` 0→1 without crossing
- * `length`. The old length-only `_onArchShrink` bump missed it, so a cached
- * default query kept its stale `nonEmptyArchs` list and the new entity was invisible.
+ * An enabled row added to an archetype that has only disabled rows changes the count
+ * of enabled rows from 0 to 1, and not the count of rows from 0.
  */
 describe("enabledCount 0-crossings on row add", () => {
 	const Tag = ["v"] as const;
@@ -338,20 +294,19 @@ describe("enabledCount 0-crossings on row add", () => {
 	});
 
 	// contract: QUERY-10
-	it("bumps the dirty epoch on the enabledCount 0→1 crossing (white-box)", () => {
+	it("the first enabled row gives a new list", () => {
 		const world = new ECS();
 		const T = world.registerComponent(Tag);
-		const store = getStore(world);
 
 		const a = world.spawn();
 		world.addComponent(a, T, { v: 1 });
-		world.query(T).forEachArchetype(() => {});
+		const q = world.query(T);
 		world.disable(a);
 
-		const epochBefore = store.queryDirtyEpoch;
+		const list = q.nonEmptyArchs();
 		const b = world.spawn();
 		world.addComponent(b, T, { v: 2 }); // enabledCount 0→1, length 1→2
-		expect(store.queryDirtyEpoch).toBeGreaterThan(epochBefore);
+		expect(q.nonEmptyArchs()).not.toBe(list);
 	});
 
 	it("cached query sees an entity transitioned into an all-disabled target archetype", () => {
@@ -408,11 +363,11 @@ describe("enabledCount 0-crossings on row add", () => {
 		// Deferred add into the all-disabled [Tag] archetype, settled by
 		// flushStructural via `_flushAdds` → `_settleFlushDirty`.
 		const b = world.spawn();
-		const epochBefore = store.queryDirtyEpoch;
+		const list = q.nonEmptyArchs();
 		store.addComponentDeferred(b, T, { v: 2 });
 		store.flushStructural();
 
-		expect(store.queryDirtyEpoch).toBeGreaterThan(epochBefore);
+		expect(q.nonEmptyArchs()).not.toBe(list);
 		expect(q.entityCount).toBe(1);
 		const seen: number[] = [];
 		q.forEachEntity((e) => seen.push(Number(e)));
@@ -499,6 +454,58 @@ describe("a walk after a flush or a disabled row", () => {
 	);
 
 	// contract: QUERY-10
+	it.each(
+		["adds", "removes"].flatMap((kind) =>
+			["loses its last row", "gets its first row"].flatMap((change) =>
+				["enabled", "disabled"].map((state) => [change, kind, state] as const)
+			)
+		)
+	)(
+		"follows an archetype that %s in a run of queued %s, for %s entities",
+		(change, kind, state) => {
+			const world = new ECS();
+			const Pos = world.registerComponent(Position);
+			const [Vel, Tag] = [world.registerComponent(Velocity), world.registerTag()];
+			const store = getStore(world);
+			// Single commands leave their own lengths in the archetypes, which a run must not trust.
+			const spawn = (large: boolean) => {
+				const e = world.spawn();
+				store.addComponentDeferred(e, Pos, { x: 0, y: 0 });
+				store.flushStructural();
+				if (large) {
+					store.addComponentDeferred(e, Vel, { vx: 0, vy: 0 });
+					store.flushStructural();
+					store.addComponentDeferred(e, Tag, {});
+					store.flushStructural();
+				}
+				if (state === "disabled") world.disable(e);
+				return e;
+			};
+			const [source, target] = kind === "adds" ? [false, true] : [true, false];
+			const gone = [spawn(source), spawn(target)];
+			if (change === "loses its last row") for (let i = 0; i < 2; i++) spawn(target);
+			const e = spawn(source);
+			if (change === "gets its first row") spawn(source);
+			for (const each of gone) world.despawn(each);
+			const queries = [world.query(Pos).not(Vel), world.query(Pos, Vel)].map((q) =>
+				q.includeDisabled()
+			);
+			if (kind === "removes") queries.reverse();
+			const seen = () => queries.map(visited);
+			expect(seen()).toEqual(change === "gets its first row" ? [1, 0] : [1, 1]);
+			if (kind === "adds") {
+				store.addComponentDeferred(e, Vel, { vx: 0, vy: 0 });
+				store.addComponentDeferred(e, Tag, {});
+			} else {
+				store.removeComponentDeferred(e, Vel);
+				store.removeComponentDeferred(e, Tag);
+			}
+			store.flushStructural();
+			expect(seen()).toEqual(change === "gets its first row" ? [1, 1] : [0, 1]);
+		}
+	);
+
+	// contract: QUERY-10
 	it("finds an entity that a queued removal moved before the next removal threw", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -506,11 +513,12 @@ describe("a walk after a flush or a disabled row", () => {
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: 0, y: 0 });
 		world.addComponent(e, Vel, { vx: 0, vy: 0 });
+		const next = world.spawn();
 		const q = world.query(Pos).not(Vel);
 		expect(visited(q)).toBe(0);
 		const store = getStore(world);
 		store.removeComponentDeferred(e, Vel);
-		store.removeComponentDeferred(e, new Store().registerSparseComponent({ v: "f64" }));
+		store.removeComponentDeferred(next, new Store().registerSparseComponent({ v: "f64" }));
 		expect(() => store.flushStructural()).toThrow();
 		expect(world.hasComponent(e, Vel)).toBe(false);
 		expect(visited(q)).toBe(1);

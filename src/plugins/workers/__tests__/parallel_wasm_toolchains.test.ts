@@ -444,7 +444,9 @@ describe("the stack the caller sizes", () => {
 		const to = heapEnd(WORKERS);
 		paint(memory, from, to);
 
-		world.ecs.update(DT);
+		// The first worker has its stack above `to`, so a pass that it runs alone shows nothing.
+		for (let pass = 0; pass < 2_000 && repainted(memory, from, to) === 0; pass++)
+			world.ecs.update(DT);
 
 		expect(repainted(memory, from, to)).toBeGreaterThan(0);
 	}, 30_000);

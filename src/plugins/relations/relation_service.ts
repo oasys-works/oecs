@@ -19,7 +19,6 @@ import {
 	entityNotAliveError,
 	getEntityIndex
 } from "../../core/ecs/entity";
-import { radixSortByIndex } from "../../core/ecs/utils/arrays";
 import {
 	DEFAULT_ON_DELETE_TARGET,
 	RELATION_TARGET_FIELD,
@@ -30,12 +29,9 @@ import {
 	type RelationOptions,
 	type RelationServiceHost
 } from "../../core/ecs/relation";
+import { HierarchyWalk } from "./hierarchy_walk";
 import { createRelationStore, TargetMarks, type RelationStore } from "./relation_store";
-import {
-	type SparseComponentDef,
-	type SparseComponentID,
-	type SparseComponentStore
-} from "../../core/ecs/sparse_store";
+import { type SparseComponentDef, type SparseComponentID } from "../../core/ecs/sparse_store";
 import { sparseIdOf } from "../../core/ecs/component";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
@@ -47,14 +43,11 @@ export class RelationService implements RelationHooks {
 	private _hasTargetCleanup = false;
 	private readonly _targetMarks = new TargetMarks();
 
-	private _hierarchyRadixOut = new Uint32Array(1024);
-	private readonly _hierarchyRadixC0 = new Int32Array(1024);
-	private readonly _hierarchyRadixC1 = new Int32Array(1024);
-	private _depth = new Int32Array(0);
-	private readonly _path: number[] = [];
-	private _depthBase = 1;
+	private readonly _hierarchy: HierarchyWalk;
 
-	constructor(private readonly _host: RelationServiceHost) {}
+	constructor(private readonly _host: RelationServiceHost) {
+		this._hierarchy = new HierarchyWalk(_host);
+	}
 
 	public get stores(): readonly RelationStore[] {
 		return this._relations;
@@ -429,90 +422,13 @@ export class RelationService implements RelationHooks {
 				`hierarchy(): relation is multi-target, depth ordering needs an exclusive (parent) chain`
 			);
 		}
-		// contract: RELATION-17
-		const matched: number[] = [];
-		this._host.forEachSparseMatch(filter, denseArchetypes, (e) => matched.push(e as number));
-		if (matched.length === 0) return;
-		// contract: RELATION-16
-		this._hierarchyRadixOut = radixSortByIndex(
-			matched,
-			this._hierarchyRadixOut,
-			this._hierarchyRadixC0,
-			this._hierarchyRadixC1
+		this._hierarchy.run(
+			filter,
+			denseArchetypes,
+			this._host.sparseStoreOf(rs.sparse),
+			rs.onDeleteTarget === "keep",
+			maxDepth,
+			cb
 		);
-		const store = this._host.sparseStoreOf(rs.sparse);
-		const span = this._host.entitySpan();
-		if (this._depth.length < span) {
-			this._depth = new Int32Array(Math.max(span, this._depth.length * 2));
-			this._depthBase = 1;
-		}
-		// contract: RELATION-18
-		if (this._depthBase > 0x7fffffff - 2 * span - 4) {
-			this._depth.fill(0);
-			this._depthBase = 1;
-		}
-		// contract: RELATION-18
-		const base = this._depthBase + 1;
-		this._depthBase = base + span + 1;
-		const buckets: number[][] = [];
-		for (let i = 0; i < matched.length; i++) {
-			const id = matched[i];
-			const d = this._hierarchyDepthOf(getEntityIndex(id as EntityID), store, base);
-			if (d > maxDepth) continue;
-			let bucket = buckets[d];
-			if (bucket === undefined) {
-				bucket = [];
-				buckets[d] = bucket;
-			}
-			bucket.push(id);
-		}
-		for (let d = 0; d < buckets.length; d++) {
-			const bucket = buckets[d];
-			if (bucket === undefined) continue;
-			for (let i = 0; i < bucket.length; i++) cb(bucket[i] as EntityID);
-		}
-	}
-
-	private _hierarchyDepthOf(idx: number, store: SparseComponentStore, base: number): number {
-		const depth = this._depth;
-		const path = this._path;
-		let n = 0;
-		let cur = idx;
-		let stop: number;
-		for (;;) {
-			const known = depth[cur];
-			if (known >= base) {
-				stop = known;
-				break;
-			}
-			const next = store.getField(cur, 0);
-			let parent = -1;
-			if (next !== undefined) {
-				const nextId = unsafeCast<EntityID>(next);
-				// contract: RELATION-14
-				if (this._host.isAlive(nextId)) parent = getEntityIndex(nextId);
-			}
-			if (parent === -1) {
-				stop = depth[cur] = base;
-				break;
-			}
-			// contract: RELATION-15
-			if (depth[parent] === base - 1) {
-				if (DEV) {
-					throw new ECSError(
-						ECS_ERROR.RELATION_CYCLE,
-						`hierarchy(): cycle in relation chain at entity index ${parent}`
-					);
-				}
-				stop = depth[cur] = base;
-				break;
-			}
-			path[n++] = cur;
-			depth[cur] = base - 1;
-			cur = parent;
-		}
-		// contract: RELATION-16
-		while (n > 0) depth[path[--n]] = ++stop;
-		return depth[idx] - base;
 	}
 }

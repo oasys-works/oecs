@@ -152,7 +152,51 @@ export function hot(lib) {
 			};
 			return loop(100, () => q[walk](cb));
 		});
+		add(`query/sparse_by_slot_${walk}`, () => {
+			const { q } = bySlot();
+			const cb = (e) => {
+				sink = e;
+			};
+			return loop(100, () => q[walk](cb));
+		});
 	}
+	const bySlot = () => {
+		const { ecs, Pos, Tag, ids } = base();
+		const [A, B, Never] = [0, 1, 2].map(() => ecs.registerTag({ storage: "sparse" }));
+		for (const e of ids) ecs.addComponent(e, A).addComponent(e, B);
+		ecs.addComponent(ids[N / 2], Tag);
+		return { ecs, Pos, Tag, A, ids, q: ecs.query(Pos).and(A, B).not(Never) };
+	};
+	add("query/firstEntity_by_slot", () => {
+		const { q } = bySlot();
+		return loop(N, () => {
+			sink = q.firstEntity();
+		});
+	});
+	add("query/singleEntity", () => {
+		const { q, Tag } = bySlot();
+		const one = q.and(Tag);
+		return loop(N, () => {
+			sink = one.singleEntity();
+		});
+	});
+	add("query/lone_archetype_empties", () => {
+		const { ecs, Pos, Vel, Tag, ids } = base();
+		const queries = [ecs.query(Pos), ecs.query(Vel), ecs.query(Pos, Vel), ecs.query(Tag)];
+		for (const q of queries) q.firstEntity();
+		return each(ids, (e) => {
+			ecs.addComponent(e, Tag);
+			ecs.removeComponent(e, Tag);
+		});
+	});
+	add("sparse/add_remove_with_slot_bits", () => {
+		const { ecs, A, ids, q } = bySlot();
+		q.firstEntity();
+		return each(ids, (e) => {
+			ecs.removeComponent(e, A);
+			ecs.addComponent(e, A);
+		});
+	});
 
 	add("access/getField", () => {
 		const { ecs, Pos, ids } = base();
@@ -419,6 +463,21 @@ export function hot(lib) {
 		return { ops: 5 * N, run: () => loop(5, () => ecs.update(0.016)).run() };
 	});
 
+	add("frame/deferred_add_and_remove_runs", () => {
+		const { ecs, ids } = base();
+		const parts = ["A", "B", "C", "D"].map((name) => ecs.registerComponent({ v: "f64" }, { name }));
+		const items = parts.map((part, v) => part({ v }));
+		const fn = (ctx) => {
+			for (let i = 0; i < N; i++) {
+				for (let k = 0; k < 4; k++) ctx.commands.add(ids[i], items[k]);
+				for (let k = 0; k < 4; k++) ctx.commands.remove(ids[i], parts[k]);
+			}
+		};
+		ecs.addSystems(SCHEDULE.UPDATE, ecs.registerSystem({ writes: parts, fn }));
+		ecs.startup();
+		return { ops: 5 * N, run: () => loop(5, () => ecs.update(0.016)).run() };
+	});
+
 	const plugged = () => {
 		const plugins = [lib.snapshots(), lib.events(), lib.relations(), lib.observers()];
 		const ecs = ECS.create({
@@ -511,9 +570,8 @@ export function hot(lib) {
 		};
 		return each(ids, (e) => ecs.relations.forEachSource(e, ChildOf, cb));
 	});
-	add(
-		"rel/hierarchy",
-		() => {
+	const hierarchy = (name, change) =>
+		add(name, () => {
 			const { ecs, Pos, ids } = plugged();
 			const ChildOf = ecs.relations.register();
 			for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[(i - 1) >> 2]);
@@ -521,12 +579,17 @@ export function hot(lib) {
 			const cb = (e) => {
 				sink = e;
 			};
-			return { ops: 5 * N, run: () => loop(5, () => q.forEachEntity(cb)).run() };
-		},
-		{
-			bytes: 56,
-			accepted: "the ordered ids stay local to the call, so a callback can start a pass"
-		}
+			const walk = (i) => {
+				change(ecs, ids, ChildOf, i);
+				ecs.update(0.016);
+				q.forEachEntity(cb);
+			};
+			ecs.startup();
+			return { ops: 5 * N, run: () => loop(5, walk).run() };
+		});
+	hierarchy("rel/hierarchy", () => {});
+	hierarchy("rel/hierarchy_link_changed", (ecs, ids, ChildOf, i) =>
+		ecs.relations.add(ids[N - 1], ChildOf, ids[i])
 	);
 	add("event/emit", () => {
 		const { ecs } = plugged();
@@ -599,12 +662,54 @@ export function hot(lib) {
 	add(
 		"snap/stateHash",
 		() => {
-			const { ecs } = plugged();
-			return loop(10, () => {
+			const { ecs, Pos, ids } = plugged();
+			return loop(10, (i) => {
+				ecs.setField(ids[i], Pos, "x", i);
 				sink = ecs.snapshots.stateHash();
 			});
 		},
-		{ bytes: 230, accepted: "one view for each dense column" }
+		{ bytes: 230, accepted: "one view for each dense column that changed" }
+	);
+	add("snap/stateHash_kept", () => {
+		const { ecs } = plugged();
+		ecs.startup();
+		ecs.update(0.016);
+		return loop(10, () => {
+			sink = ecs.snapshots.stateHash();
+		});
+	});
+	add(
+		"snap/transact_one_changed",
+		() => {
+			const { ecs, Pos, ids } = plugged();
+			const ChildOf = ecs.relations.register();
+			for (let i = 1; i < N; i++) ecs.relations.add(ids[i], ChildOf, ids[(i - 1) >> 2]);
+			ecs.startup();
+			return loop(10, (i) => {
+				ecs.setField(ids[i], Pos, "x", i);
+				ecs.transact(0.016);
+			});
+		},
+		{
+			bytes: 6600,
+			copied: 20500,
+			accepted: "the consumer regions, the one column, and the records of the queues and plugins"
+		}
+	);
+	add(
+		"snap/capture",
+		() => {
+			const { ecs } = plugged();
+			ecs.startup();
+			return loop(10, () => {
+				sink = ecs.snapshots.capture();
+			});
+		},
+		{
+			bytes: 17000,
+			copied: 33000,
+			accepted: "the save, and the sections that go into it"
+		}
 	);
 	const hosted = (name, recorded, budget) =>
 		add(
@@ -634,16 +739,18 @@ export function hot(lib) {
 			name,
 			() => {
 				const { ecs, ids } = plugged();
-				fill(ecs, ids);
-				return loop(10, () => {
+				const change = fill(ecs, ids);
+				return loop(10, (i) => {
+					change(i);
 					sink = ecs.snapshots.stateHash();
 				});
 			},
-			{ bytes, accepted: "a few views for each store, and none for each member" }
+			{ bytes, accepted: "a few views for each store and the change, and none for each member" }
 		);
 	digest("snap/stateHash_1000_sparse", 450, (ecs, ids) => {
 		const Mark = ecs.registerComponent({ v: "i32", w: "u32" }, { storage: "sparse" });
 		for (const e of ids) ecs.addComponent(e, Mark, { v: 1, w: 4e9 });
+		return (i) => ecs.setField(ids[i], Mark, "v", i);
 	});
 	digest("snap/stateHash_1000_six_types", 520, (ecs, ids) => {
 		const All = ecs.registerComponent(
@@ -659,14 +766,21 @@ export function hot(lib) {
 		);
 		const row = { c: -2e9, d: 4e9, e: -3e4, f: 6e4, g: -100, h: 200 };
 		for (const e of ids) ecs.addComponent(e, All, row);
+		return (i) => ecs.setField(ids[i], All, "c", i);
 	});
-	digest("snap/stateHash_1000_exclusive", 450, (ecs, ids) => {
+	digest("snap/stateHash_1000_exclusive", 600, (ecs, ids) => {
 		const Parent = ecs.relations.register();
 		for (const e of ids) ecs.relations.add(e, Parent, ids[0]);
+		let flip = 0;
+		return () => ecs.relations.add(ids[5], Parent, ids[++flip & 1]);
 	});
-	digest("snap/stateHash_1000_multi", 620, (ecs, ids) => {
+	digest("snap/stateHash_1000_multi", 1000, (ecs, ids) => {
 		const Likes = ecs.relations.register({ multi: true });
 		for (const e of ids) ecs.relations.add(e, Likes, ids[0]);
+		return () => {
+			ecs.relations.add(ids[5], Likes, ids[1]);
+			ecs.relations.remove(ids[5], Likes, ids[1]);
+		};
 	});
 	return cases;
 }
@@ -692,27 +806,33 @@ export function leaks(lib) {
 		const { ecs, body, arena } = world();
 		return { arena, cycle: () => drop(ecs, batch(ecs, body)) };
 	});
-	/** Each cycle takes 20 slots through their last use, so a slot retires for each
-	 * spawn, and the entity index must grow. */
+	/** Each cycle takes 20 slots through the use after `generation`, so the spawns need
+	 * other slots, and the entity index must grow. */
+	const usedUp = (generation) => () => {
+		const ecs = ECS.create({ memory: { entities: 1, maxBytes: 64 * 1024 * 1024 } });
+		const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
+		const body = ecs.template(Pos({ x: 1, y: 1 }));
+		const wear = (ids) => {
+			const { buffer, storeBase, header } = ecs.columnStore;
+			const generations = new Int32Array(buffer, storeBase + header.entityIndexOff + 16);
+			for (const e of ids) generations[lib.getEntityIndex(e)] = ~generation;
+		};
+		const cycle = () => {
+			const ids = batch(ecs, body);
+			drop(ecs, ids);
+			wear(ids);
+			drop(ecs, batch(ecs, body));
+		};
+		return { arena: () => arenaSpan(ecs), cycle };
+	};
+	add(
+		"leak/worn_slots",
+		usedUp(1023),
+		"the index doubles, and a worn slot waits until ids can name no other"
+	);
 	add(
 		"leak/retired_slots",
-		() => {
-			const ecs = ECS.create({ memory: { entities: 1, maxBytes: 64 * 1024 * 1024 } });
-			const Pos = ecs.registerComponent({ x: "i32", y: "i32" });
-			const body = ecs.template(Pos({ x: 1, y: 1 }));
-			const wear = (ids) => {
-				const { buffer, storeBase, header } = ecs.columnStore;
-				const generations = new Int32Array(buffer, storeBase + header.entityIndexOff + 16);
-				for (const e of ids) generations[lib.getEntityIndex(e)] = ~2046;
-			};
-			const cycle = () => {
-				const ids = batch(ecs, body);
-				drop(ecs, ids);
-				wear(ids);
-				drop(ecs, batch(ecs, body));
-			};
-			return { arena: () => arenaSpan(ecs), cycle };
-		},
+		usedUp(2046),
 		"the index doubles, and a retired slot keeps its row in it"
 	);
 	add("leak/add_remove", () => {
@@ -771,6 +891,23 @@ export function leaks(lib) {
 			sink = ecs.query(Pos).hierarchy(R, 2).not(Tag);
 		};
 		return { arena, cycle };
+	});
+	add("leak/hierarchy_fresh_query", () => {
+		const { ecs, Pos, Tag, body, arena } = world();
+		const R = ecs.relations.register();
+		batch(ecs, body);
+		const held = ecs.query(Pos).hierarchy(R);
+		const cycle = () => {
+			let at = 0;
+			ecs
+				.query(Pos)
+				.where(lib.or(Pos, Tag))
+				.hierarchy(R)
+				.forEachEntity((e) => (at = e));
+			held.forEachEntity((e) => (at = e));
+			sink = at;
+		};
+		return { arena, cycles: 100, cycle };
 	});
 	add("leak/query_fresh_where", () => {
 		const { ecs, Pos, Tag, arena } = world();
@@ -917,6 +1054,28 @@ export function leaks(lib) {
 	add("leak/transact", () => {
 		const { ecs, body, arena } = world();
 		batch(ecs, body);
+		ecs.startup();
+		return { arena, cycles: 100, cycle: () => ecs.transact(0.016) };
+	});
+	add("leak/transact_links", () => {
+		const { ecs, body, arena } = world();
+		const R = ecs.relations.register();
+		const M = ecs.relations.register({ multi: true });
+		const ids = Array.from({ length: 200 }, () => ecs.spawn(body));
+		for (const e of ids) ecs.relations.add(e, R, ids[0]).add(e, M, ids[0]);
+		let flip = 0;
+		const change = (ctx) => {
+			flip ^= 1;
+			for (let i = 100; i < 200; i++) {
+				ctx.addRelation(ids[i], R, ids[flip]);
+				ctx.addRelation(ids[i], M, ids[1]);
+				ctx.removeRelation(ids[i], M, ids[1]);
+			}
+		};
+		ecs.addSystems(
+			SCHEDULE.UPDATE,
+			ecs.registerSystem({ exclusive: true, reads: [], writes: [], fn: change })
+		);
 		ecs.startup();
 		return { arena, cycles: 100, cycle: () => ecs.transact(0.016) };
 	});

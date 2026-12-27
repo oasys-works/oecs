@@ -83,11 +83,19 @@ export class World {
 	/** More systems, for a world that has them. */
 	schedule() {}
 
+	options() {
+		return {};
+	}
+
+	/** Add what must run before the queue of the host. */
+	first() {}
+
 	build() {
 		const { lib, spec } = this;
 		const ecs = lib.ECS.create({
 			deterministic: !spec.float,
 			memory: this.memory(),
+			...this.options(),
 			plugins: [
 				lib.relations(),
 				...(spec.float ? [] : [lib.snapshots()]),
@@ -128,6 +136,7 @@ export class World {
 			const q = ecs.query(...all.map((n) => this.def[n]));
 			return none.length > 0 ? q.not(...none.map((n) => this.def[n])) : q;
 		});
+		this.first();
 		this.queue = lib.installHostCommands(ecs);
 		this.job = null;
 		const system = ecs.registerSystem({
@@ -352,9 +361,14 @@ export class World {
 				ecs.relations.add(id, this.relation[op.relation], ids.get(op.target));
 				break;
 			case "unlink":
-				ecs.relations.remove(id, this.relation[op.relation]);
+				ecs.relations.remove(id, this.relation[op.relation], ...this.cut(op));
 				break;
 		}
+	}
+
+	/** The target of an `unlink` that cuts one link, or nothing for all of them. */
+	cut({ target }) {
+		return target === undefined ? [] : [this.ids.get(target)];
 	}
 
 	write({ name, field: plain, how, value }, from, id) {
@@ -456,7 +470,7 @@ export class World {
 				ctx.addRelation(id, this.relation[op.relation], ids.get(op.target));
 				break;
 			case "unlink":
-				ctx.removeRelation(id, this.relation[op.relation]);
+				ctx.removeRelation(id, this.relation[op.relation], ...this.cut(op));
 				break;
 		}
 	}

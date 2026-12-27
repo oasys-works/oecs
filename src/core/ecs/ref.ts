@@ -394,6 +394,7 @@ export function createCursor<S extends ComponentSchema>(
 export interface SparseTickPlane {
 	ticks: Float64Array | null;
 	changedTick: number;
+	stateTick: number;
 }
 
 export interface ChangeClock {
@@ -433,9 +434,10 @@ export function createSparseCursor<S extends ComponentSchema>(
 					if (DEV) check(entity);
 					const index = (entity as number) & ENTITY_INDEX_MASK;
 					this.__row = index;
+					const now = clock!.changeTick;
+					plane.stateTick = now;
 					const t = plane.ticks;
 					if (t !== null) {
-						const now = clock!.changeTick;
 						t[index] = now;
 						plane.changedTick = now;
 					}

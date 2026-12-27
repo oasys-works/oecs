@@ -41,6 +41,7 @@ const TAG_CTOR = [
 export interface BoundArchetype {
 	readonly descriptorOff: number;
 	readonly rowCapacity: number;
+	rows: number;
 	readonly views: ColumnView[];
 	readonly offsets: number[];
 }
@@ -124,12 +125,8 @@ export function bindArchetypes(
 				found++;
 			}
 		}
-		if (found === wantCount) out.push({ descriptorOff: off, rowCapacity, views, offsets });
+		if (found === wantCount) out.push({ descriptorOff: off, rowCapacity, rows: 0, views, offsets });
 		off = next;
 	}
 	return out;
-}
-
-export function rangeBegin(rows: number, index: number, count: number): number {
-	return Math.floor((rows * index) / count);
 }

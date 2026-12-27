@@ -31,6 +31,7 @@ import {
 	type SourceOrder
 } from "../../core/ecs/relation";
 import { DEV } from "../../dev_flag";
+import { LinkSets, listOf } from "./link_sets";
 import { sortIds, sortPrefix, withCapacity } from "../../core/ecs/utils/arrays";
 
 const EMPTY_TAG_VALUES: Readonly<Record<string, number>> = Object.freeze({});
@@ -63,7 +64,7 @@ export abstract class RelationStore implements RelationStoreView {
 	public readonly onDeleteTarget: OnDeleteTarget;
 	protected readonly _store: SparseComponentStore;
 	// contract: RELATION-2
-	private readonly _reverse = new Map<number, Set<number>>();
+	private readonly _reverse = new LinkSets();
 	private readonly _marks: TargetMarks | null;
 
 	constructor(
@@ -81,6 +82,11 @@ export abstract class RelationStore implements RelationStoreView {
 		this.onDeleteTarget = onDeleteTarget;
 	}
 
+	// contract: HASH-10
+	public get stateTick(): number {
+		return this._store.stateTick;
+	}
+
 	// contract: QUERY-18
 	public walkNeeds(id: EntityID): boolean {
 		if (this.onDeleteTarget !== "clear" || this._store.walkDepth === 0) return false;
@@ -89,28 +95,21 @@ export abstract class RelationStore implements RelationStoreView {
 	}
 
 	protected _linkReverse(tgt: EntityID, src: EntityID): void {
-		let set = this._reverse.get(tgt as number);
-		if (set === undefined) {
-			set = new Set<number>();
-			this._reverse.set(tgt as number, set);
-			// contract: RELATION-8
-			if (this._marks !== null) this._marks.set(getEntityIndex(tgt));
-		}
-		set.add(src as number);
+		// contract: RELATION-8
+		if (this._reverse.add(tgt as number, src as number)) this._mark(tgt as number);
+	}
+
+	private _mark(tgt: number): void {
+		if (this._marks !== null) this._marks.set(getEntityIndex(unsafeCast<EntityID>(tgt)));
 	}
 
 	protected _unlinkReverse(tgt: StoredEntity, src: EntityID): void {
-		const set = this._reverse.get(tgt as number);
-		if (set === undefined) return;
-		set.delete(src as number);
-		if (set.size === 0) this._reverse.delete(tgt as number);
+		this._reverse.delete(tgt as number, src as number);
 	}
 
 	// contract: RELATION-1
 	public clearTarget(tgt: EntityID): void {
-		const set = this._reverse.get(tgt as number);
-		if (set === undefined) return;
-		this._reverse.delete(tgt as number);
+		const set = this._reverse.drop(tgt as number);
 		if (set.size === 1) {
 			for (const src of set) this._dropForward(getEntityIndex(unsafeCast<EntityID>(src)), tgt);
 			return;
@@ -133,7 +132,7 @@ export abstract class RelationStore implements RelationStoreView {
 		let dropped = 0;
 		for (const tgt of this._reverse.keys()) {
 			if (!isAlive(unsafeCast<EntityID>(tgt))) {
-				this._reverse.delete(tgt);
+				this._reverse.drop(tgt);
 				dropped++;
 			}
 		}
@@ -141,8 +140,8 @@ export abstract class RelationStore implements RelationStoreView {
 	}
 
 	public sourcesOf(tgt: StoredEntity): EntityID[] {
-		const set = this._reverse.get(tgt as number);
-		if (set === undefined || set.size === 0) return [];
+		const set = this._reverse.of(tgt as number);
+		if (set.size === 0) return [];
 		const out: EntityID[] = new Array(set.size);
 		let i = 0;
 		set.forEach((s) => {
@@ -154,8 +153,8 @@ export abstract class RelationStore implements RelationStoreView {
 
 	// contract: RELATION-5
 	public forEachSource(tgt: StoredEntity, cb: (src: EntityID) => void): void {
-		const set = this._reverse.get(tgt as number);
-		if (set === undefined) return;
+		const set = this._reverse.of(tgt as number);
+		if (set.size === 0) return;
 		// contract: RELATION-6
 		let left = set.size;
 		for (const src of set) {
@@ -167,18 +166,18 @@ export abstract class RelationStore implements RelationStoreView {
 	// contract: RELATION-5
 	public sourceOrder(): SourceOrder[] {
 		const out: SourceOrder[] = [];
-		for (const [target, set] of this._reverse)
-			if (set.size > 1) out.push({ target, ids: Uint32Array.from(set) });
+		for (const [target, set] of this._reverse.entries())
+			if (set.size > 1) out.push({ target, ids: listOf(set) });
 		return out.sort((a, b) => a.target - b.target);
 	}
 
 	// contract: RELATION-5
 	public applySourceOrder(orders: readonly SourceOrder[]): void {
 		for (const { target, ids } of orders) {
-			const set = this._reverse.get(target);
+			const set = this._reverse.of(target);
 			const ordered = new Set<number>(ids);
-			if (set === undefined || ordered.size !== set.size) continue;
-			if (ids.every((id) => set.has(id))) this._reverse.set(target, ordered);
+			if (set.size === 0 || ordered.size !== set.size) continue;
+			if (ids.every((id) => set.has(id))) this._reverse.order(target, ordered);
 		}
 	}
 
@@ -186,6 +185,20 @@ export abstract class RelationStore implements RelationStoreView {
 	public resetIndices(): void {
 		this._reverse.clear();
 		this._resetForward();
+	}
+
+	// contract: RESTORE-19
+	public startRecord(): void {
+		this._reverse.startRecord();
+	}
+
+	public endRecord(): void {
+		this._reverse.endRecord();
+	}
+
+	// contract: RESTORE-19, RELATION-8
+	public undoRecord(): void {
+		this._reverse.undo((tgt) => this._mark(tgt));
 	}
 
 	protected abstract _resetForward(): void;
@@ -304,7 +317,7 @@ class ExclusiveRelationStore extends RelationStore {
 
 class MultiRelationStore extends RelationStore {
 	// contract: RELATION-3
-	private readonly _forward = new Map<number, Set<number>>();
+	private readonly _forward = new LinkSets();
 	private _sourceScratch = new Uint32Array(0);
 	private _targetScratch = new Uint32Array(0);
 
@@ -319,58 +332,64 @@ class MultiRelationStore extends RelationStore {
 
 	// contract: RELATION-1
 	protected _dropForward(index: number, tgt: EntityID): void {
-		const set = this._forward.get(index)!;
-		set.delete(tgt as number);
-		if (set.size > 0) return;
-		this._forward.delete(index);
-		this._store.remove(index);
+		this._store.touch();
+		if (this._forward.delete(index, tgt as number)) this._store.remove(index);
 	}
 
 	protected _resetForward(): void {
+		this._store.touch();
 		this._forward.clear();
+	}
+
+	public override startRecord(): void {
+		super.startRecord();
+		this._forward.startRecord();
+	}
+
+	public override endRecord(): void {
+		super.endRecord();
+		this._forward.endRecord();
+	}
+
+	public override undoRecord(): void {
+		super.undoRecord();
+		this._forward.undo();
 	}
 
 	// contract: RELATION-1
 	public link(src: EntityID, tgt: EntityID): void {
 		const idx = getEntityIndex(src);
-		let set = this._forward.get(idx);
-		if (set === undefined) {
-			set = new Set<number>();
-			this._forward.set(idx, set);
-			this._store.setRow(idx, EMPTY_TAG_VALUES);
-		}
-		set.add(tgt as number);
+		this._store.touch();
+		if (this._forward.add(idx, tgt as number)) this._store.setRow(idx, EMPTY_TAG_VALUES);
 		this._linkReverse(tgt, src);
 	}
 
 	// contract: RELATION-1
 	public unlink(src: EntityID, tgt?: StoredEntity): void {
 		const idx = getEntityIndex(src);
-		const set = this._forward.get(idx);
-		if (set === undefined) return;
+		const set = this._forward.of(idx);
+		if (set.size === 0) return;
 		if (tgt === undefined) {
 			if (DEV) this._store.assertMayLeave(idx);
-			this._forward.delete(idx);
+			this._forward.drop(idx);
 			set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
 			this._store.remove(idx);
 			return;
 		}
 		if (!set.has(tgt as number)) return;
 		if (DEV && set.size === 1) this._store.assertMayLeave(idx);
-		set.delete(tgt as number);
+		this._store.touch();
+		const emptied = this._forward.delete(idx, tgt as number);
 		this._unlinkReverse(tgt, src);
-		if (set.size === 0) {
-			this._forward.delete(idx);
-			this._store.remove(idx);
-		}
+		if (emptied) this._store.remove(idx);
 	}
 
 	// contract: RELATION-1
 	public purgeSource(src: EntityID): void {
 		const idx = getEntityIndex(src);
-		const set = this._forward.get(idx);
-		if (set === undefined) return;
-		this._forward.delete(idx);
+		const set = this._forward.drop(idx);
+		if (set.size === 0) return;
+		this._store.touch();
 		set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
 	}
 
@@ -379,8 +398,8 @@ class MultiRelationStore extends RelationStore {
 	}
 
 	public targetsAt(index: number): EntityID[] {
-		const set = this._forward.get(index);
-		if (set === undefined || set.size === 0) return [];
+		const set = this._forward.of(index);
+		if (set.size === 0) return [];
 		const out: EntityID[] = new Array(set.size);
 		let i = 0;
 		set.forEach((t) => {
@@ -404,8 +423,7 @@ class MultiRelationStore extends RelationStore {
 		for (const idx of forward.keys()) sources[s++] = idx;
 		sortPrefix(sources, sourceCount);
 		for (let i = 0; i < sourceCount; i++) {
-			const set = forward.get(sources[i])!;
-			if (set.size === 0) continue;
+			const set = forward.of(sources[i]);
 			const targets = withCapacity(this._targetScratch, set.size);
 			this._targetScratch = targets;
 			let t = 0;
@@ -426,12 +444,8 @@ class MultiRelationStore extends RelationStore {
 
 	// contract: RELATION-12
 	public restoreAddTarget(index: number, tgt: EntityID, src: EntityID): void {
-		let set = this._forward.get(index);
-		if (set === undefined) {
-			set = new Set<number>();
-			this._forward.set(index, set);
-		}
-		set.add(tgt as number);
+		this._store.touch();
+		this._forward.add(index, tgt as number);
 		this._linkReverse(tgt, src);
 	}
 }

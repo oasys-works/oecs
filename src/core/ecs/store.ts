@@ -26,6 +26,7 @@ import {
 	assertEntityId,
 	entityNotAliveError,
 	MAX_INDEX,
+	FIRST_WORN_GENERATION,
 	MAX_LIVE_GENERATION
 } from "./entity";
 import {
@@ -59,21 +60,18 @@ import {
 	type FieldValues
 } from "./component";
 import {
+	SLOTS_PER_WORD,
+	slotBitChanges,
 	SparseComponentStore,
+	WORD_SHIFT,
 	type SparseComponentDef,
 	type SparseComponentID
 } from "./sparse_store";
-import type {
-	RelationDef,
-	RelationHooks,
-	RelationLink,
-	RelationServiceHost,
-	RelationStoreView
-} from "./relation";
+import type { RelationDef, RelationHooks, RelationLink, RelationServiceHost } from "./relation";
 import type { EventHooks, EventPosition } from "./event";
 import { NO_READER, type Heard, type ReaderPosition } from "./heard";
 import { ResourceRegistry } from "./resource_registry";
-import { QueryRegistry } from "./query_registry";
+import { QueryRegistry, staleQueryLists, type MatchedArchetypes } from "./query_registry";
 import { unsafeCast, BitSet, type TypedArrayTag } from "../../type_primitives";
 import {
 	Archetype,
@@ -124,6 +122,7 @@ import {
 	leaveValues,
 	PlainValues
 } from "./value_read";
+import { StateDigest } from "./state_digest";
 import { memberLeavesWalkError, WalkGuard } from "./walk_guard";
 import {
 	UNASSIGNED as UNASSIGNED_IMPORT,
@@ -143,13 +142,12 @@ import {
 	findRegionEntry,
 	findRegionOffset,
 	FNV1A_OFFSET_BASIS,
-	mixColumn,
 	mixWord,
-	mixWords,
 	growColumnStore,
 	growEntityIndex,
 	grownIndexSpan,
 	moveColumns,
+	packColumnStore,
 	resizeColumnStore,
 	shrinkColumnStore,
 	growableSabAllocator,
@@ -185,13 +183,8 @@ const NO_ENTITY = unsafeCast<EntityID>(-1);
 const SPARSE_BATCH = 1024;
 // contract: SPARSE-6
 const ROW_COST = 4;
-
-interface Members {
-	readonly members: Uint32Array;
-	readonly size: number;
-}
-
-const F64_HASH_SCRATCH = new DataView(new ArrayBuffer(8));
+const FROM_MEMBERS = -1;
+const FROM_SLOTS = -2;
 
 // contract: ARCH-7
 const COMPOSITE_ADD_ID_STRIDE = 129;
@@ -228,7 +221,10 @@ export interface StoreOptions {
 	deterministic?: boolean;
 }
 
-const RETIRED_SLOT_REASON = `A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them`;
+const USED_UP_REASON = `A slot is used up after ${FIRST_WORN_GENERATION - 1} entities, because higher ids are slow in Chrome`;
+const RETIRED_REASON = `A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them`;
+
+const wordsFor = (slots: number): number => (slots + SLOTS_PER_WORD - 1) >> WORD_SHIFT;
 
 const isRefusal = (cause: unknown): cause is StoreCapExceededError | StoreLayoutOverflowError =>
 	cause instanceof StoreCapExceededError || cause instanceof StoreLayoutOverflowError;
@@ -238,14 +234,6 @@ function missingSparseError(): ECSError {
 		ECS_ERROR.COMPONENT_NOT_REGISTERED,
 		`entity does not hold this sparse component`
 	);
-}
-
-function foldMask(digest: number, words: ArrayLike<number>): number {
-	let last = words.length;
-	while (last > 0 && words[last - 1] === 0) last--;
-	let h = mixWord(digest, last);
-	for (let i = 0; i < last; i++) h = mixWord(h, words[i]);
-	return h;
 }
 
 export class Store implements ChangeFeed, ObserverHost, QueryHost {
@@ -310,6 +298,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	public relationHost(): RelationServiceHost {
 		return {
 			isAlive: (id) => this.isAlive(id),
+			changeTick: () => this.changeTick,
+			slotsVersion: () => this._entityAllocator.version,
 			hasSparse: (entityId, def) => this.hasSparse(entityId, def),
 			pushSparseStore: (fieldNames, fieldTypes) => this._pushSparseStore(fieldNames, fieldTypes),
 			sparseStoreOf: (def) => this._sparseStoreOf(def),
@@ -385,9 +375,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// contract: ENTITY-14
 			generations: () => this._entityAllocator.generations,
 			archetypes: () => this._archGraph.archetypes,
-			columnStore: () => this._columnStore,
+			packColumns: (allocate, at) => void packColumnStore(this._columnStore, allocate, at),
 			entityLimit: () => this._entityLimit,
 			tick: () => this.tick,
+			advanceChangeTick: () => this.advanceChangeTick(),
+			componentLabel: (cid) => this.componentLabel(cid),
 			setTick: (tick) => {
 				this.tick = tick;
 			},
@@ -404,7 +396,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			},
 			invalidateCaches: () => {
 				// contract: QUERY-10
-				this.queryDirtyEpoch++;
+				this._queries.staleAll();
 				// contract: BACKEND-2
 				this._rowCountsDirty = true;
 				// contract: ROW-5
@@ -601,8 +593,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	private _rowCountsDirty: boolean = false;
 
-	public queryDirtyEpoch: number = 0;
-
 	// =======================================================
 	// Construction, the SAB backing and the memory plan
 	// =======================================================
@@ -747,7 +737,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return new ECSError(
 			ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
 			`This world needs more entity slots, and its memory limit leaves no room for them: ` +
-				`${this._entityAllocator.retiredCount} of its ${this._entityIndexCapacity} slots are retired. ${RETIRED_SLOT_REASON}. ` +
+				`${this._entityAllocator.usedUpCount} of its ${this._entityIndexCapacity} slots are used up. ${USED_UP_REASON}. ` +
 				`${this._howToGetSlots(bytes)}. ` +
 				`Caused by: ${cause.message}`
 		);
@@ -760,20 +750,21 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	// contract: ENTITY-16
-	private _warnRetiredSlots(): void {
+	private _warnUsedUpSlots(): void {
 		const capacity = this._entityIndexCapacity;
-		const retired = this._entityAllocator.retiredCount;
-		if (this._warnedRetired || retired * 2 < capacity) return;
+		const full = capacity > MAX_INDEX;
+		// contract: ENTITY-19
+		const lost = full ? this._entityAllocator.retiredCount : this._entityAllocator.usedUpCount;
+		if (this._warnedUsedUp || lost * 2 < capacity) return;
 		const capBytes = this._capContext?.capBytes ?? Infinity;
-		const usedUp = capacity > MAX_INDEX;
-		const span = usedUp ? 0 : grownIndexSpan(this._columnStore, capacity * 2);
+		const span = full ? 0 : grownIndexSpan(this._columnStore, capacity * 2);
 		const bytes = this._storeBase + span;
-		if (!usedUp && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
-		this._warnedRetired = true;
+		if (!full && span <= STORE_MAX_BYTE_OFFSET && bytes <= capBytes) return;
+		this._warnedUsedUp = true;
 		this._onWarn(
-			`${retired} of ${capacity} entity slots are retired, and this world cannot add slots. ${RETIRED_SLOT_REASON}. ` +
+			`${lost} of ${capacity} entity slots are ${full ? "retired" : "used up"}, and this world cannot add slots. ${full ? RETIRED_REASON : USED_UP_REASON}. ` +
 				`Spawning stops when no slot is left. ` +
-				(usedUp ? "Move the entities to a new world before that" : this._howToGetSlots(bytes))
+				(full ? "Move the entities to a new world before that" : this._howToGetSlots(bytes))
 		);
 	}
 
@@ -813,7 +804,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	private readonly _capContext: ECSMemoryCapContext | undefined;
 	private readonly _onBufferResized: (() => void) | undefined;
 	private readonly _onWarn: (message: string) => void;
-	private _warnedRetired = false;
+	private _warnedUsedUp = false;
 
 	constructor(arg?: number | StoreOptions) {
 		const opts: StoreOptions = typeof arg === "number" ? { initialCapacity: arg } : (arg ?? {});
@@ -908,7 +899,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			),
 			{
 				grow: (slots) => this._growEntityIndex(slots),
-				onRetired: () => this._warnRetiredSlots()
+				onUsedUp: () => this._warnUsedUpSlots()
 			}
 		);
 		this._queries = new QueryRegistry({
@@ -1046,68 +1037,20 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// The world state hash
 	// =======================================================
 
+	private readonly _stateDigest = new StateDigest(this, (cid) => this.componentLabel(cid));
+
+	// contract: HASH-11
 	public stateHash(): number {
 		this._assertDeterministic("stateHash()");
-		let h = FNV1A_OFFSET_BASIS | 0;
+		const digest = this._stateDigest;
 		// contract: ARCH-1
-		const archs = this._archGraph.ordered;
-		for (let i = 0; i < archs.length; i++) {
-			const arch = archs[i];
-			const len = arch.length;
-			// contract: HASH-5
-			if (len === 0) continue;
-			h = foldMask(h, arch.mask.words);
-			h = mixWord(h, len);
-			// contract: HASH-7
-			h = mixWord(h, arch.enabledCount);
-			h = mixWords(h, arch.entityIds as unknown as Uint32Array, len);
-			const cols = arch.flatColumns;
-			for (let j = 0; j < cols.length; j++) {
-				const buf = cols[j].buf;
-				h = mixColumn(h, buf, len * buf.BYTES_PER_ELEMENT);
-			}
-		}
-
-		h = this._foldEntitySlots(h);
+		let h = digest.foldArchetypes(FNV1A_OFFSET_BASIS | 0, this._archGraph.ordered);
+		h = digest.foldSlots(h, this._entityAllocator);
 		h = this._foldUnplacedDisabled(h);
-
-		h = this._foldSparseStores(h);
-		if (this._relations !== null) h = this._foldRelations(h, this._relations.stores);
-
+		h = digest.foldSparse(h, this._sparseStores);
+		if (this._relations !== null) h = digest.foldRelations(h, this._relations.stores);
 		if (this._storages.length > 0) h = this._foldStorages(h);
 		return h >>> 0;
-	}
-
-	private _foldSparseStores(digest: number): number {
-		let h = digest;
-		const sparse = this._sparseStores;
-		for (let s = 0; s < sparse.length; s++) {
-			const store = sparse[s];
-			h = mixWord(h, s);
-			h = mixWord(h, store.size);
-			// contract: SPARSE-2
-			const idxs = store.canonicalIndices();
-			const fieldCount = store.fieldNames.length;
-			for (let i = 0; i < idxs.length; i++) {
-				const index = idxs[i];
-				h = mixWord(h, index);
-				for (let f = 0; f < fieldCount; f++) {
-					F64_HASH_SCRATCH.setFloat64(0, store.memberField(index, f), true);
-					h = mixWord(h, F64_HASH_SCRATCH.getInt32(0, true));
-					h = mixWord(h, F64_HASH_SCRATCH.getInt32(4, true));
-				}
-			}
-		}
-		return h;
-	}
-
-	// contract: HASH-6
-	private _foldEntitySlots(digest: number): number {
-		const { generations, highWater, freeIndices } = this._entityAllocator;
-		let h = mixWord(digest, highWater);
-		for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
-		for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
-		return h;
 	}
 
 	// contract: HASH-7
@@ -1130,21 +1073,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 	private _emptyArchetype(): Archetype {
 		return this._archGet(this._emptyArchetypeId);
-	}
-
-	private _foldRelations(digest: number, rels: readonly RelationStoreView[]): number {
-		let h = digest | 0;
-		for (let r = 0; r < rels.length; r++) {
-			const rs = rels[r];
-			if (rs.exclusive) continue;
-			h = mixWord(h, r);
-			rs.forEachCanonicalTargetSet((idx, targets, count) => {
-				h = mixWord(h, idx);
-				h = mixWord(h, count);
-				for (let t = 0; t < count; t++) h = mixWord(h, targets[t]);
-			});
-		}
-		return h >>> 0;
 	}
 
 	private _foldStorages(digest: number): number {
@@ -1292,6 +1220,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			id as number
 		);
 		archetype.growHandler = this._growHandler;
+		archetype.follow(this);
 		// contract: CHANGE-17
 		if (this.anyDirtyTracked) {
 			const cids = this._dirtyTrackedCids;
@@ -1789,19 +1718,19 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	// contract: QUERY-10, BACKEND-2
 	private _onArchShrink(arch: Archetype): void {
 		this._rowCountsDirty = true;
-		if (arch.enabledCount === 0) this.queryDirtyEpoch++;
+		if (arch.enabledCount === 0) staleQueryLists(arch);
 	}
 
 	// contract: QUERY-10, BACKEND-2
 	private _onArchGrow(arch: Archetype, preLen: number, preEnabled: number): void {
 		this._rowCountsDirty = true;
-		if (preLen === 0 || (preEnabled === 0 && arch.enabledCount !== 0)) this.queryDirtyEpoch++;
+		if (preLen === 0 || (preEnabled === 0 && arch.enabledCount !== 0)) staleQueryLists(arch);
 	}
 
 	// contract: QUERY-10, BACKEND-2
 	private _onArchEnabledChange(arch: Archetype, preEnabled: number): void {
 		this._rowCountsDirty = true;
-		if ((preEnabled === 0) !== (arch.enabledCount === 0)) this.queryDirtyEpoch++;
+		if ((preEnabled === 0) !== (arch.enabledCount === 0)) staleQueryLists(arch);
 	}
 
 	// =======================================================
@@ -1821,6 +1750,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			this._entityRows[index] = UNPLACED_DISABLED;
 			// contract: ROW-5
 			this._emptyArchetype().holdsUnplacedDisabled = true;
+			this._emptyArchetype().stampRowsMoved();
 			return;
 		}
 		const arch = this._archGet(this._entityArchetypes[index] as ArchetypeID);
@@ -1842,6 +1772,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// contract: ENTITY-7
 			if (row !== UNPLACED_DISABLED) return;
 			this._entityRows[index] = UNASSIGNED;
+			this._emptyArchetype().stampRowsMoved();
 			// contract: CHANGE-12
 			this._noteSparseEnabled(index);
 			return;
@@ -1884,16 +1815,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const touched = this._flushTouched;
 		if (touched.length === 0) return;
 		this._rowCountsDirty = true;
-		let crossed = false;
 		for (let i = 0; i < touched.length; i++) {
 			const arch = touched[i];
 			if (
 				(arch.flushPreLen === 0) !== (arch.length === 0) ||
 				(arch.flushPreEnabled === 0) !== (arch.enabledCount === 0)
 			)
-				crossed = true;
+				staleQueryLists(arch);
 		}
-		if (crossed) this.queryDirtyEpoch++;
 		emptyArray(touched);
 		this._flushEpoch++;
 	}
@@ -2005,7 +1934,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const hw = alloc.highWater;
 
 		let removedRow = false;
-		let crossed = false;
 
 		const hasSparse = this._sparseStores.length > 0;
 		const relations = this._relations;
@@ -2034,7 +1962,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				arch.removeRow(row, entRow);
 				removedRow = true;
 				// contract: QUERY-10
-				if (arch.enabledCount === 0) crossed = true;
+				if (arch.enabledCount === 0) staleQueryLists(arch);
 			}
 
 			// contract: ENTITY-11
@@ -2054,11 +1982,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 
 		deferred.clearDestroys();
-		// contract: QUERY-10, BACKEND-2
-		if (removedRow) {
-			this._rowCountsDirty = true;
-			if (crossed) this.queryDirtyEpoch++;
-		}
+		// contract: BACKEND-2
+		if (removedRow) this._rowCountsDirty = true;
 	}
 
 	private _purgeStorages(id: EntityID): void {
@@ -2318,7 +2243,6 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const settled = this._settledAdds;
 		// contract: DEFER-7
 		this._settledAdds = null;
-		let reserved = 0;
 		let nextId = ids[0];
 
 		for (let i = 0; i < n; i++) {
@@ -2330,12 +2254,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
 			// contract: DEFER-11
-			if (nextId === eid && i >= reserved && i + 1 < n) {
-				reserved = this._reserveAdds(i, archs[entArch[idx]]);
+			if (nextId === eid && i + 1 < n) {
+				const end = this._flushAddRun(i, eid, idx, settled);
 				// contract: ENTITY-14
 				entArch = this._entityArchetypes;
 				entRow = this._entityRows;
 				entGens = this._entityAllocator.generations;
+				i = end - 1;
+				if (end < n) nextId = ids[end];
+				continue;
 			}
 			const def = defs[i];
 			if (isSparseDef(def)) {
@@ -2422,25 +2349,123 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		this._settleFlushDirty();
 	}
 
-	// contract: DEFER-11
-	private _reserveAdds(from: number, src: Archetype): number {
-		const { addIds, addDefs, addLen } = this._deferred;
-		const archs = this._archGraph.archetypes;
-		const eid = addIds[from];
-		let at: Archetype | null = src;
+	private readonly _runTargetMask: BitSet = new BitSet();
+	private readonly _runHeldMask: BitSet = new BitSet();
+
+	private _flushAddRun(
+		from: number,
+		eid: EntityID,
+		idx: number,
+		settled: Uint8Array | null
+	): number {
+		const { addIds, addDefs, addValues, addLen, values } = this._deferred;
+		const src = this._archGraph.archetypes[this._entityArchetypes[idx]];
 		let end = from;
+		let dense = 0;
+		let arrives = false;
 		for (; end < addLen && addIds[end] === eid; end++) {
-			if (at === null) continue;
 			const def = addDefs[end];
-			const next: ArchetypeID | null | undefined = at.getEdge(def.id)?.add;
-			if (next != null) at = archs[next].isFull ? null : archs[next];
-			else if (!isSparseDef(def) && !at.mask.has(def.id as number)) at = null;
+			if (isSparseDef(def)) continue;
+			dense++;
+			if (!src.mask.has(def.id as number)) arrives = true;
 		}
-		if (at === null) {
-			const masks = this._masksOnTheWay(src, addDefs.slice(from, end));
-			this._archGraph.getOrCreateFromMasks(masks, () => 1);
+
+		const tick = this.changeTick;
+		const collecting = this._structuralObserverCount > 0;
+		const watched = collecting || this.anyDirtyTracked;
+		const has = watched ? src.mask.copyInto(this._runHeldMask) : null;
+		// contract: ARCH-8, DEFER-11
+		const arch = arrives ? this._moveAddRun(from, end, dense, eid, idx, src) : src;
+		const row = this._entityRows[idx];
+		const ev = this._obsEvents;
+		for (let i = from; i < end; i++) {
+			const def = addDefs[i];
+			// contract: CHANGE-11, DEFER-7
+			const replaces = settled === null || settled[i] !== 2;
+			if (isSparseDef(def)) {
+				const store = this._sparseStoreOf(def);
+				if (replaces) store.stampOverwrite(idx, tick);
+				store.setRowFrom(idx, values, addValues[i]);
+				continue;
+			}
+			const cid = def.id as number;
+			const meta = this._componentMetas[cid];
+			if (meta.fieldNames.length > 0) arch.writeFieldsFrom(row, def.id, values, addValues[i], tick);
+			if (has === null) continue;
+			if (has.has(cid)) {
+				if (meta.fieldNames.length > 0 && replaces) this._noteWrite(cid, arch, row, eid);
+				continue;
+			}
+			has.set(cid);
+			if (collecting && meta.obsAdd) {
+				ev.addComp[ev.addLen] = cid;
+				ev.addEid[ev.addLen] = eid as number;
+				ev.addLen++;
+			}
 		}
 		return end;
+	}
+
+	private _moveAddRun(
+		from: number,
+		end: number,
+		dense: number,
+		eid: EntityID,
+		idx: number,
+		src: Archetype
+	): Archetype {
+		const defs = this._deferred.addDefs;
+		let key = dense > COMPOSITE_ADD_MAX_ENTRIES ? COMPOSITE_ADD_UNKEYABLE : dense;
+		for (let i = from; i < end && key !== COMPOSITE_ADD_UNKEYABLE; i++) {
+			const def = defs[i];
+			if (isSparseDef(def)) continue;
+			const cid = def.id as number;
+			// contract: ARCH-7
+			key =
+				cid >= COMPOSITE_ADD_ID_STRIDE - 1
+					? COMPOSITE_ADD_UNKEYABLE
+					: key * COMPOSITE_ADD_ID_STRIDE + (cid + 1);
+		}
+		const archs = this._archGraph.archetypes;
+		const known = src.getCompositeAddEdge(key);
+		let tgt = known === undefined ? undefined : archs[known.target];
+		if (tgt === undefined || tgt.isFull) {
+			const mask = src.mask.copyInto(this._runTargetMask);
+			for (let i = from; i < end; i++) if (!isSparseDef(defs[i])) mask.set(defs[i].id as number);
+			const [id] = this._archGraph.getOrCreateFromMasks([mask], () => 1);
+			tgt = archs[id];
+			if (key !== COMPOSITE_ADD_UNKEYABLE)
+				src.cacheCompositeAddEdge(key, id, src.transitionMapTo(tgt));
+		}
+		const map = known === undefined ? src.transitionMapTo(tgt) : known.map;
+
+		const entRow = this._entityRows;
+		const srcRow = entRow[idx];
+		if (srcRow >= 0) this._touchInFlush(src);
+		this._touchInFlush(tgt);
+		const tagOnly = !tgt.hasColumns && !src.hasColumns;
+		if (srcRow < 0) {
+			// contract: ROW-4
+			const disabled = srcRow === UNPLACED_DISABLED;
+			entRow[idx] = tagOnly
+				? tgt.addEntityTag(eid, entRow, disabled)
+				: tgt.addEntity(eid, entRow, disabled);
+		} else {
+			if (tagOnly) tgt.moveEntityFromTag(src, srcRow, eid, entRow);
+			else tgt.moveEntityFrom(src, srcRow, eid, map, this.changeTick, entRow);
+			entRow[idx] = _moveResult[0];
+		}
+		this._entityArchetypes[idx] = tgt.id;
+		return tgt;
+	}
+
+	// contract: QUERY-10
+	private _touchInFlush(arch: Archetype): void {
+		if (arch.flushSeenEpoch === this._flushEpoch) return;
+		arch.flushSeenEpoch = this._flushEpoch;
+		arch.flushPreLen = arch.length;
+		arch.flushPreEnabled = arch.enabledCount;
+		this._flushTouched.push(arch);
 	}
 
 	private _flushRemoves(): void {
@@ -2468,6 +2493,15 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			// contract: ENTITY-12
 			if (idx >= hw || entGens[idx] !== gen) continue;
 
+			// contract: DEFER-11
+			if (i + 1 < n && ids[i + 1] === eid) {
+				i = this._flushRemoveRun(i, eid, idx) - 1;
+				// contract: ENTITY-14
+				entArch = this._entityArchetypes;
+				entRow = this._entityRows;
+				entGens = this._entityAllocator.generations;
+				continue;
+			}
 			const def = defs[i];
 			if (isSparseDef(def)) {
 				this._sparseStoreOf(def).removeFrom(idx, eid);
@@ -2527,6 +2561,61 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		this._deferred.clearRemoves();
 		this._settleFlushDirty();
+	}
+
+	private _flushRemoveRun(from: number, eid: EntityID, idx: number): number {
+		const { removeIds, removeDefs, removeLen } = this._deferred;
+		const src = this._archGraph.archetypes[this._entityArchetypes[idx]];
+		const left = src.mask.copyInto(this._runTargetMask);
+		let end = from;
+		let leaves = false;
+		for (; end < removeLen && removeIds[end] === eid; end++) {
+			const def = removeDefs[end];
+			if (isSparseDef(def) || !left.has(def.id as number)) continue;
+			left.clear(def.id as number);
+			leaves = true;
+		}
+		// contract: ARCH-8, DEFER-11
+		const tgt = leaves ? this._removeRunTarget(left) : src;
+
+		const srcRow = this._entityRows[idx];
+		const collecting = this._structuralObserverCount > 0;
+		const ev = this._obsEvents;
+		const has = src.mask.copyInto(this._runHeldMask);
+		for (let i = from; i < end; i++) {
+			const def = removeDefs[i];
+			if (isSparseDef(def)) {
+				this._sparseStoreOf(def).removeFrom(idx, eid);
+				continue;
+			}
+			const cid = def.id as number;
+			if (!has.has(cid)) continue;
+			has.clear(cid);
+			// contract: CHANGE-8
+			this._keepRecord(cid, src, srcRow, eid, tgt);
+			if (collecting && this._componentMetas[cid].obsRem) {
+				ev.remComp[ev.remLen] = cid;
+				ev.remEid[ev.remLen] = eid as number;
+				ev.remLen++;
+			}
+		}
+		if (!leaves) return end;
+
+		this._touchInFlush(src);
+		this._touchInFlush(tgt);
+		const entRow = this._entityRows;
+		if (!tgt.hasColumns && !src.hasColumns) tgt.moveEntityFromTag(src, srcRow, eid, entRow);
+		else tgt.moveEntityFrom(src, srcRow, eid, src.transitionMapTo(tgt), this.changeTick, entRow);
+		this._entityArchetypes[idx] = tgt.id;
+		entRow[idx] = _moveResult[0];
+		return end;
+	}
+
+	private _removeRunTarget(mask: BitSet): Archetype {
+		const found = this._archGraph.find(mask);
+		if (found !== null && !(found.materializesRows && found.isFull)) return found;
+		const [id] = this._archGraph.getOrCreateFromMasks([mask], () => 1);
+		return this._archGraph.archetypes[id];
 	}
 
 	public get pendingStructuralCount(): number {
@@ -3030,7 +3119,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		// contract: SPARSE-1
 		const id = asComponentId(SPARSE_ID_BASE + this._sparseStores.length);
 		// contract: COMP-5
-		this._sparseStores.push(new SparseComponentStore(fieldNames, fieldTypes));
+		this._sparseStores.push(new SparseComponentStore(fieldNames, fieldTypes, this));
 		this._sparseNames.push(name);
 		return createComponentDef<S, "sparse">(id);
 	}
@@ -3311,26 +3400,18 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
-			for (let i = 0; i < sparseIncludes.length; i++) {
-				if (stores[sparseIncludes[i] as number] === undefined)
-					throw new ECSError(
-						ECS_ERROR.COMPONENT_NOT_REGISTERED,
-						`sparse component ${sparseIncludes[i]} is not registered`
-					);
-			}
-			for (let i = 0; i < sparseExcludes.length; i++) {
-				if (stores[sparseExcludes[i] as number] === undefined)
-					throw new ECSError(
-						ECS_ERROR.COMPONENT_NOT_REGISTERED,
-						`sparse component ${sparseExcludes[i]} is not registered`
-					);
-			}
+			this._assertSparseRegistered(filter.terms.sparseIncludes);
+			this._assertSparseRegistered(filter.terms.sparseExcludes);
 		}
 
 		const nIncludes = sparseIncludes.length;
-		const rows = nIncludes > 0 ? this._cheaperRows(filter, denseArchetypes) : -1;
-		if (rows >= 0) {
-			this._forEachSettledRow(rows, filter, denseArchetypes, cb);
+		const side = nIncludes > 0 ? this._cheapestSide(filter, denseArchetypes) : FROM_MEMBERS;
+		if (side === FROM_SLOTS) {
+			this._forEachJoinedSlot(filter, cb);
+			return;
+		}
+		if (side >= 0) {
+			this._forEachSettledRow(side, filter, denseArchetypes, cb);
 			return;
 		}
 		if (nIncludes > 0 && nIncludes <= 2 && sparseExcludes.length === 0) {
@@ -3351,11 +3432,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 
 		if (sparseIncludes.length > 0) {
 			// contract: SPARSE-6
-			let driver = stores[sparseIncludes[0] as number];
-			for (let i = 1; i < sparseIncludes.length; i++) {
-				const s = stores[sparseIncludes[i] as number];
-				if (s.size < driver.size) driver = s;
-			}
+			const driver = stores[sparseIncludes[this._smallestInclude(sparseIncludes)] as number];
 			const archetypes = this._archGraph.archetypes;
 			let memoArch = -2;
 			let memoOk = false;
@@ -3421,6 +3498,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 				}
 				cb(id);
 			}
+		}
+	}
+
+	private _assertSparseRegistered(ids: readonly SparseComponentID[]): void {
+		for (let i = 0; i < ids.length; i++) {
+			if (this._sparseStores[ids[i] as number] === undefined)
+				throw new ECSError(
+					ECS_ERROR.COMPONENT_NOT_REGISTERED,
+					`sparse component ${ids[i]} is not registered`
+				);
 		}
 	}
 
@@ -3495,21 +3582,30 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	// contract: SPARSE-6
-	private _cheaperRows(filter: ArchetypeFilter, archetypes: readonly Archetype[]): number {
-		if (filter.admits(this._emptyArchetype())) return -1;
-		const { sparseIncludes, includesDisabled } = filter.terms;
-		let members = Infinity;
+	private _cheapestSide(filter: ArchetypeFilter, archetypes: readonly Archetype[]): number {
+		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
+		let side = FROM_MEMBERS;
+		let cost = Infinity;
 		for (let i = 0; i < sparseIncludes.length; i++)
-			members = Math.min(members, this._sparseStores[sparseIncludes[i] as number].size);
+			cost = Math.min(cost, this._sparseStores[sparseIncludes[i] as number].size);
+		const terms = sparseIncludes.length + sparseExcludes.length;
+		if (terms > 1) {
+			const words = wordsFor(this._entityAllocator.highWater) * terms;
+			if (words < cost) {
+				side = FROM_SLOTS;
+				cost = words;
+			}
+		}
+		if (filter.admits(this._emptyArchetype())) return side;
 		let rows = 0;
 		for (let a = 0; a < archetypes.length; a++) {
 			rows += includesDisabled ? archetypes[a].totalCount : archetypes[a].enabledCount;
-			if (rows * ROW_COST > members) return -1;
+			if (rows * ROW_COST > cost) return side;
 		}
 		return rows;
 	}
 
-	private readonly _settledRows: { members: Uint32Array; size: number }[] = [];
+	private readonly _settledRows: Uint32Array[] = [];
 	private _settledDepth = 0;
 
 	// contract: SPARSE-8
@@ -3517,12 +3613,9 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		size: number,
 		archetypes: readonly Archetype[],
 		includesDisabled: boolean
-	): Members {
-		const settled = (this._settledRows[this._settledDepth] ??= {
-			members: new Uint32Array(size),
-			size
-		});
-		const members = withCapacity(settled.members, size);
+	): Uint32Array {
+		const kept = (this._settledRows[this._settledDepth] ??= new Uint32Array(size));
+		const members = withCapacity(kept, size);
 		let n = 0;
 		for (let a = 0; a < archetypes.length; a++) {
 			const arch = archetypes[a];
@@ -3530,17 +3623,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			const rows = includesDisabled ? arch.totalCount : arch.enabledCount;
 			for (let r = 0; r < rows; r++) members[n++] = eids[r] & INDEX_MASK;
 		}
-		settled.members = members;
-		settled.size = size;
-		this._settledDepth++;
-		return settled;
+		this._settledRows[this._settledDepth++] = members;
+		return members;
 	}
 
 	private _leaveSettledRows(): void {
 		const depth = --this._settledDepth;
 		// contract: PRIMITIVE-9
-		if (this._settledRows[depth].members.length > MAX_KEPT_ENTRIES)
-			this._settledRows.length = depth;
+		if (this._settledRows[depth].length > MAX_KEPT_ENTRIES) this._settledRows.length = depth;
 	}
 
 	private _forEachSettledRow(
@@ -3554,7 +3644,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const first = this._sparseStores[sparseIncludes[0] as number];
 		const rest = sparseIncludes.length > 1 || sparseExcludes.length > 0 ? filter.terms : null;
 		const archetypes = this._archGraph.archetypes;
-		const { members } = this._settleRows(rows, denseArchetypes, includesDisabled);
+		const members = this._settleRows(rows, denseArchetypes, includesDisabled);
 		let memoArch = -2;
 		let memoOk = false;
 		let arch = archetypes[0];
@@ -3586,6 +3676,191 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		}
 	}
 
+	private _joinSpan(terms: QueryTerms): number {
+		let words = wordsFor(this._entityAllocator.highWater);
+		for (let i = 0; i < terms.sparseIncludes.length; i++) {
+			const bits = this._sparseStores[terms.sparseIncludes[i] as number].slotBits();
+			words = Math.min(words, bits.length);
+		}
+		return words * SLOTS_PER_WORD;
+	}
+
+	private _joinWord(terms: QueryTerms, w: number): number {
+		const stores = this._sparseStores;
+		const { sparseIncludes: inc, sparseExcludes: exc } = terms;
+		let word = stores[inc[0] as number].slotBits()[w];
+		for (let j = 1; word !== 0 && j < inc.length; j++)
+			word &= stores[inc[j] as number].slotBits()[w];
+		for (let j = 0; word !== 0 && j < exc.length; j++) {
+			const bits = stores[exc[j] as number].slotBits();
+			if (w < bits.length) word &= ~bits[w];
+		}
+		return word;
+	}
+
+	// contract: SPARSE-6
+	private _forEachJoinedSlot(filter: ArchetypeFilter, cb: (entityId: EntityID) => void): void {
+		const terms = filter.terms;
+		const { includesDisabled } = terms;
+		const archetypes = this._archGraph.archetypes;
+		const words = this._joinSpan(terms) >> WORD_SHIFT;
+		let memoArch = -2;
+		let memoOk = false;
+		let arch = archetypes[0];
+		let enabled = 0;
+		for (let w = 0; w < words; w++) {
+			const readAt = slotBitChanges;
+			let word = this._joinWord(terms, w);
+			while (word !== 0) {
+				const idx = (w << WORD_SHIFT) + 31 - Math.clz32(word & -word);
+				word &= word - 1;
+				// contract: SPARSE-8, SPARSE-9
+				if (slotBitChanges !== readAt && !this._sparseTermsHold(terms, null, idx)) continue;
+				// contract: ENTITY-14
+				const archId = this._entityArchetypes[idx];
+				if (archId !== memoArch) {
+					arch = archetypes[archId];
+					memoArch = archId;
+					// contract: QUERY-16
+					memoOk = filter.admits(arch);
+					enabled = arch.enabledCount;
+				}
+				if (!memoOk) continue;
+				if (!includesDisabled) {
+					const row = this._entityRows[idx];
+					// contract: ENTITY-7, SPARSE-8
+					if (row === UNPLACED_DISABLED) continue;
+					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+				}
+				cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+			}
+		}
+	}
+
+	// contract: SPARSE-6
+	private _fillJoinedSlots(
+		terms: QueryTerms,
+		span: number,
+		buf: Uint32Array,
+		limit: number,
+		start: number
+	): number {
+		const words = span >> WORD_SHIFT;
+		let from = -1 << start;
+		let m = 0;
+		for (let w = start >> WORD_SHIFT; w < words; w++) {
+			let word = this._joinWord(terms, w) & from;
+			from = -1;
+			while (word !== 0) {
+				const slot = (w << WORD_SHIFT) + 31 - Math.clz32(word & -word);
+				word &= word - 1;
+				buf[m++] = slot;
+				if (m === limit) {
+					this._runNext = slot + 1;
+					return m;
+				}
+			}
+		}
+		this._runNext = span;
+		return m;
+	}
+
+	private _fillJoinedBatch(
+		filter: ArchetypeFilter,
+		buf: Uint32Array,
+		cb: (ids: ReadonlyEntityIDArray, count: number) => void
+	): void {
+		const span = this._joinSpan(filter.terms);
+		for (let next = 0; next < span;) {
+			const n = this._fillJoinedSlots(filter.terms, span, buf, buf.length, next);
+			next = this._runNext;
+			const m = this._fillSparseRun(buf, n, null, null, null, filter, buf, n, 0);
+			if (m > 0) cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
+		}
+	}
+
+	// contract: QUERY-20
+	public firstSparseMatch(
+		filter: ArchetypeFilter,
+		denseArchetypes: readonly Archetype[],
+		only: boolean
+	): EntityID | undefined {
+		if (DEV) {
+			this._assertSparseRegistered(filter.terms.sparseIncludes);
+			this._assertSparseRegistered(filter.terms.sparseExcludes);
+		}
+		const limit = only ? 2 : 1;
+		const ids = this._openRun();
+		try {
+			const { sparseIncludes } = filter.terms;
+			const side = sparseIncludes.length > 0 ? this._cheapestSide(filter, denseArchetypes) : 0;
+			if (side === FROM_SLOTS) return this._firstJoined(filter, ids, limit);
+			const found =
+				side === FROM_MEMBERS
+					? this._firstMembers(filter, ids, limit)
+					: this._firstRows(filter.terms, denseArchetypes, ids, limit);
+			return found === 1 ? (ids[0] as EntityID) : undefined;
+		} finally {
+			// contract: SPARSE-7
+			this._batchDepth--;
+		}
+	}
+
+	private _firstMembers(filter: ArchetypeFilter, ids: Uint32Array, limit: number): number {
+		const { sparseIncludes, sparseExcludes } = filter.terms;
+		const driver =
+			this._sparseStores[sparseIncludes[this._smallestInclude(sparseIncludes)] as number];
+		const rest = sparseIncludes.length > 1 || sparseExcludes.length > 0 ? filter.terms : null;
+		return this._fillSparseRun(
+			driver.members,
+			driver.size,
+			driver,
+			null,
+			rest,
+			filter,
+			ids,
+			limit,
+			0
+		);
+	}
+
+	private _firstRows(
+		terms: QueryTerms,
+		archetypes: readonly Archetype[],
+		ids: Uint32Array,
+		limit: number
+	): number {
+		let m = 0;
+		for (let a = 0; a < archetypes.length && m < limit; a++) {
+			const arch = archetypes[a];
+			const eids = arch.entityIds;
+			const rows = terms.includesDisabled ? arch.totalCount : arch.enabledCount;
+			for (let r = 0; r < rows && m < limit; r++)
+				if (this._sparseTermsHold(terms, null, eids[r] & INDEX_MASK)) ids[m++] = eids[r];
+		}
+		return m;
+	}
+
+	private _firstJoined(
+		filter: ArchetypeFilter,
+		ids: Uint32Array,
+		limit: number
+	): EntityID | undefined {
+		const span = this._joinSpan(filter.terms);
+		let first: number | undefined;
+		let found = 0;
+		let run = limit;
+		for (let next = 0; next < span && found < limit;) {
+			const n = this._fillJoinedSlots(filter.terms, span, ids, run, next);
+			next = this._runNext;
+			const m = this._fillSparseRun(ids, n, null, null, null, filter, ids, limit, 0);
+			if (m > 0) first = ids[0];
+			found += m;
+			run = Math.min(run * 2, ids.length);
+		}
+		return found === 1 ? (first as EntityID) : undefined;
+	}
+
 	private readonly _batchBufs: Uint32Array[] = [];
 	private _batchDepth = 0;
 	private _runNext = 0;
@@ -3603,20 +3878,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const stores = this._sparseStores;
 		if (DEV) {
-			for (let i = 0; i < sparseIncludes.length; i++) {
-				if (stores[sparseIncludes[i] as number] === undefined)
-					throw new ECSError(
-						ECS_ERROR.COMPONENT_NOT_REGISTERED,
-						`sparse component ${sparseIncludes[i]} is not registered`
-					);
-			}
-			for (let i = 0; i < sparseExcludes.length; i++) {
-				if (stores[sparseExcludes[i] as number] === undefined)
-					throw new ECSError(
-						ECS_ERROR.COMPONENT_NOT_REGISTERED,
-						`sparse component ${sparseExcludes[i]} is not registered`
-					);
-			}
+			this._assertSparseRegistered(filter.terms.sparseIncludes);
+			this._assertSparseRegistered(filter.terms.sparseExcludes);
 		}
 
 		if (sparseIncludes.length === 0 && sparseExcludes.length === 0) {
@@ -3628,25 +3891,16 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			return;
 		}
 
-		// contract: SPARSE-7
-		const depth = this._batchDepth;
-		let buf = this._batchBufs[depth];
-		if (buf === undefined) {
-			buf = new Uint32Array(SPARSE_BATCH);
-			this._batchBufs[depth] = buf;
-		}
-		this._batchDepth = depth + 1;
+		const buf = this._openRun();
 		try {
-			const rows = sparseIncludes.length > 0 ? this._cheaperRows(filter, denseArchetypes) : -1;
-			if (rows >= 0) {
-				this._fillSettledBatch(rows, filter, denseArchetypes, buf, cb);
+			const side =
+				sparseIncludes.length > 0 ? this._cheapestSide(filter, denseArchetypes) : FROM_MEMBERS;
+			if (side === FROM_SLOTS) {
+				this._fillJoinedBatch(filter, buf, cb);
+			} else if (side >= 0) {
+				this._fillSettledBatch(side, filter, denseArchetypes, buf, cb);
 			} else if (sparseIncludes.length > 0) {
-				// contract: SPARSE-6
-				let d = 0;
-				for (let i = 1; i < sparseIncludes.length; i++) {
-					if (stores[sparseIncludes[i] as number].size < stores[sparseIncludes[d] as number].size)
-						d = i;
-				}
+				const d = this._smallestInclude(sparseIncludes);
 				const driver = stores[sparseIncludes[d] as number];
 				const pair = sparseIncludes.length <= 2 && sparseExcludes.length === 0;
 				const other =
@@ -3657,8 +3911,23 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 			}
 		} finally {
 			// contract: SPARSE-7
-			this._batchDepth = depth;
+			this._batchDepth--;
 		}
+	}
+
+	// contract: SPARSE-7
+	private _openRun(): Uint32Array {
+		return (this._batchBufs[this._batchDepth++] ??= new Uint32Array(SPARSE_BATCH));
+	}
+
+	// contract: SPARSE-6
+	private _smallestInclude(sparseIncludes: readonly SparseComponentID[]): number {
+		const stores = this._sparseStores;
+		let d = 0;
+		for (let i = 1; i < sparseIncludes.length; i++)
+			if (stores[sparseIncludes[i] as number].size < stores[sparseIncludes[d] as number].size)
+				d = i;
+		return d;
 	}
 
 	private _fillSparseBatch(
@@ -3671,7 +3940,17 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	): void {
 		let i = 0;
 		for (;;) {
-			const m = this._fillSparseRun(driver, driver, other, rest, filter, buf, i);
+			const m = this._fillSparseRun(
+				driver.members,
+				driver.size,
+				driver,
+				other,
+				rest,
+				filter,
+				buf,
+				buf.length,
+				i
+			);
 			i = this._runNext;
 			if (m === 0) return;
 			cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
@@ -3688,11 +3967,21 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
 		const first = this._sparseStores[sparseIncludes[0] as number];
 		const rest = sparseIncludes.length > 1 || sparseExcludes.length > 0 ? filter.terms : null;
-		const settled = this._settleRows(rows, denseArchetypes, includesDisabled);
+		const members = this._settleRows(rows, denseArchetypes, includesDisabled);
 		try {
 			let i = 0;
 			for (;;) {
-				const m = this._fillSparseRun(settled, first, first, rest, filter, buf, i);
+				const m = this._fillSparseRun(
+					members,
+					rows,
+					first,
+					first,
+					rest,
+					filter,
+					buf,
+					buf.length,
+					i
+				);
 				i = this._runNext;
 				if (m === 0) return;
 				cb(unsafeCast<ReadonlyEntityIDArray>(buf), m);
@@ -3703,12 +3992,14 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 	}
 
 	private _fillSparseRun(
-		from: Members,
-		driver: SparseComponentStore,
+		members: Uint32Array,
+		size: number,
+		driver: SparseComponentStore | null,
 		other: SparseComponentStore | null,
 		rest: QueryTerms | null,
 		filter: ArchetypeFilter,
 		buf: Uint32Array,
+		cap: number,
 		start: number
 	): number {
 		// contract: ENTITY-14
@@ -3716,10 +4007,7 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		const entArch = this._entityArchetypes;
 		const entRow = this._entityRows;
 		const archetypes = this._archGraph.archetypes;
-		const cap = buf.length;
 		const { includesDisabled } = filter.terms;
-		// contract: SPARSE-5
-		const { members, size } = from;
 		const otherPos = other !== null ? other.positions : null;
 		let m = 0;
 		let memoArch = -2;
@@ -3755,7 +4043,11 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return m;
 	}
 
-	private _sparseTermsHold(terms: QueryTerms, driver: SparseComponentStore, idx: number): boolean {
+	private _sparseTermsHold(
+		terms: QueryTerms,
+		driver: SparseComponentStore | null,
+		idx: number
+	): boolean {
 		const stores = this._sparseStores;
 		const inc = terms.sparseIncludes;
 		for (let j = 0; j < inc.length; j++) {
@@ -4440,12 +4732,8 @@ export class Store implements ChangeFeed, ObserverHost, QueryHost {
 		return this._queries.matching(required, excluded, anyOf);
 	}
 
-	public registerQuery(include: BitSet, exclude?: BitSet, anyOf?: BitSet): Archetype[] {
+	public registerQuery(include: BitSet, exclude?: BitSet, anyOf?: BitSet): MatchedArchetypes {
 		return this._queries.register(include, exclude, anyOf);
-	}
-
-	public updateQueryRef(result: Archetype[], query: Query<any>): void {
-		this._queries.updateRef(result, query);
 	}
 
 	public get archetypeCount(): number {

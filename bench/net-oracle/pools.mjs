@@ -33,6 +33,10 @@ import { Crew, Guard, PATIENCE_MS, settles, stalled, watchThreads, wrote } from 
 import { AT, IDLE, LATCH_BYTES, LATE_VALUE, LOOKED, MARK, STALL, THROW } from "./late_kernels.mjs";
 import { HEAP_BASE, LATCH_AT, kernelModule } from "./wasm_kernel.mjs";
 import { CREW_FAMILIES } from "./crews.mjs";
+import { STALE_CREWS } from "./stale_crews.mjs";
+
+/** How long the workers get to show their stacks. */
+const STACKS_MS = 5_000;
 
 /** The error of an `attach()` that a `detach()` stopped. */
 export const STOPPED_BY_DETACH = "WORKERS_DETACHED";
@@ -596,18 +600,23 @@ class Life {
 			crew.run(() => ecs.workers.attach(options)),
 			"an attach()"
 		);
-		ecs.update(1);
+		// Any worker can take any row, so the passes go on until each of them had one.
+		const seen = new Set();
+		const end = performance.now() + STACKS_MS;
+		while (seen.size < count && performance.now() < end) {
+			ecs.update(1);
+			for (const id of ids) seen.add(ecs.getField(id, def.C, "x"));
+		}
 		const base = ecs.memoryPlan.storeBase;
 		const region = stackBytes ?? Math.floor((base - HEAP_BASE) / count / 16) * 16;
-		const got = ids.map((id) => ecs.getField(id, def.C, "x"));
 		const want = Array.from({ length: count }, (_, i) =>
 			count === 1 ? HEAP_BASE : base - i * region
 		);
-		const seen = [...new Set(got)].sort((a, b) => b - a);
-		if (seen.join() !== want.join()) {
+		const got = [...seen].sort((a, b) => b - a);
+		if (got.join() !== want.join()) {
 			differ(
 				"the stack of a worker",
-				`the stacks of ${count} workers start at ${seen}, want ${want}`
+				`the stacks of ${count} workers start at ${got}, want ${want}`
 			);
 		}
 		this.met("the stacks of the workers");
@@ -1489,7 +1498,7 @@ export const POOL_FAMILIES = {
 	),
 	"late-crowd": late(4, crowdCase, [AFTER_LOOK, "a worker that outlived its pool"]),
 	...Object.fromEntries(
-		Object.entries(CREW_FAMILIES).map(([name, { attempt, ...family }]) => [
+		Object.entries({ ...CREW_FAMILIES, ...STALE_CREWS }).map(([name, { attempt, ...family }]) => [
 			name,
 			{ ...family, run: attempt }
 		])
@@ -1698,15 +1707,22 @@ export async function poolArms(lib, options = {}) {
 	};
 	try {
 		for (const family of families) {
-			const { seeds, make, plain, cutsOf = poolCuts, show = print } = POOL_FAMILIES[family];
+			const {
+				seeds,
+				make,
+				plain,
+				abreast = ABREAST,
+				cutsOf = poolCuts,
+				show = print
+			} = POOL_FAMILIES[family];
 			const caseOf = (s) => make(plain ? s : randomOf(family, s));
 			const count = Math.ceil(seeds * (soak ? 10 : scale));
 			const list = seed === null ? Array.from({ length: count }, (_, i) => i + 1) : [seed];
 			const stats = newStats(dev);
 			const start = performance.now();
 			let failure = null;
-			for (let i = 0; i < list.length && failure === null; i += ABREAST) {
-				const batch = list.slice(i, i + ABREAST);
+			for (let i = 0; i < list.length && failure === null; i += abreast) {
+				const batch = list.slice(i, i + abreast);
 				const errors = await Promise.all(batch.map((s) => attempt(family, caseOf(s), stats, s)));
 				stats.cases += batch.length;
 				const at = errors.findIndex((error) => error !== null);

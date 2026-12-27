@@ -18,7 +18,7 @@ const DEFLATED =
 	"Fw==";
 
 export const SAVE_VERSION_5 = new Uint8Array(inflateRawSync(Buffer.from(DEFLATED, "base64")));
-export const HASH_VERSION_5 = 202147919;
+export const HASH_VERSION_5 = 1539226469;
 
 /** The world of version 4, with the systems that read its event. */
 export function worldOfVersion5() {

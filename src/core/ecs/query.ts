@@ -21,6 +21,7 @@ import {
 } from "./component";
 import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
+import type { MatchedArchetypes } from "./query_registry";
 import { BitSet } from "../../type_primitives";
 import { ECSError, ECS_ERROR } from "./utils/error";
 import { accessCheck } from "./access_check";
@@ -53,7 +54,7 @@ const VERBS = 8;
 
 export class Query<Defs extends readonly ComponentDef[]> {
 	// contract: QUERY-1
-	private readonly _archetypes: Archetype[];
+	private readonly _matched: MatchedArchetypes;
 	public readonly defs: Defs;
 	private readonly _resolver: QueryResolver;
 	public readonly include: BitSet;
@@ -72,7 +73,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	public readonly includesDisabled: boolean;
 
 	constructor(
-		archetypes: Archetype[],
+		matched: MatchedArchetypes,
 		defs: Defs,
 		resolver: QueryResolver,
 		include: BitSet,
@@ -81,7 +82,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		id: number,
 		terms: QueryTerms = NO_TERMS
 	) {
-		this._archetypes = archetypes;
+		this._matched = matched;
 		this.defs = defs;
 		this._resolver = resolver;
 		this.include = include;
@@ -137,9 +138,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** First matching entity, or `undefined` when the query matches none, the
 	 * singleton read (`player`, `camera`) without hand-rolling a forEachArchetype +
-	 * closure capture. Dense-only queries answer from the
-	 * first non-empty archetype in O(archetypes). A query with a sparse, relation
-	 * or hierarchy term falls back to a full `forEachEntity` walk.
+	 * closure capture. The walk stops at its first match. Only a query with
+	 * `hierarchy()` walks to the end, because it needs the whole order first.
 	 * "First" is iteration order, not spawn order, with more than one match
 	 * the pick is arbitrary (use `singleEntity` to assert uniqueness). */
 	public firstEntity(): EntityID | undefined {
@@ -151,11 +151,23 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			}
 			return undefined;
 		}
-		let found: EntityID | undefined;
+		// contract: QUERY-20
+		return this.terms.hierarchyTerm === null ? this._firstMatch(false) : this._walkAll().first;
+	}
+
+	private _walkAll(): { first: EntityID | undefined; count: number } {
+		let first: EntityID | undefined;
+		let count = 0;
 		this.forEachEntity((e) => {
-			if (found === undefined) found = e;
+			if (count++ === 0) first = e;
 		});
-		return found;
+		return { first, count };
+	}
+
+	// contract: QUERY-20
+	private _firstMatch(only: boolean): EntityID | undefined {
+		if (DEV) this._assertRelationAccess();
+		return this._resolver.firstSparseMatch(this._filter, this.nonEmptyArchs(), only);
 	}
 
 	/** The query's one matching entity. Throws `QUERY_NOT_SINGLETON` when the
@@ -164,14 +176,15 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * query can match none. */
 	public singleEntity(): EntityID {
 		let found: EntityID | undefined;
-		let n = 0;
+		let n: number;
 		if (this._isDenseOnly()) {
 			n = this.entityCount;
 			found = this.firstEntity();
 		} else {
-			this.forEachEntity((e) => {
-				if (n++ === 0) found = e;
-			});
+			// contract: QUERY-20
+			if (this.terms.hierarchyTerm === null) found = this._firstMatch(true);
+			if (found !== undefined) return found;
+			({ first: found, count: n } = this._walkAll());
 		}
 		if (n !== 1) {
 			throw new ECSError(
@@ -189,7 +202,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (DEV) this._assertDenseOnly("archetypeCount");
 		// contract: QUERY-7
 		if (DEV) this._assertNoArchetypeTerm("archetypeCount");
-		return this._archetypes.length;
+		return this._matched.archetypes.length;
 	}
 
 	/** Total entity count across all matching archetypes, enabled rows only by
@@ -216,8 +229,8 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	public get archetypes(): readonly ArchetypeView<Defs>[] {
 		// contract: QUERY-7
 		if (DEV) this._assertNoArchetypeTerm("archetypes");
-		if (this.includesDisabled) return this._archetypes.map(allRowsOf);
-		return this._archetypes;
+		if (this.includesDisabled) return this._matched.archetypes.map(allRowsOf);
+		return this._matched.archetypes;
 	}
 
 	private _carryNondense(base: Query<any>): Query<any> {
@@ -225,7 +238,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (this.terms === NO_TERMS) return base;
 		// contract: QUERY-5
 		return new Query(
-			base._archetypes,
+			base._matched,
 			base.defs,
 			this._resolver,
 			base.include,
@@ -315,7 +328,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		sparseExcludes: readonly SparseComponentID[]
 	): Query<Defs> {
 		return new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -356,7 +369,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		const cached = this._derivedWhere?.get(term);
 		if (cached !== undefined) return cached as Query<Defs>;
 		const result = new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -433,7 +446,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		relationExcludes: readonly RelationDef[]
 	): Query<Defs> {
 		return new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -505,7 +518,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	private _deriveHierarchy(hierarchyTerm: HierarchyTerm): Query<Defs> {
 		return new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -576,7 +589,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	private _deriveOptional(optionalTerms: readonly ComponentID[]): Query<Defs> {
 		return new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -598,7 +611,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 		if (this.includesDisabled) return this;
 		if (this._derivedDisabled !== null) return this._derivedDisabled as Query<Defs>;
 		const result = new Query<Defs>(
-			this._archetypes,
+			this._matched,
 			this.defs,
 			this._resolver,
 			this.include,
@@ -791,8 +804,9 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * archetypes' entity ids), but prefer `forEachArchetype` for the SoA hot loop.
 	 *
 	 * The order of a query with a sparse term can change from one walk to the next.
-	 * The walk goes over the members of the sparse component, or over the archetypes
-	 * when they hold far fewer entities. The same world always gives the same order.
+	 * The walk takes the cheapest of the members of the smallest sparse component, the
+	 * slots of the entities, and the archetypes. The same world always gives the same
+	 * order.
 	 *
 	 * Iteration is read-mostly: mutating the *driving* sparse component's
 	 * membership mid-iteration is unsafe. The walk can drive off the store's live
@@ -849,7 +863,7 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** @internal */
 	// contract: QUERY-10
 	public nonEmptyArchs(): Archetype[] {
-		const epoch = this._resolver.getQueryDirtyEpoch();
+		const { epoch } = this._matched;
 		if (this._lastSeenEpoch !== epoch) this._rebuildNonEmpty(epoch);
 		return this._nonEmptyArchetypes;
 	}
@@ -860,15 +874,17 @@ export class Query<Defs extends readonly ComponentDef[]> {
 			this._rebuildFiltered(epoch);
 			return;
 		}
-		const src = this._archetypes;
+		const src = this._matched.archetypes;
 		// contract: QUERY-9
 		const dst: Archetype[] = [];
 		if (this.includesDisabled) {
 			for (let i = 0; i < src.length; i++) {
+				src[i].queryListsStale = false;
 				if (src[i].totalCount > 0) dst.push(src[i]);
 			}
 		} else {
 			for (let i = 0; i < src.length; i++) {
+				src[i].queryListsStale = false;
 				if (src[i].enabledCount > 0) dst.push(src[i]);
 			}
 		}
@@ -878,13 +894,14 @@ export class Query<Defs extends readonly ComponentDef[]> {
 
 	/** @internal */
 	private _rebuildFiltered(epoch: number): void {
-		const src = this._archetypes;
+		const src = this._matched.archetypes;
 		const terms = this.terms.archetypeTerms;
 		const all = this.includesDisabled;
 		// contract: QUERY-9
 		const dst: Archetype[] = [];
 		outer: for (let i = 0; i < src.length; i++) {
 			const arch = src[i];
+			arch.queryListsStale = false;
 			if ((all ? arch.totalCount : arch.enabledCount) === 0) continue;
 			for (let t = 0; t < terms.length; t++) {
 				if (!terms[t].matches(arch.mask)) continue outer;

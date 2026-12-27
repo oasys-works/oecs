@@ -20,23 +20,13 @@ RELATION-1:
       	protected _dropForward(index: number): void {
       		void index;
   - file: src/plugins/relations/relation_store.ts
-    from: |-
-      		this._forward.delete(index);
-      		this._store.remove(index);
-    to: "\t\tthis._forward.delete(index);"
+    from: if (this._forward.delete(index, tgt as number)) this._store.remove(index);
+    to: this._forward.delete(index, tgt as number);
   - file: src/plugins/relations/relation_store.ts
     from: |-
-      		set.add(tgt as number);
+      this._store.setRow(idx, EMPTY_TAG_VALUES);
       		this._linkReverse(tgt, src);
-      	}
-
-      	// contract: RELATION-1
-      	public unlink
-    to: |-
-      		set.add(tgt as number);
-      	}
-
-      	public unlink
+    to: this._store.setRow(idx, EMPTY_TAG_VALUES);
   - file: src/plugins/relations/relation_store.ts
     from: |-
       			set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
@@ -44,35 +34,23 @@ RELATION-1:
     to: "\t\t\tthis._store.remove(idx);"
   - file: src/plugins/relations/relation_store.ts
     from: |-
-      		this._forward.delete(idx);
+      this._store.touch();
       		set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
-      	}
-    to: |-
-      		this._forward.delete(idx);
-      	}
+    to: this._store.touch();
   - file: src/plugins/relations/relation_store.ts
-    from: |-
-      			this._forward.delete(idx);
-      			this._store.remove(idx);
-      		}
-      	}
-    to: |-
-      			this._forward.delete(idx);
-      		}
-      	}
+    from: if (emptied) this._store.remove(idx);
+    to: ""
 RELATION-2:
   - file: src/plugins/relations/relation_store.ts
-    from: "\t\tlet set = this._reverse.get(tgt as number);"
-    to: |-
-      		tgt = getEntityIndex(tgt) as never;
-      		let set = this._reverse.get(tgt as number);
+    from: if (this._reverse.add(tgt as number, src as number))
+    to: if (this._reverse.add(getEntityIndex(tgt), src as number))
   - file: src/plugins/relations/relation_store.ts
     from: |-
-      		const set = this._reverse.get(tgt as number);
-      		if (set === undefined || set.size === 0) return [];
+      const set = this._reverse.of(tgt as number);
+      		if (set.size === 0) return [];
     to: |-
-      		const set = [...this._reverse].find(([t]) => getEntityIndex(t as EntityID) === getEntityIndex(tgt as EntityID))?.[1];
-      		if (set === undefined || set.size === 0) return [];
+      const set = [...this._reverse.entries()].find(([t]) => getEntityIndex(t as EntityID) === getEntityIndex(tgt as EntityID))?.[1];
+      		if (set === undefined) return [];
 RELATION-3:
   - file: src/plugins/relations/relation_store.ts
     from: |
@@ -136,20 +114,20 @@ RELATION-5:
     from: if (set.size > 1) out.push(
     to: if (set.size > 99) out.push(
   - file: src/plugins/relations/relation_store.ts
-    from: if (ids.every((id) => set.has(id))) this._reverse.set(target, ordered);
-    to: void set;
+    from: if (ids.every((id) => set.has(id))) this._reverse.order(target, ordered);
+    to: ""
   - file: src/plugins/snapshots/snapshot_service.ts
     from: if (order !== null) rels[r].applySourceOrder(order.sources[r]);
     to: ""
   - file: src/plugins/snapshots/snapshot_service.ts
     from: "sources: this._host.relationStores().map((rel) => rel.sourceOrder())"
     to: "sources: this._host.relationStores().map(() => [])"
-  - file: src/plugins/snapshots/transaction.ts
-    from: rels[r].applySourceOrder(sources[r]);
-    to: ""
-  - file: src/plugins/snapshots/transaction.ts
-    from: const sources = host.relationStores().map((rel) => rel.sourceOrder());
-    to: const sources = host.relationStores().map(() => []);
+  - file: src/plugins/relations/link_sets.ts
+    from: this._sets.set(key, new Set(members));
+    to: this._sets.set(key, new Set(members.toReversed()));
+  - file: src/plugins/relations/link_sets.ts
+    from: this._before.set(key, listOf(set));
+    to: this._before.set(key, listOf(set).sort());
 RELATION-6:
   - file: src/plugins/relations/relation_store.ts
     from: |
@@ -185,9 +163,8 @@ RELATION-7:
     to: '"keep" satisfies OnDeleteTarget'
 RELATION-8:
   - file: src/plugins/relations/relation_store.ts
-    from: |
-      			if (this._marks !== null) this._marks.set(getEntityIndex(tgt));
-    to: ""
+    from: if (this._reverse.add(tgt as number, src as number)) this._mark(tgt as number);
+    to: this._reverse.add(tgt as number, src as number);
   - file: src/plugins/relations/relation_store.ts
     from: 'onDeleteTarget === "keep" ? null : marks'
     to: 'onDeleteTarget !== "delete" ? null : marks'
@@ -216,12 +193,10 @@ RELATION-9:
     to: ""
 RELATION-10:
   - file: src/plugins/relations/relation_store.ts
-    from: |-
-      				this._reverse.delete(tgt);
-      				dropped++;
-    to: |-
+    from: |
+      				this._reverse.drop(tgt);
+    to: |
       				this.clearTarget(unsafeCast<EntityID>(tgt));
-      				dropped++;
   - file: src/plugins/relations/relation_store.ts
     from: "\t\t\tif (!isAlive(unsafeCast<EntityID>(tgt))) {"
     to: "\t\t\tif (isAlive(unsafeCast<EntityID>(tgt))) {"
@@ -258,19 +233,14 @@ RELATION-12:
     to: "\t\tthis._resetForward();"
   - file: src/plugins/relations/relation_store.ts
     from: |-
-      	protected _resetForward(): void {
+      this._store.touch();
       		this._forward.clear();
-    to: "\tprotected _resetForward(): void {"
+    to: this._store.touch();
   - file: src/plugins/relations/relation_store.ts
     from: |-
-      		set.add(tgt as number);
+      this._forward.add(index, tgt as number);
       		this._linkReverse(tgt, src);
-      	}
-      }
-    to: |-
-      		set.add(tgt as number);
-      	}
-      }
+    to: this._forward.add(index, tgt as number);
   - file: src/plugins/relations/relation_store.ts
     from: |
       			this._linkReverse(unsafeCast<EntityID>(this._store.getField(idx, 0)!), createId(idx));
@@ -286,12 +256,6 @@ RELATION-12:
       		if (order !== null)
   - file: src/plugins/snapshots/snapshot_service.ts
     from: rels[r].rebuildReverse(createId);
-    to: ""
-  - file: src/plugins/snapshots/transaction.ts
-    from: rels[r].rebuildReverse(createId);
-    to: ""
-  - file: src/plugins/snapshots/transaction.ts
-    from: restoreRelations(rels.slice(0, relationCount), relations, createId);
     to: ""
 RELATION-13:
   - file: src/plugins/relations/relation_service.ts
@@ -333,7 +297,7 @@ RELATION-14:
       				break;
       			}
     to: ""
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: "if (this._host.isAlive(nextId)) parent = "
     to: "parent = "
 RELATION-15:
@@ -351,7 +315,7 @@ RELATION-15:
     to: |-
       				if (seen.has(childIdx)) {
       					if (!DEV) {
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: |-
       			if (depth[parent] === base - 1) {
       				if (DEV) {
@@ -377,7 +341,7 @@ RELATION-15:
       					return out;
       				}
       				seen.add(childIdx);
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     build: production
     from: |-
       				stop = depth[cur] = base;
@@ -390,28 +354,28 @@ RELATION-15:
       			}
       			path[n++] = cur;
 RELATION-16:
-  - file: src/plugins/relations/relation_service.ts
-    from: |-
-      		this._hierarchyRadixOut = radixSortByIndex(
-      			matched,
-    to: |-
-      		this._hierarchyRadixOut = radixSortByIndex(
-      			matched.slice(),
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: if (!rising) {
+    to: if (false) {
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: depth[path[--n]] = ++stop;
     to: depth[path[--n]] = stop;
-  - file: src/plugins/relations/relation_service.ts
-    from: "\t\t\tbucket.push(id);"
-    to: "\t\t\tbucket.unshift(id);"
-  - file: src/plugins/relations/relation_service.ts
-    from: "\t\t\tconst d = this._hierarchyDepthOf(getEntityIndex(id as EntityID), store, base);"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |-
+      for (let i = 0; i < count; i++) {
+      			const d = depths[i];
     to: |-
-      			const up = store.getField(getEntityIndex(id as EntityID), 0);
-      			const d = up === undefined || !matched.includes(up) ? 0 : this._hierarchyDepthOf(getEntityIndex(id as EntityID), store, base);
+      for (let i = count - 1; i >= 0; i--) {
+      			const d = depths[i];
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: const d = this._depthOf(getEntityIndex(sorted[i] as EntityID), store, base);
+    to: |-
+      const up = store.getField(getEntityIndex(sorted[i] as EntityID), 0);
+      			const d = up === undefined || !sorted.includes(up) ? 0 : this._depthOf(getEntityIndex(sorted[i] as EntityID), store, base);
 RELATION-17:
-  - file: src/plugins/relations/relation_service.ts
-    from: "\t\t\tfor (let i = 0; i < bucket.length; i++) cb(bucket[i] as EntityID);"
-    to: "\t\t\tfor (let i = 0; i < bucket.length; i++) if (this._host.isAlive(bucket[i] as EntityID)) cb(bucket[i] as EntityID);"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: for (let i = 0; i < orderCount; i++) cb(order[i] as EntityID);
+    to: for (let i = 0; i < orderCount; i++) if (this._host.isAlive(order[i] as EntityID)) cb(order[i] as EntityID);
   - file: src/core/ecs/store.ts
     from: |-
       			maxDepth,
@@ -421,17 +385,20 @@ RELATION-17:
       			maxDepth,
       			(id) => this._walkGuard!.walk([], () => this._walkGuard!.each(cb)(id))
       		);
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "kept.walks > 0 ? new Uint32Array(end) : roomFor(kept.order, end)"
+    to: roomFor(kept.order, end)
 RELATION-18:
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: |
       			this._depth.fill(0);
     to: |
       			this._depth.fill(9);
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: |
       		this._depthBase = base + span + 1;
     to: ""
-  - file: src/plugins/relations/relation_service.ts
+  - file: src/plugins/relations/hierarchy_walk.ts
     from: |
       		this._depthBase = base + span + 1;
     to: |
@@ -506,3 +473,32 @@ RELATION-22:
   - file: src/core/ecs/system_context.ts
     from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("ctx.removeRelation");
     to: ""
+RELATION-23:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      			kept.linkTick !== store.stateTick ||
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      			kept.slots !== slots ||
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "!this._matchesAgain(kept, count)"
+    to: "false"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "store.stateTick < this._host.changeTick() ? store.stateTick : NO_TICK"
+    to: store.stateTick
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "store.stateTick < this._host.changeTick() ? store.stateTick : NO_TICK"
+    to: NO_TICK
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "deadParents ? this._host.slotsVersion() : 0"
+    to: "0"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "kept.walks > 0 ? new Uint32Array(end) : roomFor(kept.order, end)"
+    to: roomFor(kept.order, end)
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: let kept = this._orders.get(filter);
+    to: |-
+      let kept = this._orders.get(this as never);
+      		if (kept === undefined) this._orders.set(this as never, (kept = new KeptOrder()));

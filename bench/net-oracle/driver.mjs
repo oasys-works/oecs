@@ -250,9 +250,8 @@ export function lockstep(
 	const armFaults = (where) => {
 		const on = faultEvery > 0 && (stats.ticks + 1) % faultEvery === 0;
 		world.step = on ? () => faultTick(where, world, faultRand, stats) : null;
-		// A rollback builds the reverse index again, as a restore does. Each key that
-		// `compact()` reclaimed is then back.
-		if (on && provRef !== null) provRef.noteRestored();
+		// A rollback puts back the reverse index as it was, unlike a restore. A key that
+		// `compact()` reclaimed stays away, so the reference hears nothing here.
 	};
 
 	while (stats.rewrites < steps) {

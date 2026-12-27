@@ -19,6 +19,7 @@ import {
 	CTL_INCLUDE,
 	CTL_KERNEL,
 	CTL_MOVED,
+	CTL_NEXT_ROW,
 	JOB_STOP,
 	JOB_YIELD,
 	KERNEL_STACK_ALIGN,
@@ -35,6 +36,9 @@ import {
 	type BoundArchetype
 } from "./worker_bind.ts";
 import { COMPONENT_MASK_WORDS } from "../../core/store/vendored_abi/abi.ts";
+
+// contract: WORKER-39
+const CLAIM_COST_ROWS = 64;
 
 type KernelFn = (...args: number[]) => void;
 
@@ -269,31 +273,50 @@ export function createWorkerRuntime(
 			if (Atomics.or(ctl, CTL_MOVED, 0) !== 0) return;
 		}
 
-		const dt = ctlF64[CTL_DT];
-		const bound = kernel.bound;
-		const args = kernel.args;
-		const columns = kernel.specs.length >> 1;
-		for (let b = 0; b < bound.length; b++) {
+		let total = 0;
+		for (const arch of kernel.bound) {
 			// contract: WORKER-8, WORKER-30
-			const rows = Math.min(readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity);
-			// contract: WORKER-9
-			const begin = Math.floor((rows * index) / count);
-			const end = Math.floor((rows * (index + 1)) / count);
-			if (end <= begin) continue;
-			// contract: WORKER-10
-			const source = kernel.wantViews ? bound[b].views : bound[b].offsets;
-			for (let c = 0; c < columns; c++) args[c] = source[c];
-			args[columns] = begin;
-			args[columns + 1] = end;
-			args[columns + 2] = dt;
-			const answer = (kernel.call as (...a: unknown[]) => unknown).apply(undefined, args);
-			// contract: WORKER-38
-			if (typeof (answer as PromiseLike<unknown> | undefined)?.then === "function") {
-				Promise.resolve(answer).catch(() => {});
-				Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
-				return;
+			arch.rows = Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity);
+			total += arch.rows;
+		}
+		runChunks(kernel, total);
+	}
+
+	// contract: WORKER-9
+	function runChunks(kernel: Kernel, total: number): void {
+		const bound = kernel.bound;
+		// contract: WORKER-39
+		const chunk = Math.ceil(Math.sqrt((total / count) * CLAIM_COST_ROWS));
+		let b = 0;
+		let first = 0;
+		for (;;) {
+			let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk);
+			if (row >= total) return;
+			const stop = Math.min(total, row + chunk);
+			while (row < stop) {
+				while (row >= first + bound[b].rows) first += bound[b++].rows;
+				const end = Math.min(bound[b].rows, stop - first);
+				if (!runRows(kernel, bound[b], row - first, end)) return;
+				row = first + end;
 			}
 		}
+	}
+
+	function runRows(kernel: Kernel, arch: BoundArchetype, begin: number, end: number): boolean {
+		const args = kernel.args;
+		const columns = kernel.specs.length >> 1;
+		// contract: WORKER-10
+		const source = kernel.wantViews ? arch.views : arch.offsets;
+		for (let c = 0; c < columns; c++) args[c] = source[c];
+		args[columns] = begin;
+		args[columns + 1] = end;
+		args[columns + 2] = ctlF64[CTL_DT];
+		const answer = (kernel.call as (...a: unknown[]) => unknown).apply(undefined, args);
+		// contract: WORKER-38
+		if (typeof (answer as PromiseLike<unknown> | undefined)?.then !== "function") return true;
+		Promise.resolve(answer).catch(() => {});
+		Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
+		return false;
 	}
 
 	// contract: WORKER-5

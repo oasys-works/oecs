@@ -376,9 +376,8 @@ describe("a queued spawn that is refused", () => {
 
 	// contract: DEFER-11
 	it.each([
-		["no archetype of its way exists", 0],
-		["the first archetype of its way exists", 1],
-		["the first two archetypes of its way exist", 2]
+		["the world has only the empty one", 0],
+		["one with a part of its components exists", 2]
 	])("leaves no archetype when %s", (_, known) => {
 		const act = (w: World) => {
 			if (known > 0) w.ecs.despawn(w.ecs.spawnBundle(...wide(w).slice(0, known)));
@@ -402,15 +401,11 @@ describe("a queued spawn that is refused", () => {
 
 	// contract: DEFER-11
 	it.each([
-		["a new archetype", 1, false],
-		["a second new archetype", 2, false],
-		["a full archetype", 3, true],
-		["a full archetype on its way", 2, true]
-	])("SAFE-133: adds of one entity land together, with %s", (_, known, full) => {
+		["a new archetype", false],
+		["a full archetype", true]
+	])("SAFE-133: adds of one entity land together, with %s", (_, full) => {
 		const act = (w: World) => {
-			const way = () => w.ecs.spawnBundle(...wide(w).slice(0, known));
-			if (full) fill(w, way);
-			else w.ecs.despawn(way());
+			if (full) fill(w, () => w.ecs.spawnBundle(...wide(w)));
 			const e = w.ecs.spawnBundle(w.T);
 			w.ecs.removeComponent(e, w.T);
 			const run = flush(w, (ctx) => ctx.commands.add(e, w.S({ x: 1 }), ...wide(w)));
@@ -434,6 +429,35 @@ describe("a queued spawn that is refused", () => {
 		const w = build(after);
 		expect(refusal(act(w).run)).toBeNull();
 		expect(w.ecs.snapshots.stateHash()).toBe(meter.ecs.snapshots.stateHash());
+	});
+
+	// contract: DEFER-11
+	it.each([
+		["a new archetype", false],
+		["a full archetype", true]
+	])("removes of one entity land together, with %s", (_, full) => {
+		const act = (w: World) => {
+			if (full) fill(w, () => w.ecs.spawnBundle(w.C(at)));
+			const e = w.ecs.spawn(w.ecs.template(...wide(w), w.S({ x: 1 })));
+			const run = flush(w, ({ commands }) => commands.remove(e, w.S).remove(e, w.A).remove(e, w.B));
+			return { e, run };
+		};
+		const meter = build(ROOMY);
+		const call = act(meter);
+		const before = used(meter);
+		call.run();
+		const after = used(meter);
+		expect(after).toBeGreaterThan(before);
+		for (let limit = after - 1; limit >= before; limit -= 8) {
+			const w = build(limit);
+			const { e, run } = act(w);
+			const was = state(w);
+			expect(refusal(run)).toBe(ECS_ERROR.STORE_CAP_EXCEEDED);
+			expect(state(w), `limit ${limit} of ${before} to ${after}`).toEqual(was);
+			for (const def of [w.A, w.B, w.C]) expect(w.ecs.hasComponent(e, def)).toBe(true);
+			expect(w.ecs.hasSparse(e, w.S)).toBe(true);
+		}
+		expect(refusal(act(build(after)).run)).toBeNull();
 	});
 
 	it("SAFE-133: the commands before the refused one land, and no part of it", () => {
@@ -511,7 +535,7 @@ describe("a batch call that cannot move disabled entities", () => {
 });
 
 describe("a call that was taken", () => {
-	// contract: STORE-15
+	// contract: STORE-14, STORE-15, STORE-16, ROW-6
 	it("keeps every entity when the store moves as a whole for rows, slots and an archetype", () => {
 		const w = build(ROOMY, WORN);
 		const { ecs, A, B } = w;

@@ -35,7 +35,8 @@ function rng(seed: number): () => number {
 	};
 }
 
-function randomWorld(seed: number, n = 200) {
+/** `spare` entities with nothing in the query make a walk over the slots cost too much. */
+function randomWorld(seed: number, n = 200, spare = 0) {
 	const r = rng(seed);
 	const ecs = new ECS();
 	const Pos = ecs.registerComponent({ x: "f64" });
@@ -63,14 +64,21 @@ function randomWorld(seed: number, n = 200) {
 		else if (roll < 0.2 && ecs.hasComponent(e, Pos)) ecs.disable(e);
 		else if (roll < 0.25) ecs.removeComponent(e, A);
 	}
+	const Elsewhere = ecs.registerTag();
+	if (spare > 0) ecs.spawnMany(ecs.template(Elsewhere), spare);
 	return { ecs, Pos, Tag, Other, A, B, C };
 }
+
+const ORDERS = [
+	["by slot", 0],
+	["from the members", 100_000]
+] as const;
 
 describe("forEachIds", () => {
 	// contract: SPARSE-6
 	it("gives the entities of forEachEntity in the same order, across random worlds", () => {
 		for (let seed = 1; seed <= 40; seed++) {
-			const { ecs, Pos, Tag, Other, A, B, C } = randomWorld(seed);
+			const { ecs, Pos, Tag, Other, A, B, C } = randomWorld(seed, 200, seed % 4 < 2 ? 10_000 : 0);
 			const queries = [
 				ecs.query().and(A),
 				ecs.query().and(A, B),
@@ -92,12 +100,14 @@ describe("forEachIds", () => {
 		}
 	});
 
-	it("splits a long match into runs and keeps the order", () => {
-		const { ecs, Pos, A, B, C } = randomWorld(3, 6000);
+	// contract: SPARSE-9
+	it.each(ORDERS)("splits a long match into runs and keeps the order: %s", (_, spare) => {
+		const { ecs, Pos, A, B, C } = randomWorld(3, 6000, spare);
 		for (const q of [ecs.query().and(A, B), ecs.query(Pos).not(C)]) {
 			const counts: number[] = [];
 			const got = walkBatch(q, counts);
 			expect(got).toEqual(walk(q));
+			expect(new Set(got).size).toBe(got.length);
 			expect(counts.length).toBeGreaterThan(1);
 			for (const c of counts) expect(c).toBeGreaterThan(0);
 		}
@@ -110,17 +120,21 @@ describe("forEachIds", () => {
 		const Q = ecs.registerTag({ storage: "sparse" });
 		const R = ecs.registerTag({ storage: "sparse" });
 		const ids = Array.from({ length: 4 }, () => ecs.spawn());
+		for (let i = 0; i < 200; i++) ecs.spawn();
 		// The same members in different orders, so the driver sets the order.
 		for (const i of [0, 1, 2, 3]) ecs.addComponent(ids[i], P);
 		for (const i of [3, 2, 1, 0]) ecs.addComponent(ids[i], Q);
 		for (const i of [2, 0, 3, 1]) ecs.addComponent(ids[i], R);
-		for (const q of [
-			ecs.query().and(P, Q),
-			ecs.query().and(Q, P),
-			ecs.query().and(R, P, Q),
-			ecs.query().and(Q, R, P)
-		])
-			expect(walkBatch(q)).toEqual(walk(q));
+		for (const [q, order] of [
+			[ecs.query().and(P, Q), [0, 1, 2, 3]],
+			[ecs.query().and(Q, P), [3, 2, 1, 0]],
+			[ecs.query().and(R, P, Q), [2, 0, 3, 1]],
+			[ecs.query().and(Q, R, P), [3, 2, 1, 0]]
+		] as const) {
+			const want = order.map((i) => ids[i]);
+			expect(walk(q)).toEqual(want);
+			expect(walkBatch(q)).toEqual(want);
+		}
 	});
 
 	it("gives no call for an empty match", () => {
@@ -141,8 +155,8 @@ describe("forEachIds", () => {
 	});
 
 	// contract: SPARSE-7
-	it("keeps the outer run intact through a nested walk", () => {
-		const { ecs, Pos, A, B, C } = randomWorld(8, 3000);
+	it.each(ORDERS)("keeps the outer run intact through a nested walk: %s", (_, spare) => {
+		const { ecs, Pos, A, B, C } = randomWorld(8, 3000, spare);
 		const outer = ecs.query().and(A, B);
 		const inner = ecs.query(Pos).and(C);
 		const innerWant = walk(inner);
@@ -157,8 +171,8 @@ describe("forEachIds", () => {
 	});
 
 	// contract: SPARSE-5
-	it("releases its buffer when the callback throws", () => {
-		const { ecs, A, B, C } = randomWorld(5, 3000);
+	it.each(ORDERS)("releases its buffer when the callback throws: %s", (_, spare) => {
+		const { ecs, A, B, C } = randomWorld(5, 3000, spare);
 		const q = ecs.query().and(A, B);
 		const want = walk(q);
 		expect(() =>
@@ -190,9 +204,24 @@ describe("the buffer of a run of ids", () => {
 				buffers.push(ids);
 				if (bad) throw new Error("boom");
 			});
-		expect(run(true)).toThrow("boom");
-		expect(run(true)).toThrow("boom");
+		let throws = false;
+		const bad = q.where({
+			name: "throws",
+			matches: () => {
+				if (throws) throw new Error("boom");
+				return true;
+			}
+		});
+		// The list is there, so only the walk of firstEntity asks again.
+		bad.nonEmptyArchs();
+		throws = true;
+		for (let i = 0; i < 2; i++) {
+			expect(run(true)).toThrow("boom");
+			expect(() => q.forEachEntity(() => run(true)())).toThrow("boom");
+			expect(() => bad.firstEntity()).toThrow("boom");
+		}
 		run(false)();
-		expect(new Set(buffers).size).toBe(1);
+		run(false)();
+		expect(buffers[buffers.length - 1]).toBe(buffers[0]);
 	});
 });

@@ -213,8 +213,8 @@ RESTORE-13:
       			scheduling();
     to: ""
   - file: src/plugins/snapshots/transaction.ts
-    from: host.regionBytes().map((bytes) => bytes.slice());
-    to: host.regionBytes();
+    from: regions[i] = keepPrefix(regions[i], live[i], live[i].length);
+    to: regions[i] = live[i];
   - file: src/plugins/snapshots/transaction.ts
     from: for (const [storage, bytes] of storages) attempt(() => storage.restore!(bytes));
     to: ""
@@ -225,8 +225,8 @@ RESTORE-13:
     from: allocator.restoreHostState(free, aliveCount);
     to: allocator.restoreHostState(free.reverse(), aliveCount);
   - file: src/plugins/snapshots/transaction.ts
-    from: host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
-    to: void regions;
+    from: host.regionBytes().forEach((bytes, i) => putPrefix(bytes, regions[i], bytes.length));
+    to: ""
   - file: src/plugins/snapshots/transaction.ts
     from: Object.assign(host.frameClock(), clock);
     to: ""
@@ -268,3 +268,71 @@ RESTORE-17:
     from: |
       	need(archCount * 3 * U32);
     to: ""
+RESTORE-18:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      	public clearRows(): void {
+      		this.stampRowsMoved();
+    to: "\tpublic clearRows(): void {"
+  - file: src/core/ecs/archetype.ts
+    from: return save.rowsTick === this.rowsTick && save.bufs.length === this._widthBufs.length;
+    to: return save.rowsTick === this.rowsTick;
+  - file: src/core/ecs/sparse_store.ts
+    from: save.left.length = 0;
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: if (stayed && save.ticks[i] === tick) continue;
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: if (stayed && save.ticks[i] === tick) continue;
+    to: if (stayed) continue;
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      		if (!stayed) {
+      			save.length = n;
+    to: |-
+      		if (n >= 0) {
+      			save.length = n;
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this._stayed(save)) return save;
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: if (!placed) {
+    to: if (archCount > 0) {
+  - file: src/plugins/snapshots/transaction.ts
+    from: if (this._rows[i]?.rowsTick !== archs[i].rowsTick) placed = false;
+    to: ""
+RESTORE-19:
+  - file: src/plugins/relations/link_sets.ts
+    from: if (this._recording) for (const key of this._sets.keys()) this._record(key);
+    to: ""
+  - file: src/plugins/relations/link_sets.ts
+    from: if (this._before.has(key)) return;
+    to: ""
+  - file: src/plugins/relations/link_sets.ts
+    from: this._recording = true;
+    to: ""
+  - file: src/plugins/relations/link_sets.ts
+    from: this._sets.set(key, new Set(members));
+    to: ""
+  - file: src/plugins/relations/link_sets.ts
+    from: |-
+      				this._sets.delete(key);
+      				continue;
+    to: "\t\t\t\tcontinue;"
+  - file: src/plugins/relations/link_sets.ts
+    from: |-
+      	public endRecord(): void {
+      		this._recording = false;
+      		this._before.clear();
+    to: |-
+      	public endRecord(): void {
+      		this._recording = false;
+  - file: src/plugins/relations/relation_store.ts
+    from: this._reverse.undo((tgt) => this._mark(tgt));
+    to: this._reverse.undo();
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      		super.undoRecord();
+      		this._forward.undo();
+    to: "\t\tsuper.undoRecord();"

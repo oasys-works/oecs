@@ -725,6 +725,33 @@ const later = (rand, author) => [
 	{ op: "fill", left: Math.floor(rand() * 300) }
 ];
 
+/** One flush where several commands for one entity move the store, and the single ones behind them
+ * go to an archetype that is there already. */
+function moveInFlush(rand, author) {
+	const names = [...DENSE].sort(() => rand() - 0.5);
+	const [kind, more] = [names.slice(0, 2), names[2]];
+	const adds = rand() < 0.5;
+	const parts = (list) => list.map((name) => [name, author.plain(name)]);
+	const one = (key) =>
+		adds
+			? { op: "add", key, parts: parts([more]), now: false }
+			: { op: "drop", key, names: [kind[0]], now: false };
+	const key = author.next;
+	const all = [kind, names.slice(0, 5)].map((list, i) => {
+		const op = { op: "many", key: author.next, count: i === 0 ? 4 : 1, parts: parts(list) };
+		author.next += op.count;
+		return op;
+	});
+	const many = pick(rand, [1, 3]);
+	const wide = adds
+		? { op: "add", key, parts: parts(names.slice(3, 3 + many)), now: false }
+		: { op: "drop", key: key + 4, names: names.slice(1, 1 + many), now: false };
+	const look = { op: "look" };
+	const fill = { op: "fill", left: -1 - Math.floor(rand() * 40) };
+	const script = [...all, one(key + 1), look, fill, wide, one(key + 2), one(key + 3), look];
+	return script.filter((op) => ["look", "fill"].includes(op.op) || author.facts.apply(op) !== null);
+}
+
 function movedCase(seed) {
 	const rand = rng((Math.imul(seed, 0x9e3779b1) ^ 0x2545f491) >>> 0);
 	const names = [...ENGINE_PLACES, ...GIVEN_PLACES];
@@ -754,6 +781,7 @@ function movedCase(seed) {
 	const script = [];
 	for (let i = 0; i < 8; i++) {
 		script.push(...author.run(1, 6));
+		if (rand() < 0.2) script.push(...moveInFlush(rand, author));
 		if (rand() > 0.4) continue;
 		const into = pick(rand, ["same", "new", "later", "later"]);
 		script.push(
@@ -1243,7 +1271,7 @@ const wornCase = (seed) => ({
 	room: 400 * seed
 });
 
-/** A slot retires after its last generation, and the index has no room to grow. */
+/** Each slot is used up at some point, and the index has no room to grow. */
 function runWorn(lib, made, stats) {
 	const { ecs, P, live, look, refusal, end } = crowd(lib, made, stats);
 	const old = [];

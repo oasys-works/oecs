@@ -142,15 +142,34 @@ export function frameWorldSnapshot(
 	order: Uint8Array = new Uint8Array(0),
 	events: Uint8Array = new Uint8Array(0)
 ): Uint8Array {
+	return frameWithDense(
+		(allocate, at) => new Uint8Array(allocate(at + dense.length)).set(dense, at),
+		[sparse, host, storage, order, events]
+	);
+}
+
+export type DenseWriter = (allocate: (end: number) => ArrayBuffer, at: number) => void;
+
+// contract: SAVE-6
+export function frameWithDense(
+	writeDense: DenseWriter,
+	sections: readonly Uint8Array[]
+): Uint8Array {
 	const header = U32 * 8;
-	const sections = [dense, sparse, host, storage, order, events];
-	const out = new Uint8Array(sections.reduce((sum, { length }) => sum + length, header));
+	const rest = sections.reduce((sum, { length }) => sum + length, 0);
+	let out = new Uint8Array(0);
+	let at = header;
+	writeDense((end) => {
+		at = end;
+		out = new Uint8Array(end + rest);
+		return out.buffer as ArrayBuffer;
+	}, header);
 	const view = new DataView(out.buffer);
 	view.setUint32(0, WORLD_SNAPSHOT_MAGIC, true);
 	view.setUint32(4, ECS_SNAPSHOT_VERSION, true);
-	let at = header;
+	view.setUint32(8, at - header, true);
 	sections.forEach((section, i) => {
-		view.setUint32(8 + i * U32, section.length, true);
+		view.setUint32(12 + i * U32, section.length, true);
 		out.set(section, at);
 		at += section.length;
 	});
@@ -162,6 +181,7 @@ export const CLOCKLESS_ECS_SNAPSHOT_VERSION = 2;
 export const ORDERLESS_ECS_SNAPSHOT_VERSION = 3;
 export const EVENTLESS_ECS_SNAPSHOT_VERSION = 4;
 export const STEPLESS_ECS_SNAPSHOT_VERSION = 5;
+export const ROOMY_ECS_SNAPSHOT_VERSION = 6;
 
 export interface WorldSnapshotSections {
 	readonly dense: Uint8Array;
@@ -194,6 +214,7 @@ export function unframeWorldSnapshot(bytes: Uint8Array): WorldSnapshotSections {
 	const version = view.getUint32(4, true);
 	if (
 		version !== ECS_SNAPSHOT_VERSION &&
+		version !== ROOMY_ECS_SNAPSHOT_VERSION &&
 		version !== STEPLESS_ECS_SNAPSHOT_VERSION &&
 		version !== EVENTLESS_ECS_SNAPSHOT_VERSION &&
 		version !== ORDERLESS_ECS_SNAPSHOT_VERSION &&

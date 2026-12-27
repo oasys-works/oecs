@@ -15,7 +15,7 @@
  *   2. Total backing `byteLength` ratchets to peak concurrency and never grows
  *      again, no per-cycle creep keyed to *cumulative* creates.
  *   3. `entityHighWater` stays flat under steady-state churn because freed slots
- *      recycle, and advances only when a slot's generation legitimately retires.
+ *      recycle, and advances only when a slot is worn.
  *
  * `entityHighWater` is read through the store's entity-index region `length`
  * header, exactly the field `Store.createEntity` mirrors the private counter
@@ -26,7 +26,7 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { Store } from "../../store";
-import { getEntityIndex, MAX_LIVE_GENERATION, type EntityID } from "../../entity";
+import { FIRST_WORN_GENERATION, getEntityIndex, type EntityID } from "../../entity";
 import { INITIAL_GENERATION } from "../../utils/constants";
 import { entityIndexLength } from "../../../store";
 
@@ -130,7 +130,7 @@ describe("Lifecycle and duration soak", () => {
 	});
 
 	// contract: ENTITY-6
-	it("high-water stays flat across a slot's live generations, then advances by exactly one when the slot retires", () => {
+	it("high-water stays flat while a slot gives ids, then advances by exactly one when the slot is worn", () => {
 		// Immediate-destroy Store so the slot recycles without a flush round.
 		const store = new Store();
 
@@ -138,17 +138,16 @@ describe("Lifecycle and duration soak", () => {
 		expect(getEntityIndex(id)).toBe(0);
 		expect(highWater(store)).toBe(1);
 
-		// Cycle slot 0 through every live generation. Each destroy+recreate reuses
-		// the freed index, so the high-water never moves.
-		for (let g = INITIAL_GENERATION; g < MAX_LIVE_GENERATION; g++) {
+		// Cycle slot 0 through every generation whose id is below 2^30. Each
+		// destroy+recreate reuses the freed index, so the high-water never moves.
+		for (let g = INITIAL_GENERATION; g < FIRST_WORN_GENERATION - 1; g++) {
 			store.destroyEntity(id);
 			id = store.createEntity();
 			expect(getEntityIndex(id)).toBe(0);
 			expect(highWater(store)).toBe(1);
 		}
 
-		// Slot 0 now holds MAX_LIVE_GENERATION. The next destroy exhausts its
-		// counter and retires the slot instead of recycling it, so the
+		// The next id of slot 0 is 2^30 or more, so the slot waits, and the
 		// following allocation must take a fresh slot and bump the high-water.
 		store.destroyEntity(id);
 		const next = store.createEntity();

@@ -59,9 +59,6 @@ ROW-3:
     from: if (!viewIsComplete) completeView(arch);
     to: ""
   - file: src/core/ecs/query.ts
-    from: if (this.includesDisabled) return this._archetypes.map(allRowsOf);
-    to: ""
-  - file: src/core/ecs/query.ts
     from: |-
       ontract: ROW-3
       					view.arch = all ? allRowsOf(arch) : arch;
@@ -91,6 +88,10 @@ ROW-3:
       						try {
       								cb(arch);
       							} finally {
+  - file: src/core/ecs/query.ts
+    from: |-
+      if (this.includesDisabled) return this._matched.archetypes.map(allRowsOf);
+    to: ""
 ROW-4:
   - file: src/core/ecs/archetype.ts
     from: srcRow >= src.enabledCount, tick, entityRows)
@@ -109,9 +110,20 @@ ROW-4:
     to: entityIndex, false)
   - file: src/core/ecs/store.ts
     from: |-
+      		if (!placed) {
       			// contract: ROW-4
       			const disabled = srcRow === UNPLACED_DISABLED;
     to: |-
+      		if (!placed) {
+      			// contract: ROW-4
+      			const disabled = false;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (srcRow < 0) {
+      			// contract: ROW-4
+      			const disabled = srcRow === UNPLACED_DISABLED;
+    to: |-
+      		if (srcRow < 0) {
       			// contract: ROW-4
       			const disabled = false;
 ROW-5:

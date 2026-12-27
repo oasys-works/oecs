@@ -292,20 +292,24 @@ describe("addComponents composite-add edge cache", () => {
 	});
 });
 
-describe("addComponents never takes the archetype of another list", () => {
+describe.each(["addComponents", "a run of queued adds"])("%s", (how) => {
 	const world = () => {
 		const ecs = new ECS();
 		const defs = Array.from({ length: 12 }, () => ecs.registerTag());
 		const held = (list: readonly number[]) => {
 			const e = ecs.spawn();
-			ecs.addComponents(e, ...list.map((i) => defs[i]));
+			if (how === "addComponents") ecs.addComponents(e, ...list.map((i) => defs[i]));
+			else {
+				for (const i of list) ecs["_store"].addComponentDeferred(e, defs[i], {});
+				ecs["_store"].flushStructural();
+			}
 			return defs.flatMap((def, i) => (ecs.hasComponent(e, def) ? [i] : []));
 		};
 		return held;
 	};
 
 	// contract: ARCH-7
-	it("for every two components, in both orders", () => {
+	it("never takes the archetype of another list, for every two components, in both orders", () => {
 		const held = world();
 		for (let a = 0; a < 12; a++)
 			for (let b = 0; b < 12; b++)
@@ -313,7 +317,7 @@ describe("addComponents never takes the archetype of another list", () => {
 	});
 
 	// contract: ARCH-7
-	it("for long lists that differ in the last component alone", () => {
+	it("never takes the archetype of another list, for long lists that differ in the last component alone", () => {
 		const held = world();
 		for (let last = 9; last < 12; last++) {
 			const list = [0, 1, 2, 3, 4, 5, 6, 7, 8, last];

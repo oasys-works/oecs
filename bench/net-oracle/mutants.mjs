@@ -260,11 +260,9 @@ const MUTANTS = [
 		id: "relation-reverse-leak",
 		what: "exclusive-relation replace leaves the old reverse-index entry behind",
 		find: `  _unlinkReverse(tgt, src) {
-    const set = this._reverse.get(tgt);
-    if (set === void 0) return;`,
+    this._reverse.delete(tgt, src);`,
 		to: `  _unlinkReverse(tgt, src) {
-    const set = this._reverse.get(tgt);
-    if (set !== void 0) return;`
+    if (this._reverse.of(tgt).size === 0) this._reverse.delete(tgt, src);`
 	},
 	{
 		id: "observer-drop-remove",
@@ -295,15 +293,14 @@ const MUTANTS = [
 	{
 		id: "target-mark-never-set",
 		what: "a link does not mark its target, so a despawn skips the cleanup",
-		find: `      if (this._marks !== null) this._marks.set(getEntityIndex(tgt));`,
-		to: `      if (this._marks !== null && false) this._marks.set(getEntityIndex(tgt));`
+		find: `    if (this._reverse.add(tgt, src)) this._mark(tgt);`,
+		to: `    this._reverse.add(tgt, src);`
 	},
 	{
 		id: "multi-forward-set-keeps-dead",
 		what: "a multi relation's forward target set keeps a target that was unlinked",
-		find: `    set.delete(tgt);
-    this._unlinkReverse(tgt, src);`,
-		to: "    this._unlinkReverse(tgt, src);"
+		find: `    const emptied = this._forward.delete(idx, tgt);`,
+		to: `    const emptied = false;`
 	},
 	{
 		id: "multi-targetsof-unsorted",
@@ -318,19 +315,19 @@ const MUTANTS = [
 	{
 		id: "compact-undercounts",
 		what: "compact() reclaims the dead keys but reports zero",
-		find: `        this._reverse.delete(tgt);
+		find: `        this._reverse.drop(tgt);
         dropped++;`,
-		to: `        this._reverse.delete(tgt);`
+		to: `        this._reverse.drop(tgt);`
 	},
 	{
 		id: "compact-drops-live-keys",
 		what: "compact() prunes reverse entries for live targets too",
 		find: `      if (!isAlive(unsafeCast(tgt))) {
-        this._reverse.delete(tgt);
+        this._reverse.drop(tgt);
         dropped++;
       }`,
 		to: `      {
-        this._reverse.delete(tgt);
+        this._reverse.drop(tgt);
         dropped++;
       }`
 	},
@@ -439,9 +436,7 @@ const MUTANTS = [
 	{
 		id: "sparse-cursor-at-does-not-stamp",
 		what: "the mutable sparse cursor does not stamp the row tick on at()",
-		find: `    const t = plane.ticks;
-    if (t !== null) {
-      const now = clock.changeTick;
+		find: `    if (t !== null) {
       t[index] = now;
       plane.changedTick = now;
     }
@@ -490,9 +485,9 @@ const MUTANTS = [
 		// exclusive one, so the test below selects the exclusive ports of the net.
 		id: "clear-leaves-dead-reverse-key",
 		what: 'the "clear" policy clears the forward link and leaves the reverse key of the dead target',
-		find: `    this._reverse.delete(tgt);
+		find: `    const set = this._reverse.drop(tgt);
     if (set.size === 1) {`,
-		to: `    if (this._forward !== void 0) this._reverse.delete(tgt);
+		to: `    const set = this._forward !== void 0 ? this._reverse.drop(tgt) : this._reverse.of(tgt);
     if (set.size === 1) {`
 	},
 
@@ -503,8 +498,9 @@ const MUTANTS = [
 		// walk at `maxDepth` 1 and 2 with the model.
 		id: "hierarchy-ignores-maxdepth",
 		what: "a hierarchy walk keeps the entities that are deeper than maxDepth",
-		find: `      if (d > maxDepth) continue;`,
-		to: `      if (d > maxDepth && false) continue;`
+		find: `const size = d > maxDepth ? 0 : starts[d];`,
+		to: `const size = starts[d];
+      maxDepth = Infinity;`
 	},
 
 	// ── the events, and the host write seam ─────────────────────────────────
@@ -979,36 +975,33 @@ const MUTANTS = [
     if (ticks !== void 0) ticks.fill(tick, 0, count);`
 	},
 	{
-		// The split of the rows lives inside the worker. Each worker takes the half
-		// open range that its index and the worker count give. The ranges of the
-		// workers then cover the enabled rows one time. This mutant makes each range
-		// end one row early, so the row at each boundary is done by no worker.
+		// The workers claim chunks of the enabled rows. The chunks cover each row one
+		// time. With this mutant, no worker does the last row of a chunk.
 		//
 		// `worker-entry.mjs` is what makes this reachable. It starts the loop from
 		// the bundle the host loaded, where `src/worker.ts` starts it from the
 		// sources of the tree.
 		id: "split-end-short-by-one",
-		what: "each worker's row range ends one row early, so a row at each boundary is skipped",
-		find: `      const end = Math.floor(rows * (index + 1) / count);`,
-		to: `      const end = Math.floor(rows * (index + 1) / count) - 1;`
+		by: "pools:uneven",
+		what: "each chunk ends one row early, so a row at the end of each chunk is skipped",
+		find: `runRows(kernel, bound[b], row - first, end)`,
+		to: `runRows(kernel, bound[b], row - first, end - 1)`
 	},
 	{
-		// The other direction. Every worker after the first begins one row below its
-		// own range. The row at each boundary is then done two times. The age of that
-		// agent runs ahead of the model, where the mutant above leaves it behind.
+		// The other direction. Two chunks share a row, so a worker does it two times.
 		id: "split-begin-overlaps",
-		what: "each worker after the first begins one row early, so a row is done two times",
-		find: `      const begin = Math.floor(rows * index / count);`,
-		to: `      const begin = Math.floor(rows * index / count) - (index > 0 ? 1 : 0);`
+		by: "pools:uneven",
+		what: "a claim moves the next row one row less than its chunk, so a row is done two times",
+		find: `let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk);`,
+		to: `let row = Atomics.add(ctl, CTL_NEXT_ROW, Math.max(1, chunk - 1));`
 	},
 	{
-		// The tail alone. Each range but the last is correct, and the last worker
-		// stops one row short of the enabled count. A split that a test drove with
-		// one worker would still be correct, and the arm runs two.
+		// The tail alone. Each chunk but the last one is correct.
 		id: "split-last-worker-stops-short",
-		what: "the last worker stops one row short of the tail",
-		find: `      const end = Math.floor(rows * (index + 1) / count);`,
-		to: `      const end = index === count - 1 ? Math.max(0, rows - 1) : Math.floor(rows * (index + 1) / count);`
+		by: "pools:uneven",
+		what: "the last chunk stops one row short of the tail",
+		find: `const stop = Math.min(total, row + chunk);`,
+		to: `const stop = Math.min(total - 1, row + chunk);`
 	},
 	// ── the storage seam ─────────────────────────────────────────────────────
 	{
@@ -1184,21 +1177,21 @@ const MUTANTS = [
 		id: "the-rollback-keeps-the-rows",
 		what: "a rollback leaves the rows of each archetype as the failed frame left them",
 		first: "transact",
-		find: `      for (let i = 0; i < live.length; i++) live[i].loadRows(void 0);
+		find: `      for (let i = 0; i < live2.length; i++) live2[i].loadRows(void 0);
       const moved = host.shrinkColumns(this._rowCapacities);
-      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`,
+      for (let i = 0; i < archCount; i++) live2[i].loadRows(this._rows[i]);`,
 		to: `      const moved = false;
-      for (let i = archCount; i < live.length; i++) live[i].loadRows(void 0);`
+      for (let i = archCount; i < live2.length; i++) live2[i].loadRows(void 0);`
 	},
 	{
 		id: "the-rollback-keeps-a-new-archetype-full",
 		what: "a rollback leaves the rows in an archetype that the failed frame made",
 		first: "transact",
-		find: `      for (let i = 0; i < live.length; i++) live[i].loadRows(void 0);
+		find: `      for (let i = 0; i < live2.length; i++) live2[i].loadRows(void 0);
       const moved = host.shrinkColumns(this._rowCapacities);
-      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`,
+      for (let i = 0; i < archCount; i++) live2[i].loadRows(this._rows[i]);`,
 		to: `      const moved = false;
-      for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);`
+      for (let i = 0; i < archCount; i++) live2[i].loadRows(this._rows[i]);`
 	},
 	{
 		id: "the-rollback-drops-the-archetype-ticks",
@@ -1229,12 +1222,25 @@ const MUTANTS = [
 		to: `        void sparseCount;`
 	},
 	{
-		id: "the-rollback-skips-the-reverse-index",
-		what: "a rollback does not build the reverse index of an exclusive relation",
+		id: "the-copy-of-a-column-is-never-renewed",
+		what: "a transaction copies a column once, and rolls back to that old copy",
 		first: "transact",
-		find: `        rels[r].rebuildReverse(createId);
-        rels[r].applySourceOrder(sources[r]);`,
-		to: `        void rels;`
+		find: `      if (stayed && save.ticks[i] === tick) continue;`,
+		to: `      if (stayed) continue;`
+	},
+	{
+		id: "a-hierarchy-keeps-its-order-after-a-link",
+		what: "a hierarchy query keeps its order when a link of the relation changed",
+		first: "queries",
+		find: `kept.linkTick !== store.stateTick || `,
+		to: ``
+	},
+	{
+		id: "the-rollback-skips-the-reverse-index",
+		what: "a rollback does not put back the reverse index of a relation",
+		first: "transact",
+		find: `    this._reverse.undo((tgt) => this._mark(tgt));`,
+		to: `    void this._reverse;`
 	},
 	{
 		id: "the-rollback-keeps-the-change-records",
@@ -1355,15 +1361,15 @@ const MUTANTS = [
 		id: "the-hash-folds-an-empty-archetype",
 		what: "`stateHash` counts an archetype that holds no entity",
 		first: "transact",
-		find: `      if (len === 0) continue;`,
+		find: `      if (arch.length === 0) continue;`,
 		to: `      void 0;`
 	},
 	{
 		id: "a-query-holds-archetypes-by-birth",
 		what: "a query puts a new archetype behind the others, and not in canonical order",
 		first: "histories",
-		find: `insertCanonical(rq.result, archetype);`,
-		to: `rq.result.push(archetype);`
+		find: `insertCanonical(matched.archetypes, archetype);`,
+		to: `matched.archetypes.push(archetype);`
 	},
 	{
 		id: "the-hash-folds-the-archetype-id",
@@ -1535,11 +1541,16 @@ const MUTANTS = [
 	},
 	{
 		id: "a-second-run-starts-one-late",
+		by: "queries:where",
 		what: "`forEachIds` skips one entity between two runs of ids",
 		first: "queries",
-		find: `buf, i);
+		find: `        buf.length,
+        i
+      );
       i = this._runNext;`,
-		to: `buf, i);
+		to: `        buf.length,
+        i
+      );
       i = this._runNext + 1;`
 	},
 	{
@@ -1558,24 +1569,33 @@ const MUTANTS = [
 	},
 	{
 		id: "a-run-from-the-archetypes-forgets-a-term",
+		by: "queries:where",
 		what: "`forEachIds` from the archetypes never tests the first sparse term",
 		first: "queries",
-		find: `this._fillSparseRun(settled, first, first, rest, filter, buf, i)`,
-		to: `this._fillSparseRun(settled, first, null, rest, filter, buf, i)`
+		find: `          rows,
+          first,
+          first,`,
+		to: `          rows,
+          first,
+          null,`
 	},
 	{
 		id: "a-walk-starts-from-the-archetypes-without-the-bare-entities",
+		by: "queries:where",
 		what: "a query that finds entities with no dense component starts from the archetypes, which hold none of them",
 		first: "queries",
-		find: `if (filter.admits(this._emptyArchetype())) return -1;`,
+		find: `    if (filter.admits(this._emptyArchetype())) return side;
+`,
 		to: ``
 	},
 	{
 		id: "a-nested-run-shares-its-buffer",
+		by: "queries:nested",
 		what: "a `forEachIds` inside another one writes over the ids of the outer run",
 		first: "queries",
-		find: `    this._batchDepth = depth + 1;`,
-		to: `    this._batchDepth = depth;`
+		find: `return this._batchBufs[this._batchDepth++] ??= new Uint32Array(SPARSE_BATCH);`,
+		to: `this._batchDepth++;
+    return this._batchBufs[0] ??= new Uint32Array(SPARSE_BATCH);`
 	},
 	{
 		id: "a-related-walk-ignores-or",
@@ -1599,10 +1619,8 @@ const MUTANTS = [
 		id: "a-hierarchy-band-has-no-order",
 		what: "the entities of one depth come in the order of the walk, not by index",
 		first: "queries",
-		find: `radixSortByIndex(
-      matched,`,
-		to: `radixSortByIndex(
-      matched.slice(),`
+		find: `    if (!rising) {`,
+		to: `    if (false) {`
 	},
 	{
 		id: "a-dead-parent-adds-a-level",
@@ -1878,6 +1896,7 @@ const MUTANTS = [
 		what: "`disable` ignores an entity that has no component",
 		first: "entities",
 		find: `      this._emptyArchetype().holdsUnplacedDisabled = true;
+      this._emptyArchetype().stampRowsMoved();
       return;`,
 		to: `      this._entityRows[index] = row;
       return;`
@@ -1962,8 +1981,10 @@ const MUTANTS = [
 		first: "changes",
 		what: "an entity that changes its archetype does not make the new one changed",
 		find: `    for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+    this.stampRowsMoved();
     this.length++;`,
-		to: `    this.length++;`
+		to: `    this.stampRowsMoved();
+    this.length++;`
 	},
 	{
 		id: "a-template-spawn-does-not-stamp",
@@ -1981,8 +2002,10 @@ const MUTANTS = [
 		find: `    for (let i = 0; i < ids.length; i++) {
       this.changedTick[ids[i]] = tick;
     }
+    this.stampRowsMoved();
     this.length += count;`,
-		to: `    this.length += count;`
+		to: `    this.stampRowsMoved();
+    this.length += count;`
 	},
 	{
 		id: "a-batch-move-drops-the-row-ticks",
@@ -2412,15 +2435,19 @@ const MUTANTS = [
 		id: "a-despawn-keeps-an-empty-archetype",
 		first: "changes",
 		what: "a query visits an archetype that a despawn left with disabled rows only",
-		find: `    if (arch.enabledCount === 0) this.queryDirtyEpoch++;`,
-		to: `    if (arch.length === 0) this.queryDirtyEpoch++;`
+		find: `    this._rowCountsDirty = true;
+    if (arch.enabledCount === 0) staleQueryLists(arch);`,
+		to: `    this._rowCountsDirty = true;
+    if (arch.length === 0) staleQueryLists(arch);`
 	},
 	{
 		id: "a-queued-despawn-keeps-an-empty-archetype",
 		first: "changes",
 		what: "a query visits an archetype that a queued despawn left with disabled rows only",
-		find: `if (arch.enabledCount === 0) crossed = true;`,
-		to: `if (arch.length === 0) crossed = true;`
+		find: `        removedRow = true;
+        if (arch.enabledCount === 0) staleQueryLists(arch);`,
+		to: `        removedRow = true;
+        if (arch.length === 0) staleQueryLists(arch);`
 	},
 	{
 		id: "an-observer-reads-the-callers-clock",
@@ -2972,8 +2999,8 @@ const MUTANTS = [
 		id: "a-worker-that-trusts-the-row-count",
 		by: "pools:late-crowd",
 		what: "a late worker takes a row count past the room of its old columns",
-		find: `      const rows = Math.min(readEnabledCount(buffer, bound[b].descriptorOff), bound[b].rowCapacity);`,
-		to: `      const rows = readEnabledCount(buffer, bound[b].descriptorOff);`
+		find: `arch.rows = Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity);`,
+		to: `arch.rows = readEnabledCount(buffer, arch.descriptorOff);`
 	},
 	{
 		id: "a-move-that-leaves-empty-columns",
@@ -3149,34 +3176,28 @@ const MUTANTS = [
 	{
 		id: "a-queued-spawn-that-asks-only-for-its-first-step",
 		by: "limits:aimed",
-		what: "a refused queued spawn keeps a new archetype when the archetype of its first component exists",
-		find: `    for (; end < addLen && addIds[end] === eid; end++) {
-      if (at === null) continue;`,
-		to: `    for (; end < addLen && addIds[end] === eid; end++) {
-      if (at === null || end > from) continue;`
+		what: "a run makes the archetype of its first component before the one of all, so a refused run keeps it",
+		find: `      const [id] = this._archGraph.getOrCreateFromMasks([mask], () => 1);
+      tgt = archs[id];`,
+		to: `      const first = src.mask.copyInto(new BitSet());
+      if (!isSparseDef(defs[from])) first.set(defs[from].id);
+      this._archGraph.getOrCreateFromMasks([first], () => 0);
+      const [id] = this._archGraph.getOrCreateFromMasks([mask], () => 1);
+      tgt = archs[id];`
 	},
 	{
 		id: "a-queued-spawn-that-makes-its-archetypes-one-by-one",
 		by: "limits:aimed",
 		what: "a queued spawn asks for one archetype at a time, so a refused one keeps the first ones",
-		find: `    if (at === null) {
-      const masks = this._masksOnTheWay(src, addDefs.slice(from, end));`,
-		to: `    if (false) {
-      const masks = this._masksOnTheWay(src, addDefs.slice(from, end));`
-	},
-	{
-		id: "adds-that-ask-for-archetypes-and-not-for-rows",
-		by: "limits:aimed",
-		what: "a queued add of two components lands in part when the second archetype has no free row",
-		find: `at = archs[next].isFull ? null : archs[next];`,
-		to: `at = archs[next];`
+		find: `if (nextId === eid && i + 1 < n) {`,
+		to: `if (false) {`
 	},
 	{
 		id: "only-a-queued-spawn-lands-whole",
 		by: "limits:aimed",
 		what: "a queued add to an entity that has components can land in part",
-		find: `if (nextId === eid && i >= reserved && i + 1 < n) {`,
-		to: `if (nextId === eid && i >= reserved && i + 1 < n && entArch[idx] === this._emptyArchetypeId) {`
+		find: `if (nextId === eid && i + 1 < n) {`,
+		to: `if (nextId === eid && i + 1 < n && entArch[idx] === this._emptyArchetypeId) {`
 	},
 	{
 		id: "the-sparse-part-of-a-remove-goes-first",
@@ -3237,12 +3258,12 @@ const MUTANTS = [
 		id: "a-reservation-that-keeps-the-old-archetypes",
 		by: "limits:moved",
 		what: "the adds of one entity go on with the old archetypes of the entities after their archetypes moved the store",
-		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		find: `        const end = this._flushAddRun(i, eid, idx, settled);
         entArch = this._entityArchetypes;
         entRow = this._entityRows;
         entGens = this._entityAllocator.generations;
 `,
-		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		to: `        const end = this._flushAddRun(i, eid, idx, settled);
         entRow = this._entityRows;
         entGens = this._entityAllocator.generations;
 `
@@ -3265,12 +3286,12 @@ const MUTANTS = [
 		id: "a-reservation-that-keeps-the-old-rows",
 		by: "limits:moved",
 		what: "the adds of one entity go on with the old rows of the entities after their archetypes moved the store",
-		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		find: `        const end = this._flushAddRun(i, eid, idx, settled);
         entArch = this._entityArchetypes;
         entRow = this._entityRows;
         entGens = this._entityAllocator.generations;
 `,
-		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		to: `        const end = this._flushAddRun(i, eid, idx, settled);
         entArch = this._entityArchetypes;
         entGens = this._entityAllocator.generations;
 `
@@ -3293,12 +3314,12 @@ const MUTANTS = [
 		id: "a-reservation-that-keeps-the-old-generations",
 		by: "limits:moved",
 		what: "the adds of one entity go on with the old generations of the entities after their archetypes moved the store",
-		find: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		find: `        const end = this._flushAddRun(i, eid, idx, settled);
         entArch = this._entityArchetypes;
         entRow = this._entityRows;
         entGens = this._entityAllocator.generations;
 `,
-		to: `        reserved = this._reserveAdds(i, archs[entArch[idx]]);
+		to: `        const end = this._flushAddRun(i, eid, idx, settled);
         entArch = this._entityArchetypes;
         entRow = this._entityRows;
 `
@@ -3400,22 +3421,16 @@ const MUTANTS = [
 	},
 	// one queued command, whole or not at all
 	{
-		id: "a-queued-add-with-no-room-for-its-rows",
-		by: "limits:aimed",
-		what: "a `commands.add` asks for its archetypes and not for their rows, so a refused one leaves a part",
-		find: `      this._archGraph.getOrCreateFromMasks(masks, () => 1);
-    }
-    return end;`,
-		to: `      this._archGraph.getOrCreateFromMasks(masks);
-    }
-    return end;`
-	},
-	{
 		id: "a-sparse-part-that-lands-first",
 		by: "limits:aimed",
 		what: "a refused `commands.add` leaves the sparse component that comes before the dense ones",
-		find: `if (nextId === eid && i >= reserved && i + 1 < n) {`,
-		to: `if (false) {`
+		find: `      if (isSparseDef(def)) continue;
+      dense++;`,
+		to: `      if (isSparseDef(def)) {
+        this._sparseStoreOf(def).setRowFrom(idx, values, addValues[end]);
+        continue;
+      }
+      dense++;`
 	},
 	// the systems that a world does not hold, or holds already
 	{
@@ -4627,10 +4642,8 @@ const MUTANTS = [
 		id: "a-hash-that-holds-the-events",
 		by: "events:hash",
 		what: "`stateHash` changes with the events that wait",
-		find: `this._assertDeterministic("stateHash()");
-    let h = FNV1A_OFFSET_BASIS2 | 0;`,
-		to: `this._assertDeterministic("stateHash()");
-    let h = (FNV1A_OFFSET_BASIS2 ^ (this._events === null ? 0 : this._events.devBufferedCount())) | 0;`
+		find: `digest.foldArchetypes(FNV1A_OFFSET_BASIS2 | 0,`,
+		to: `digest.foldArchetypes((FNV1A_OFFSET_BASIS2 ^ (this._events === null ? 0 : this._events.devBufferedCount())) | 0,`
 	},
 	{
 		id: "a-warning-that-never-comes",
@@ -5461,15 +5474,14 @@ const MUTANTS = [
 		id: "a-hash-without-the-ids-of-the-rows",
 		by: "hashes:twins",
 		what: "`stateHash` does not say which entity holds which row",
-		find: `      h = mixWords(h, arch.entityIds, len);
-`,
-		to: ``
+		find: `    let h = mixWord(digest, ids.hash);`,
+		to: `    let h = digest;`
 	},
 	{
 		id: "a-hash-without-the-slots",
 		by: "hashes:twins",
 		what: "`stateHash` leaves out the entities with no component and the free slots",
-		find: `    h = this._foldEntitySlots(h);
+		find: `    h = digest.foldSlots(h, this._entityAllocator);
 `,
 		to: ``
 	},
@@ -5477,7 +5489,7 @@ const MUTANTS = [
 		id: "a-hash-without-the-free-slots",
 		by: "hashes:twins",
 		what: "`stateHash` leaves out the order of the free slots",
-		find: `    for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
+		find: `  for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
 `,
 		to: ``
 	},
@@ -5485,7 +5497,7 @@ const MUTANTS = [
 		id: "a-hash-without-the-generations",
 		by: "hashes:twins",
 		what: "`stateHash` leaves out the generations",
-		find: `    for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
+		find: `  for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
 `,
 		to: ``
 	},
@@ -5656,10 +5668,11 @@ const MUTANTS = [
 	},
 	{
 		id: "a-kernel-with-a-promise",
+		by: "pools:promises",
 		what: "a kernel that answers with a promise counts as done",
-		find: "        Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));",
-		to: "",
-		by: "pools:promises"
+		find: `    Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
+`,
+		to: ``
 	},
 	{
 		id: "a-kernel-with-too-few-parameters",
@@ -6092,8 +6105,8 @@ const MUTANTS = [
 	{
 		id: "a-hierarchy-that-drops-the-dead",
 		what: "a hierarchy leaves out an entity that its callback despawned",
-		find: "for (let i = 0; i < bucket.length; i++) cb(bucket[i]);",
-		to: "for (let i = 0; i < bucket.length; i++) if (this._host.isAlive(bucket[i])) cb(bucket[i]);",
+		find: `for (let i = 0; i < orderCount; i++) cb(order[i]);`,
+		to: `for (let i = 0; i < orderCount; i++) if (this._host.isAlive(order[i])) cb(order[i]);`,
 		by: "frames:walks"
 	},
 	{
@@ -6328,6 +6341,1113 @@ const MUTANTS = [
 		what: "the error of a projection never comes out",
 		find: "    if (fault !== null) throw fault.error;",
 		to: ""
+	},
+	{
+		id: "a-list-that-keeps-an-emptied-archetype",
+		by: "stale:held",
+		what: "a query keeps an archetype whose last enabled entity left at once",
+		find: `    this._rowCountsDirty = true;
+    if (arch.enabledCount === 0) staleQueryLists(arch);`,
+		to: `    this._rowCountsDirty = true;`
+	},
+	{
+		id: "a-list-that-misses-a-lit-archetype",
+		by: "stale:held",
+		what: "a query misses an archetype of disabled entities that gets an enabled one",
+		find: `if (preLen === 0 || preEnabled === 0 && arch.enabledCount !== 0) staleQueryLists(arch);`,
+		to: `if (preLen === 0) staleQueryLists(arch);`
+	},
+	{
+		id: "a-toggle-that-tells-no-list",
+		by: "stale:held",
+		what: "an enable or a disable changes no list of a query",
+		find: `if (preEnabled === 0 !== (arch.enabledCount === 0)) staleQueryLists(arch);`,
+		to: ``
+	},
+	{
+		id: "a-flush-that-counts-rows-alone",
+		by: "stale:held",
+		what: "a flush tells the queries of empty archetypes, and not of ones with no enabled entity",
+		find: ` || arch.flushPreEnabled === 0 !== (arch.enabledCount === 0))
+        staleQueryLists(arch);`,
+		to: `)
+        staleQueryLists(arch);`
+	},
+	{
+		id: "a-despawn-that-tells-no-list",
+		by: "stale:held",
+		what: "a flush of despawns changes no list of a query",
+		find: `        if (arch.enabledCount === 0) staleQueryLists(arch);
+`,
+		to: ``
+	},
+	{
+		id: "a-load-that-tells-no-list",
+		by: "stale:held",
+		what: "a load and a rollback leave the lists of the queries as they were",
+		find: `        this._queries.staleAll();
+`,
+		to: ``
+	},
+	{
+		id: "a-first-entity-from-the-end",
+		by: "stale:held",
+		what: "firstEntity gives the last row, also of a disabled entity",
+		find: `        const bound = this.includesDisabled ? archs[i].totalCount : archs[i].enabledCount;
+        if (bound > 0) return archs[i].entityIds[0];`,
+		to: `        return archs[i].entityIds[archs[i].totalCount-1];`
+	},
+	{
+		id: "a-first-entity-without-sparse-terms",
+		by: "stale:joins",
+		what: "firstEntity takes the dense way for each query",
+		find: `  firstEntity() {
+    if (this._isDenseOnly()) {`,
+		to: `  firstEntity() {
+    if (true) {`
+	},
+	{
+		id: "a-rollback-that-keeps-the-last-runs",
+		by: "stale:undos",
+		what: "a system that ran in a failed frame does not hear its changes again",
+		find: `    this._store.onTransact(() => this._schedule.saveRunTicks());
+`,
+		to: ``
+	},
+	{
+		id: "a-rollback-that-keeps-the-resources",
+		by: "stale:undos",
+		what: "a failed frame leaves its resources",
+		find: `    this._store.onTransact(() => this._store.resources.save());
+`,
+		to: ``
+	},
+	{
+		id: "a-rollback-that-tells-no-cache",
+		by: "stale:undos",
+		what: "a rollback leaves the lists and the published rows of the failed frame",
+		find: `      host.invalidateCaches();
+      const failed`,
+		to: `      const failed`
+	},
+	{
+		id: "a-load-that-enables-all",
+		by: "stale:saves",
+		what: "a load gives each row an enabled entity",
+		find: `arch.restoreHostRows(rows, enabledCount);`,
+		to: `arch.restoreHostRows(rows, rows.length);`
+	},
+	{
+		id: "a-save-with-sorted-free-slots",
+		by: "stale:saves",
+		what: "a save loses the order in which the free slots come back",
+		find: `freeIndices: this._allocator.snapshotFreeIndices(),`,
+		to: `freeIndices: this._allocator.snapshotFreeIndices().sort((a,b)=>a-b),`
+	},
+	{
+		id: "a-load-that-keeps-other-rows",
+		by: "stale:saves",
+		what: "a load leaves the rows of an archetype that the save does not have",
+		find: `for (let i = 0; i < archs.length; i++) archs[i].loadRows(void 0);`,
+		to: `for (let i = 0; i < ids.length; i++) archs[ids[i]].loadRows(void 0);`
+	},
+	{
+		id: "a-load-that-loses-the-member-order",
+		by: "stale:saves",
+		what: "a load leaves the sparse members in the order of their slots",
+		find: `    if (order !== null)
+      for (let s = 0; s < stores.length; s++) stores[s].orderMembers(order.members[s]);`,
+		to: ``
+	},
+	{
+		id: "a-load-that-tells-no-cache",
+		by: "stale:saves",
+		what: "a load into a used world leaves the lists of its queries",
+		find: `    this._host.invalidateCaches();
+    this._applySparse(sparse, order);`,
+		to: `    this._applySparse(sparse, order);`
+	},
+	{
+		id: "an-add-that-always-writes",
+		by: "stale:runs",
+		what: "an add that a later remove undoes still counts as a write",
+		find: `if (settled === null || settled[i] !== 2) this._noteWrite(compId, src, entRow[idx], eid);`,
+		to: `this._noteWrite(compId, src, entRow[idx], eid);`
+	},
+	{
+		id: "a-run-of-adds-with-one-value",
+		by: "stale:runs",
+		what: "only the last add of a run writes its values",
+		find: `if (meta.fieldNames.length > 0) arch.writeFieldsFrom(row, def.id, values, addValues[i], tick);`,
+		to: `if (meta.fieldNames.length > 0 && i === end - 1) arch.writeFieldsFrom(row, def.id, values, addValues[i], tick);`
+	},
+	{
+		id: "a-run-of-adds-that-enables",
+		by: "stale:runs",
+		what: "a queued add enables a disabled entity",
+		find: `const disabled = srcRow === UNPLACED_DISABLED3;
+        dstRow = tagOnly ?`,
+		to: `const disabled = false;
+        dstRow = tagOnly ?`
+	},
+	{
+		id: "a-pass-that-skips-few-rows",
+		by: "pools:uneven",
+		what: "no worker takes an archetype with fewer rows than workers",
+		find: `      arch.rows = Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity);
+`,
+		to: `      arch.rows = Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity);
+      if (arch.rows < count) arch.rows = 0;
+`
+	},
+	{
+		id: "a-depth-from-the-last-walk",
+		by: "stale:orders",
+		what: "a hierarchy query keeps the depths of the walk before it",
+		find: `    this._depthBase = base + span + 1;`,
+		to: `    this._depthBase = base - 1;`
+	},
+	{
+		id: "a-run-that-ends-early",
+		by: "limits:aimed",
+		what: "the last add of a flush is no part of its run, so a refused run lands in part",
+		find: `for (; end < addLen && addIds[end] === eid; end++) {`,
+		to: `for (; end < addLen - 1 && addIds[end] === eid; end++) {`
+	},
+	{
+		id: "a-run-that-ends-late",
+		by: "stale:runs",
+		what: "a run takes the first add of the next entity too",
+		find: `for (; end < addLen && addIds[end] === eid; end++) {`,
+		to: `for (; end < addLen && (addIds[end] === eid || end > from && addIds[end - 1] === eid); end++) {`
+	},
+	{
+		id: "a-run-that-eats-the-next-add",
+		by: "stale:runs",
+		what: "the first add behind a run is skipped",
+		find: `        i = end - 1;
+        if (end < n)`,
+		to: `        i = end;
+        if (end < n)`
+	},
+	{
+		id: "a-run-that-forgets-the-next-entity",
+		by: "stale:runs",
+		what: "the add behind a run goes to the entity of the run",
+		find: `        if (end < n) nextId = ids[end];
+`,
+		to: ``
+	},
+	{
+		id: "a-run-that-leaves-its-archetype-untold",
+		by: "stale:held",
+		what: "a run of adds does not note the archetype that it leaves",
+		find: `    if (srcRow >= 0) this._touchInFlush(src);
+`,
+		to: ``
+	},
+	{
+		id: "a-run-that-tells-no-new-archetype",
+		by: "stale:held",
+		what: "a run of adds does not note the archetype that it enters",
+		find: `    this._touchInFlush(tgt);
+    const tagOnly`,
+		to: `    const tagOnly`
+	},
+	{
+		id: "a-remove-run-that-leaves-its-archetype-untold",
+		by: "stale:held",
+		what: "a run of removes does not note the archetype that it leaves",
+		find: `    this._touchInFlush(src);
+    this._touchInFlush(tgt);
+`,
+		to: `    this._touchInFlush(tgt);
+`
+	},
+	{
+		id: "a-remove-run-that-tells-no-new-archetype",
+		by: "stale:held",
+		what: "a run of removes does not note the archetype that it enters",
+		find: `    this._touchInFlush(src);
+    this._touchInFlush(tgt);
+`,
+		to: `    this._touchInFlush(src);
+`
+	},
+	{
+		id: "a-run-where-the-first-value-wins",
+		by: "stale:runs",
+		what: "of two adds of one component in a run, the first one gives the values",
+		find: `if (meta.fieldNames.length > 0) arch.writeFieldsFrom(row, def.id, values, addValues[i], tick);`,
+		to: `if (meta.fieldNames.length > 0) arch.writeFieldsFrom(row, def.id, values, addValues[addDefs.indexOf(def, from)], tick);`
+	},
+	{
+		id: "a-remove-that-wins-over-the-next-add",
+		by: "stale:runs",
+		what: "an add right behind a remove of the same component is lost",
+		find: `wins[slot] = add - 1 >= removeAt[i] ?`,
+		to: `wins[slot] = add - 1 > removeAt[i] ?`
+	},
+	{
+		id: "a-run-with-one-sparse-value",
+		by: "stale:runs",
+		what: "each sparse part of a run takes the values of the first add",
+		find: `store.setRowFrom(idx, values, addValues[i]);`,
+		to: `store.setRowFrom(idx, values, addValues[from]);`
+	},
+	{
+		id: "a-run-that-drops-its-sparse-parts",
+		by: "stale:runs",
+		what: "a run of adds lands its dense parts alone",
+		find: `        if (replaces) store.stampOverwrite(idx, tick);
+        store.setRowFrom(idx, values, addValues[i]);
+`,
+		to: `        if (replaces) store.stampOverwrite(idx, tick);
+`
+	},
+	{
+		id: "a-remove-run-that-keeps-its-sparse-parts",
+		by: "stale:runs",
+		what: "a run of removes takes the dense components alone",
+		find: `      if (isSparseDef(def)) {
+        this._sparseStoreOf(def).removeFrom(idx, eid);
+        continue;
+      }
+      const cid = def.id;`,
+		to: `      if (isSparseDef(def)) continue;
+      const cid = def.id;`
+	},
+	{
+		id: "a-run-that-reports-an-add-twice",
+		by: "stale:runs",
+		what: "two adds of one component in a run give two onAdd calls",
+		find: `      has.set(cid);
+`,
+		to: ``
+	},
+	{
+		id: "a-remove-run-that-reports-twice",
+		by: "stale:runs",
+		what: "two removes of one component in a run give two onRemove calls",
+		find: `      has.clear(cid);
+`,
+		to: ``
+	},
+	{
+		id: "a-run-that-calls-each-add-a-write",
+		by: "stale:runs",
+		what: "a remove with an add after it, in a run, also reports a write",
+		find: `if (meta.fieldNames.length > 0 && replaces) this._noteWrite(cid, arch, row, eid);`,
+		to: `if (meta.fieldNames.length > 0) this._noteWrite(cid, arch, row, eid);`
+	},
+	{
+		id: "a-run-that-notes-no-write",
+		by: "stale:runs",
+		what: "a run that writes over a component reports no write",
+		find: `if (meta.fieldNames.length > 0 && replaces) this._noteWrite(cid, arch, row, eid);`,
+		to: ``
+	},
+	{
+		id: "a-remove-run-that-keeps-no-record",
+		by: "stale:runs",
+		what: "a write that a run of removes takes away is never reported",
+		find: `      this._keepRecord(cid, src, srcRow, eid, tgt);
+`,
+		to: ``
+	},
+	{
+		id: "a-long-run-that-takes-the-cached-step",
+		by: "stale:runs",
+		what: "a run too long for a key takes the archetype of the last long run",
+		find: `      if (key !== COMPOSITE_ADD_UNKEYABLE)
+`,
+		to: ``
+	},
+	{
+		id: "a-run-that-enables-a-bare-entity",
+		by: "stale:runs",
+		what: "a run of adds enables a disabled entity that had no component",
+		find: `      const disabled = srcRow === UNPLACED_DISABLED3;
+      entRow[idx]`,
+		to: `      const disabled = false;
+      entRow[idx]`
+	},
+	{
+		id: "a-worn-slot-before-a-fresh-one",
+		by: "stale:ids",
+		what: "a spawn takes a worn slot while the world has unused ones",
+		find: `this._highWater <= MAX_INDEX ? null : this._wornIndices;`,
+		to: `this._wornIndices.length === 0 ? null : this._wornIndices;`
+	},
+	{
+		id: "a-save-that-turns-the-worn-slots-around",
+		by: "stale:ids",
+		what: "a load gives the worn slots back in the other order",
+		find: `return this._wornIndices.concat(this._freeIndices);`,
+		to: `return this._wornIndices.slice().reverse().concat(this._freeIndices);`
+	},
+	{
+		id: "a-load-that-calls-a-worn-slot-free",
+		by: "stale:ids",
+		what: "after a load and a rollback a worn slot goes before the unused ones",
+		find: `(worn ? this._wornIndices : this._freeIndices).push(index);`,
+		to: `this._freeIndices.push(index);`
+	},
+	{
+		id: "a-load-that-keeps-the-worn-slots",
+		by: "stale:ids",
+		what: "a load adds the worn slots of the save to the ones of the world",
+		find: `    this._wornIndices.length = 0;
+`,
+		to: ``
+	},
+	{
+		id: "a-hash-without-the-worn-slots",
+		by: "stale:ids",
+		what: "two worlds with other worn slots have one hash",
+		find: `  for (let i = 0; i < wornIndices.length; i++) h = mixWord(h, wornIndices[i]);
+`,
+		to: ``
+	},
+	{
+		id: "a-room-that-forgets-the-worn-slots",
+		by: "stale:ids",
+		what: "a full world refuses a spawn that a worn slot could take",
+		find: `needed > MAX_INDEX + 1 + this._wornIndices.length`,
+		to: `needed > MAX_INDEX + 1`
+	},
+	{
+		id: "a-spawn-that-raises-no-version",
+		by: "stale:hashes",
+		what: "the kept hash of the slots misses a spawn",
+		find: `  alloc() {
+    this.version++;
+`,
+		to: `  alloc() {
+`
+	},
+	{
+		id: "a-despawn-that-raises-no-version",
+		by: "stale:hashes",
+		what: "the kept hash of the slots misses a despawn",
+		find: `  release(index, generation) {
+    this.version++;
+`,
+		to: `  release(index, generation) {
+`
+	},
+	{
+		id: "a-chunk-that-skips-a-row-at-a-border",
+		by: "pools:uneven",
+		what: "a chunk that goes on in the next archetype skips a row there",
+		find: `        row = first + end;`,
+		to: `        row = first + end + 1;`
+	},
+	{
+		id: "a-chunk-that-repeats-the-row-before-it",
+		by: "pools:uneven",
+		what: "each chunk also takes the row before it",
+		find: `runRows(kernel, bound[b], row - first, end)`,
+		to: `runRows(kernel, bound[b], Math.max(0, row - first - 1), end)`
+	},
+	{
+		id: "a-chunk-that-drops-the-next-archetype",
+		by: "pools:uneven",
+		what: "a chunk ends with its archetype, and nobody takes the rest of it",
+		find: `        row = first + end;`,
+		to: `        row = stop;`
+	},
+	{
+		id: "a-pass-that-starts-where-the-last-one-ended",
+		by: "pools:uneven",
+		what: "the word of the next row stays as it is between two passes",
+		find: `    Atomics.store(ctl, CTL_NEXT_ROW, 0);
+`,
+		to: ``
+	},
+	{
+		id: "a-kept-hash-of-the-same-tick",
+		by: "stale:hashes",
+		what: "a hash is kept for a part that can change again in this tick",
+		find: `this.stamp = stamp < before ? stamp : NO_TICK;`,
+		to: `this.stamp = stamp;`
+	},
+	{
+		id: "a-kept-hash-of-moved-columns",
+		by: "stale:hashes",
+		what: "the kept hashes of the columns stay when rows moved",
+		find: `if (!stayed) for (let i = 0; i < columns.length; i++) columns[i].stamp = NO_TICK;`,
+		to: ``
+	},
+	{
+		id: "no-stamp-in-place-tail",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: a new row",
+		find: `  _placeTail(tail, entityRows) {
+    this.stampRowsMoved();
+`,
+		to: `  _placeTail(tail, entityRows) {
+`
+	},
+	{
+		id: "no-stamp-in-place-tail-bulk",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: many new rows",
+		find: `  _placeTailBulk(start, count) {
+    this.stampRowsMoved();
+`,
+		to: `  _placeTailBulk(start, count) {
+`
+	},
+	{
+		id: "no-stamp-in-disable-row",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: a disable",
+		find: `structuralMidWalkError("disable");
+    this.stampRowsMoved();
+`,
+		to: `structuralMidWalkError("disable");
+`
+	},
+	{
+		id: "no-stamp-in-enable-row",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: an enable",
+		find: `structuralMidWalkError("enable");
+    this.stampRowsMoved();
+`,
+		to: `structuralMidWalkError("enable");
+`
+	},
+	{
+		id: "no-stamp-in-remove-row",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: a row that goes",
+		find: `  removeRow(row, entityRows) {
+    this.stampRowsMoved();
+`,
+		to: `  removeRow(row, entityRows) {
+`
+	},
+	{
+		id: "no-stamp-in-add-entity",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: an entity that comes",
+		find: `    this._zeroRow(tail);
+    this.stampRowsMoved();
+`,
+		to: `    this._zeroRow(tail);
+`
+	},
+	{
+		id: "no-stamp-in-commit-row",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: a spawned row",
+		find: `this.changedTick[ids[i]] = tick;
+    this.stampRowsMoved();
+    this.length++;
+`,
+		to: `this.changedTick[ids[i]] = tick;
+    this.length++;
+`
+	},
+	{
+		id: "no-stamp-in-bulk-move",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: the rows of another archetype come",
+		find: `      this.changedTick[ids[i]] = tick;
+    }
+    this.stampRowsMoved();
+`,
+		to: `      this.changedTick[ids[i]] = tick;
+    }
+`
+	},
+	{
+		id: "no-stamp-in-clear-rows",
+		by: "stale:hashes",
+		what: "the rows of an archetype changed, and the kept hash misses it: all rows go",
+		find: `  clearRows() {
+    this.stampRowsMoved();
+`,
+		to: `  clearRows() {
+`
+	},
+	{
+		id: "no-stamp-in-disable-bare",
+		by: "stale:undos",
+		what: "a disable of an entity with no component is in no copy",
+		find: `holdsUnplacedDisabled = true;
+      this._emptyArchetype().stampRowsMoved();
+`,
+		to: `holdsUnplacedDisabled = true;
+`
+	},
+	{
+		id: "no-stamp-in-enable-bare",
+		by: "stale:undos",
+		what: "an enable of an entity with no component is in no copy",
+		find: `      this._emptyArchetype().stampRowsMoved();
+      this._noteSparseEnabled(index);`,
+		to: `      this._noteSparseEnabled(index);`
+	},
+	{
+		id: "no-touch-in-remove",
+		by: "stale:hashes",
+		what: "a sparse component changed, and the kept hash misses it: a member that goes",
+		find: `    if (DEV) this.assertMayLeave(index);
+    this.touch();
+`,
+		to: `    if (DEV) this.assertMayLeave(index);
+`
+	},
+	{
+		id: "no-touch-in-set-field",
+		by: "stale:hashes",
+		what: "a sparse component changed, and the kept hash misses it: a field write",
+		find: `this._cols[fieldIdx], index, value);
+    this.touch();
+`,
+		to: `this._cols[fieldIdx], index, value);
+`
+	},
+	{
+		id: "no-touch-in-stamp-member",
+		by: "stale:undos",
+		what: "a sparse component changed, and the kept hash misses it: one stamp",
+		find: `  stampMember(index, tick) {
+    if (!(this._pos[index] >= 0)) return;
+    this.touch();
+`,
+		to: `  stampMember(index, tick) {
+    if (!(this._pos[index] >= 0)) return;
+`
+	},
+	{
+		id: "no-touch-in-stamp-members",
+		by: "stale:undos",
+		what: "a sparse component changed, and the kept hash misses it: a stamp of all members",
+		find: `    if (this._size === 0) return;
+    this.touch();
+`,
+		to: `    if (this._size === 0) return;
+`
+	},
+	{
+		id: "no-touch-in-join",
+		by: "stale:hashes",
+		what: "a sparse component changed, and the kept hash misses it: a member that comes, or a row that is written over",
+		find: `  _join(index) {
+    this.touch();
+`,
+		to: `  _join(index) {
+`
+	},
+	{
+		id: "no-touch-in-sparse-cursor",
+		by: "stale:hashes",
+		what: "a write through a sparse cursor changes no kept hash",
+		find: `plane.stateTick = now;`,
+		to: ``
+	},
+	{
+		id: "no-touch-in-drop-forward",
+		by: "stale:hashes",
+		what: "the links changed, and the kept hash misses it: the death of a target",
+		find: `  _dropForward(index, tgt) {
+    this._store.touch();
+`,
+		to: `  _dropForward(index, tgt) {
+`
+	},
+	{
+		id: "no-touch-in-link",
+		by: "stale:hashes",
+		what: "the links changed, and the kept hash misses it: a second link of a source",
+		find: `    const idx = getEntityIndex(src);
+    this._store.touch();
+`,
+		to: `    const idx = getEntityIndex(src);
+`
+	},
+	{
+		id: "no-touch-in-unlink",
+		by: "stale:hashes",
+		what: "the links changed, and the kept hash misses it: one link of several goes",
+		find: `    this._store.touch();
+    const emptied`,
+		to: `    const emptied`
+	},
+	{
+		id: "a-rollback-with-the-number-and-not-the-ids",
+		by: "stale:undos",
+		what: "a rollback puts back the number of the rows and not their entities",
+		find: `    putPrefix(this._eids, save.eids, n);
+`,
+		to: ``
+	},
+	{
+		id: "a-rollback-with-the-number-and-not-the-values",
+		by: "stale:undos",
+		what: "a rollback puts back the number of a sparse component and not its values",
+		find: `    for (let f = 0; f < this._cols.length; f++) putPrefix(this._cols[f], save.cols[f], cap);
+`,
+		to: ``
+	},
+	{
+		id: "a-transact-in-the-tick-of-the-last-write",
+		by: "stale:hashes",
+		prodOnly: true,
+		what: "a transact copies in the tick of the last write, so a write right after it is in no copy",
+		find: `    this._host.advanceChangeTick();
+    const host = this._host;`,
+		to: `    const host = this._host;`
+	},
+	{
+		id: "a-copy-of-the-slots-that-forgets-the-slots",
+		by: "stale:undos",
+		what: "a transact keeps its copy of the slots when only ids changed",
+		find: `let placed = this._slots === slots;`,
+		to: `let placed = this._slots !== NO_TICK;`
+	},
+	{
+		id: "a-copy-of-the-slots-that-forgets-the-rows",
+		by: "stale:undos",
+		what: "a transact keeps its copy of the slots when only rows moved",
+		find: `      if (this._rows[i]?.rowsTick !== archs[i].rowsTick) placed = false;
+`,
+		to: ``
+	},
+	{
+		id: "a-copy-that-counts-the-rows",
+		by: "stale:undos",
+		what: "a transact keeps its copy of an archetype with as many rows as before",
+		find: `return save.rowsTick === this.rowsTick && save.bufs.length`,
+		to: `return save.length === this.length && save.rowsTick !== NO_TICK && save.bufs.length`
+	},
+	{
+		id: "a-copy-that-forgets-the-columns",
+		by: "stale:undos",
+		what: "a transact copies no column of an archetype whose rows stayed",
+		find: `if (stayed && save.ticks[i] === tick) continue;`,
+		to: `if (stayed) continue;`
+	},
+	{
+		id: "a-copy-that-forgets-the-row-ticks",
+		by: "stale:undos",
+		what: "a transact copies the values and not the row ticks",
+		find: `      if (plane >= 0) {
+        const b = this.flatColumns`,
+		to: `      if (false) {
+        const b = this.flatColumns`
+	},
+	{
+		id: "no-record-in-add",
+		by: "stale:undos",
+		what: "a rollback misses a change of the links: one more member",
+		find: `      if (this._recording && !set.has(member)) this._record(key);
+`,
+		to: ``
+	},
+	{
+		id: "no-record-in-first-add",
+		by: "stale:undos",
+		what: "a rollback misses a change of the links: the first member of a key",
+		find: `    if (this._recording) this._record(key);
+    this._sets.set(key, (/* @__PURE__ */ new Set()).add(member));`,
+		to: `    this._sets.set(key, (/* @__PURE__ */ new Set()).add(member));`
+	},
+	{
+		id: "no-record-in-delete",
+		by: "stale:undos",
+		what: "a rollback misses a change of the links: a member that goes",
+		find: `    if (this._recording && set.has(member)) this._record(key);
+`,
+		to: ``
+	},
+	{
+		id: "no-record-in-drop",
+		by: "stale:undos",
+		what: "a rollback misses a change of the links: all members of a key go",
+		find: `    if (this._recording) this._record(key);
+    this._sets.delete(key);
+    return set;`,
+		to: `    this._sets.delete(key);
+    return set;`
+	},
+	{
+		id: "no-record-in-clear",
+		by: "stale:undos",
+		what: "a rollback misses a change of the links: all keys go",
+		find: `    if (this._recording) for (const key of this._sets.keys()) this._record(key);
+`,
+		to: ``
+	},
+	{
+		id: "a-record-of-the-last-state",
+		by: "stale:undos",
+		what: "a relation records each change of a key again, so a rollback stops halfway",
+		find: `    if (this._before.has(key)) return;
+`,
+		to: ``
+	},
+	{
+		id: "a-record-of-the-sources-alone",
+		by: "stale:undos",
+		what: "a rollback puts back the sources of each target, and not the targets of a source",
+		find: `    super.undoRecord();
+    this._forward.undo();`,
+		to: `    super.undoRecord();`
+	},
+	{
+		id: "a-save-with-short-columns",
+		by: "stale:saves",
+		what: "a save copies a column by its row count and not by its bytes",
+		find: `byteOff + desc.rowCount * stride)`,
+		to: `byteOff + desc.rowCount)`
+	},
+	{
+		id: "a-save-without-the-last-row",
+		by: "stale:saves",
+		what: "a save leaves the last row of a column out",
+		find: `byteOff + desc.rowCount * stride)`,
+		to: `byteOff + Math.max(0, desc.rowCount - 1) * stride)`
+	},
+	{
+		id: "a-save-without-the-disabled-rows",
+		by: "stale:saves",
+		what: "a save copies the enabled rows of a column alone",
+		find: `byteOff + desc.rowCount * stride)`,
+		to: `byteOff + desc.enabledCount * stride)`
+	},
+	{
+		id: "a-save-with-short-slots",
+		by: "stale:saves",
+		what: "a save leaves out the row of the last entity slot",
+		find: `  copy(entityIndexRowsOff(to, capacity), entityIndexRowsOff(from, oldCapacity));`,
+		to: `  target.set(new Uint8Array(source.buffer, source.byteOffset + entityIndexRowsOff(from, oldCapacity), Math.max(0, length - 1) * 4), entityIndexRowsOff(to, capacity));`
+	},
+	{
+		id: "a-save-with-the-generations-of-the-living",
+		by: "stale:saves",
+		what: "a save cuts the generations at the count of slots less one",
+		find: `  copy(entityIndexGenerationsOff(to), entityIndexGenerationsOff(from));`,
+		to: `  target.set(new Uint8Array(source.buffer, source.byteOffset + entityIndexGenerationsOff(from), Math.max(0, length - 1) * 4), entityIndexGenerationsOff(to));`
+	},
+	{
+		id: "an-order-for-other-matches",
+		by: "stale:orders",
+		what: "a hierarchy keeps its order when an entity enters or leaves the match",
+		find: ` || !this._matchesAgain(kept, count)`,
+		to: ``
+	},
+	{
+		id: "an-order-for-as-many-matches",
+		by: "stale:orders",
+		what: "a hierarchy keeps its order when another entity takes the place of one",
+		find: `    for (let i = 0; i < count; i++) if (matched[i] !== found[i]) return false;
+`,
+		to: ``
+	},
+	{
+		id: "an-order-that-misses-a-dead-parent",
+		by: "stale:orders",
+		what: "a relation with keep holds the depth below a parent that died",
+		find: `const slots = deadParents ? this._host.slotsVersion() : 0;`,
+		to: `const slots = 0;`
+	},
+	{
+		id: "an-order-that-misses-a-link",
+		by: "stale:orders",
+		what: "a hierarchy keeps its order when a link changed",
+		find: `kept.linkTick !== store.stateTick || `,
+		to: ``
+	},
+	{
+		id: "an-order-of-the-same-tick",
+		by: "stale:orders",
+		what: "an order is kept for links that can change again in this tick",
+		find: `kept.linkTick = store.stateTick < this._host.changeTick() ? store.stateTick : NO_TICK;`,
+		to: `kept.linkTick = store.stateTick;`
+	},
+	{
+		id: "an-order-that-a-nested-walk-overwrites",
+		by: "stale:orders",
+		what: "a walk inside a walk writes over the order of the outer one",
+		find: `kept.walks > 0 ? new Uint32Array(end) : roomFor(kept.order, end)`,
+		to: `roomFor(kept.order, end)`
+	},
+	{
+		id: "a-stale-mark-that-stays-in-a-plain-query",
+		by: "stale:held",
+		what: "a plain query makes its list again and leaves the mark, so the next change tells nobody",
+		find: `        src[i].queryListsStale = false;
+        if (src[i].enabledCount > 0)`,
+		to: `        if (src[i].enabledCount > 0)`
+	},
+	{
+		id: "a-stale-mark-that-stays-with-disabled",
+		by: "stale:held",
+		what: "the same in a query with disabled entities",
+		find: `        src[i].queryListsStale = false;
+        if (src[i].totalCount > 0)`,
+		to: `        if (src[i].totalCount > 0)`
+	},
+	{
+		id: "a-stale-mark-that-stays-in-a-filtered-query",
+		by: "stale:held",
+		what: "the same in a query with an archetype term",
+		find: `      arch.queryListsStale = false;
+`,
+		to: ``
+	},
+	{
+		id: "a-stale-mark-cleared-for-shown-rows-alone",
+		by: "stale:held",
+		what: "a query clears the mark of the archetypes that it lists, and not of the empty ones",
+		find: `        src[i].queryListsStale = false;
+        if (src[i].enabledCount > 0) dst.push(src[i]);`,
+		to: `        if (src[i].enabledCount > 0) {
+          src[i].queryListsStale = false;
+          dst.push(src[i]);
+        }`
+	},
+	{
+		id: "a-stale-mark-that-tells-one-list",
+		by: "stale:held",
+		what: "a change tells the first query of an archetype alone",
+		find: `for (let i = 0; i < lists.length; i++) lists[i].epoch++;`,
+		to: `if (lists.length > 0) lists[0].epoch++;`
+	},
+	{
+		id: "a-load-that-tells-the-marked-queries",
+		by: "stale:held",
+		what: "a load tells the queries of archetypes that change, and not all",
+		find: `for (let i = 0; i < registered.length; i++) registered[i].epoch++;`,
+		to: `for (let i = 1; i < registered.length; i++) registered[i].epoch++;`
+	},
+	{
+		id: "a-new-archetype-that-knows-no-query",
+		by: "stale:held",
+		what: "a query never hears of an archetype that came after it",
+		find: `        archetype.queryLists.push(matched);
+`,
+		to: ``
+	},
+	{
+		id: "a-new-query-that-no-archetype-knows",
+		by: "stale:held",
+		what: "a query never hears of an archetype that was there before it",
+		find: `    for (let i = 0; i < archetypes.length; i++) archetypes[i].queryLists.push(matched);
+`,
+		to: ``
+	},
+	{
+		id: "bits-that-miss-an-add",
+		by: "stale:joins",
+		what: "a member that comes gets no slot bit",
+		find: `      this._bits[index >> WORD_SHIFT] |= 1 << index;
+`,
+		to: ``
+	},
+	{
+		id: "bits-that-miss-a-remove",
+		by: "stale:joins",
+		what: "a member that goes keeps its slot bit",
+		find: `      this._bits[index >> WORD_SHIFT] &= ~(1 << index);
+`,
+		to: ``
+	},
+	{
+		id: "bits-that-do-not-grow",
+		by: "stale:joins",
+		what: "the slot bits keep their size when the component grows",
+		find: `    if (this._bitsLive) {
+      const bits = new Int32Array(cap / SLOTS_PER_WORD);`,
+		to: `    if (false) {
+      const bits = new Int32Array(cap / SLOTS_PER_WORD);`
+	},
+	{
+		id: "bits-that-grow-empty",
+		by: "stale:joins",
+		what: "the slot bits of before are gone after a growth",
+		find: `      bits.set(this._bits);
+`,
+		to: ``
+	},
+	{
+		id: "bits-that-outlive-a-clear",
+		by: "stale:joins",
+		what: "clear() and a load leave the slot bits",
+		find: `    this.touch();
+    this._bitsLive = false;`,
+		to: `    this.touch();`
+	},
+	{
+		id: "a-join-without-the-last-word",
+		by: "stale:joins",
+		what: "a walk by slot leaves out the last, partly used word",
+		find: `var wordsFor = (slots) => slots + SLOTS_PER_WORD - 1 >> WORD_SHIFT;`,
+		to: `var wordsFor = (slots) => slots >> WORD_SHIFT;`
+	},
+	{
+		id: "a-join-as-short-as-its-exclude",
+		by: "stale:joins",
+		what: "a walk by slot ends where the bits of an excluded component end",
+		find: `      if (w < bits.length) word &= ~bits[w];`,
+		to: `      word = w < bits.length ? word & ~bits[w] : 0;`
+	},
+	{
+		id: "a-join-that-reads-a-word-once",
+		by: "stale:joins",
+		what: "a callback removes a member of the same word, and the walk still gives it",
+		find: `slotBitChanges !== readAt && `,
+		to: `false && `
+	},
+	{
+		id: "an-only-match-that-is-the-first",
+		by: "stale:joins",
+		what: "singleEntity gives the first match when there are more",
+		find: `const limit = only ? 2 : 1;`,
+		to: `const limit = 1;`
+	},
+	{
+		id: "a-batch-by-slot-that-skips-a-slot",
+		by: "stale:joins",
+		what: "`forEachIds` by slot starts each run one slot late",
+		find: `          this._runNext = slot + 1;`,
+		to: `          this._runNext = slot + 2;`
+	},
+	{
+		id: "a-load-that-raises-no-version",
+		by: "stale:hashes",
+		what: "the kept hash of the slots misses a load",
+		find: `  setHighWater(value) {
+    this.version++;
+    this._highWater = value;
+  }
+  restoreHostState(freeIndices, aliveCount) {
+    this.version++;
+`,
+		to: `  setHighWater(value) {
+    this._highWater = value;
+  }
+  restoreHostState(freeIndices, aliveCount) {
+`
+	},
+
+	{
+		id: "a-join-that-counts-no-bit-change",
+		by: "stale:joins",
+		what: "a callback adds an excluded component to an entity of the same word, and the walk still gives it",
+		find: `      this._bits[index >> WORD_SHIFT] |= 1 << index;
+      slotBitChanges = slotBitChanges + 1 | 0;`,
+		to: `      this._bits[index >> WORD_SHIFT] |= 1 << index;`
+	},
+	{
+		id: "a-clear-that-counts-no-bit-change",
+		by: "stale:joins",
+		what: "a callback loads a save, and the walk goes on with the bits from before",
+		find: `    this._bitsLive = false;
+    slotBitChanges = slotBitChanges + 1 | 0;`,
+		to: `    this._bitsLive = false;`
+	},
+	{
+		id: "a-transact-that-forgets-the-events",
+		by: "events:throws",
+		what: "a `transact` that throws keeps the events and the positions of its frame",
+		find: `      host.store.installEvents(registry);
+      host.store.onTransact(() => registry.save());`,
+		to: `      host.store.installEvents(registry);`
+	},
+	{
+		id: "a-compare-by-words-at-any-byte",
+		by: "stale:undos",
+		devOnly: true,
+		what: "the search for unreported writes reads words of a small column that starts between two words",
+		find: `if (((kept.byteOffset | live.byteOffset) & 3) === 0) {`,
+		to: `if (true) {`
+	},
+	{
+		id: "a-remove-run-that-keeps-the-old-archetypes",
+		by: "limits:moved",
+		what: "the removes behind a run go on with the old archetypes of the entities after the run moved the store",
+		find: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "a-remove-run-that-keeps-the-old-rows",
+		by: "limits:moved",
+		what: "the removes behind a run go on with the old rows of the entities after the run moved the store",
+		find: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entArch = this._entityArchetypes;
+        entGens = this._entityAllocator.generations;
+`
+	},
+	{
+		id: "a-remove-run-that-keeps-the-old-generations",
+		by: "limits:moved",
+		what: "the removes behind a run go on with the old generations of the entities after the run moved the store",
+		find: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+        entGens = this._entityAllocator.generations;
+`,
+		to: `        i = this._flushRemoveRun(i, eid, idx) - 1;
+        entArch = this._entityArchetypes;
+        entRow = this._entityRows;
+`
+	},
+
+	{
+		id: "a-load-that-keeps-the-numbers-of-the-rows",
+		by: "stale:hashes",
+		what: "a load changes the rows of an archetype, and the numbers stay as they were",
+		find: `    this.snapshots.restore(bytes);
+    this._deferred.clear();
+    const tick = this.advanceChangeTick();
+    for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+    this._stampSparseRestored(tick);
+`,
+		to: `    const numbers = this._archGraph.archetypes.map((part) => part.rowsTick);
+    this.snapshots.restore(bytes);
+    this._deferred.clear();
+    const tick = this.advanceChangeTick();
+    for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+    this._stampSparseRestored(tick);
+    this._archGraph.archetypes.forEach((part, i) => part.rowsTick = numbers[i] ?? part.rowsTick);
+`
+	},
+	{
+		id: "a-load-that-keeps-the-numbers-of-the-members",
+		by: "stale:hashes",
+		what: "a load changes the sparse components and the links, and their numbers stay as they were",
+		find: `    this.snapshots.restore(bytes);
+    this._deferred.clear();
+    const tick = this.advanceChangeTick();
+    for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+    this._stampSparseRestored(tick);
+`,
+		to: `    const numbers = this._sparseStores.map((part) => part.stateTick);
+    this.snapshots.restore(bytes);
+    this._deferred.clear();
+    const tick = this.advanceChangeTick();
+    for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+    this._stampSparseRestored(tick);
+    this._sparseStores.forEach((part, i) => part.stateTick = numbers[i] ?? part.stateTick);
+`
 	}
 ];
 
@@ -6414,7 +7534,9 @@ const BATTERY = [
 	// two worlds, their states and their hashes.
 	{ name: "hashes", args: PROD ? ["--hashes", "--prod"] : ["--hashes"] },
 	// what an update owes to its readers, observers, hooks and host.
-	{ name: "frames", args: PROD ? ["--frames", "--prod"] : ["--frames"] }
+	{ name: "frames", args: PROD ? ["--frames", "--prod"] : ["--frames"] },
+	// worlds that are asked often, beside worlds that are asked late.
+	{ name: "stale", args: PROD ? ["--stale", "--prod"] : ["--stale"] }
 ];
 
 function runOracle(libPath, args, solidPath = baseSolid) {

@@ -28,6 +28,7 @@ import {
 	CTL_INCLUDE,
 	CTL_KERNEL,
 	CTL_MOVED,
+	CTL_NEXT_ROW,
 	JOB_STOP,
 	JOB_YIELD,
 	KERNEL_STACK_ALIGN,
@@ -621,6 +622,7 @@ export class WorkerPool {
 		const anyOf = plan.anyOf;
 		Atomics.store(ctl, CTL_DONE, 0);
 		Atomics.store(ctl, CTL_FAILED, 0);
+		Atomics.store(ctl, CTL_NEXT_ROW, 0);
 		for (let w = 0; w < COMPONENT_MASK_WORDS; w++) {
 			ctl[CTL_INCLUDE + w] = plan.include[w] | 0;
 			ctl[CTL_EXCLUDE + w] = exclude === null ? 0 : exclude[w] | 0;

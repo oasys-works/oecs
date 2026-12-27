@@ -195,9 +195,10 @@ export class Facts {
 				return {};
 			}
 			case "unlink": {
-				const targets = [...e.links[op.relation]];
-				if (targets.length === 0) return null;
-				e.links[op.relation].clear();
+				const all = e.links[op.relation];
+				const targets = op.target === undefined ? [...all] : [op.target];
+				if (targets.length === 0 || !all.has(targets[0])) return null;
+				for (const target of targets) all.delete(target);
 				return { targets };
 			}
 			default:
@@ -318,7 +319,7 @@ export function showOp(op) {
 		case "link":
 			return `link(e${op.key}, ${op.relation}, e${op.target})`;
 		case "unlink":
-			return `unlink(e${op.key}, ${op.relation})`;
+			return `unlink(e${op.key}, ${op.relation}${op.target === undefined ? "" : `, e${op.target}`})`;
 		case "look":
 			return "compare";
 		case "forge":

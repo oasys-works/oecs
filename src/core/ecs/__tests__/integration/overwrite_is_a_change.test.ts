@@ -85,14 +85,11 @@ for (const scan of [false, true]) {
 			// contract: CHANGE-11
 			it(`${name}: one component replaced and one new`, () => {
 				const w = pair();
-				const { ecs, P, e, other, frame } = w;
-				const seen = write(w, e);
-				// A write before the move stamps the archetype that the entity leaves.
-				const near = name === "commands.add, the new one last" ? [e, other] : [e];
-				expect(seen).toEqual({
+				const { ecs, P, e, frame } = w;
+				expect(write(w, e)).toEqual({
 					...NOTHING,
-					changed: near,
-					archetypeSet: near,
+					changed: [e],
+					archetypeSet: [e],
 					rows: [e],
 					entitySet: [e]
 				});
@@ -168,6 +165,19 @@ for (const scan of [false, true]) {
 				archetypeSet: [e, other],
 				added: [e]
 			});
+		});
+
+		// contract: DEFER-7
+		it("a remove and one add of a single component make a new component", () => {
+			const { P, S, e, other, frame } = pair();
+			const dense = frame((ctx) => ctx.commands.remove(e, P).add(e, P({ x: 8 })));
+			expect(dense).toEqual({
+				...NOTHING,
+				changed: [e, other],
+				archetypeSet: [e, other],
+				added: [e]
+			});
+			expect(frame((ctx) => ctx.commands.remove(e, S).add(e, S({ s: 8 })))).toEqual(NOTHING);
 		});
 
 		// contract: DEFER-7

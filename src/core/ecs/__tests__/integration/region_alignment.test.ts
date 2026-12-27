@@ -15,7 +15,7 @@ const OLD_SAVE = new Uint8Array(
 		)
 	)
 );
-const OLD_HASH = 2482761961;
+const OLD_HASH = 2922262369;
 
 const FLAGS = 1;
 const HEIGHTS = 2;

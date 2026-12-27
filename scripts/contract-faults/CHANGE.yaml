@@ -19,8 +19,11 @@ CHANGE-2:
   - file: src/core/ecs/archetype.ts
     from: |-
       for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+      		this.stampRowsMoved();
       		this.length++;
-    to: this.length++;
+    to: |-
+      this.stampRowsMoved();
+      		this.length++;
   - file: src/core/ecs/archetype.ts
     from: |-
       for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
@@ -36,11 +39,11 @@ CHANGE-2:
       this.changedTick[ids[i]] = tick;
       		}
 
-      		this.length += count;
+      		this.stampRowsMoved();
     to: |-
       }
 
-      		this.length += count;
+      		this.stampRowsMoved();
   - file: src/core/ecs/archetype.ts
     from: for (let i = n; i < bufs.length; i++) bufs[i][row] = 0;
     to: ""
@@ -110,7 +113,7 @@ CHANGE-4:
 CHANGE-5:
   - file: src/core/ecs/archetype.ts
     from: this.changedTick[this.columnIds[i]] = save.ticks[i];
-    to: ""
+    to: void save;
   - file: src/core/ecs/archetype.ts
     from: if (i < save.bufs.length) putPrefix(bufs[i], save.bufs[i], n);
     to: if (i < this.flatColumns.length) putPrefix(bufs[i], save.bufs[i], n);
@@ -193,6 +196,9 @@ CHANGE-8:
   - file: src/core/ecs/store.ts
     from: if (st.left.length !== 0) {
     to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: "this._keepRecord(cid, src, srcRow, eid, tgt);\n\t\t\tif (collecting && this"
+    to: "if (collecting && this"
 CHANGE-9:
   - file: src/core/ecs/store.ts
     from: if (meta.lastDrainRun === run) return res;

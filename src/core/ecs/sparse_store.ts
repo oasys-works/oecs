@@ -21,10 +21,16 @@ import { DEV } from "../../dev_flag";
 import { enterValues, fieldValue, leaveValues } from "./value_read";
 import { memberLeavesWalkError } from "./walk_guard";
 import { MAX_INDEX, type EntityID } from "./entity";
-import { fieldGids, NO_COLUMN, valuesAfterThrow, type AccessorColumns } from "./ref";
+import {
+	fieldGids,
+	NO_COLUMN,
+	valuesAfterThrow,
+	type AccessorColumns,
+	type ChangeClock
+} from "./ref";
 import { readElemOf, writeElem } from "./row_kinds";
 import { SparseRestoreError } from "../restore_errors";
-import { keepPrefix, putPrefix } from "./saved_state";
+import { keepPrefix, NO_CLOCK, NO_TICK, putPrefix } from "./saved_state";
 import { INSERTION_SORT_LIMIT, sortPrefix, withCapacity } from "./utils/arrays";
 
 export { SparseRestoreError };
@@ -51,21 +57,30 @@ const INITIAL_CAPACITY = 64;
 
 const CAPACITY_LIMIT = MAX_INDEX + 1;
 
+export const SLOTS_PER_WORD = 32;
+export const WORD_SHIFT = 5;
+
 const CANONICAL_SCAN_RATIO = 8;
 
 const NO_INDICES = new Uint32Array(0);
 
+const NO_BITS = new Int32Array(0);
+
+// contract: SPARSE-9
+export let slotBitChanges = 0;
+
 const EMPTY_ROW: readonly number[] = Object.freeze([]);
 
 export interface SavedMembers {
+	stateTick: number;
 	cap: number;
 	size: number;
 	pos: Int32Array;
 	dense: Uint32Array;
 	readonly cols: AnyTypedArray[];
 	ticks: Float64Array | null;
-	marks: [number, number, number];
-	left: EntityID[];
+	readonly marks: [number, number, number];
+	readonly left: EntityID[];
 }
 
 export class SparseComponentStore {
@@ -83,17 +98,24 @@ export class SparseComponentStore {
 	private _pos: Int32Array;
 	private _dense: Uint32Array;
 	private _size = 0;
+	// contract: SPARSE-9
+	private _bits: Int32Array = NO_BITS;
+	private _bitsLive = false;
 	private _canonical: Uint32Array = NO_INDICES;
 	// contract: CHANGE-20
 	public ticks: Float64Array | null = null;
 	public changedTick = 0;
+	// contract: HASH-10
+	public stateTick = 0;
+	readonly #clock: ChangeClock;
 	public drainTick = 0;
 	public lastDrainRun = 0;
 	public trackDirty = false;
 	// contract: CHANGE-8
 	public readonly left: EntityID[] = [];
 
-	constructor(fieldNames: string[], fieldTypes: TypedArrayTag[]) {
+	constructor(fieldNames: string[], fieldTypes: TypedArrayTag[], clock: ChangeClock = NO_CLOCK) {
+		this.#clock = clock;
 		this.fieldNames = fieldNames;
 		this.fieldTypes = fieldTypes;
 		// contract: COMP-8
@@ -123,6 +145,11 @@ export class SparseComponentStore {
 		}
 		this._pos = new Int32Array(INITIAL_CAPACITY).fill(-1);
 		this._dense = new Uint32Array(INITIAL_CAPACITY);
+	}
+
+	// contract: HASH-10
+	public touch(): void {
+		this.stateTick = this.#clock.changeTick;
 	}
 
 	public get size(): number {
@@ -171,7 +198,28 @@ export class SparseComponentStore {
 		return row;
 	}
 
+	// contract: SPARSE-9
+	public slotBits(): Int32Array {
+		if (!this._bitsLive) this._makeBits();
+		return this._bits;
+	}
+
+	private _makeBits(): void {
+		const words = this._cap / SLOTS_PER_WORD;
+		if (this._bits.length === words) this._bits.fill(0);
+		else this._bits = new Int32Array(words);
+		const bits = this._bits;
+		for (let i = 0; i < this._size; i++) {
+			const index = this._dense[i];
+			bits[index >> WORD_SHIFT] |= 1 << index;
+		}
+		this._bitsLive = true;
+	}
+
 	public clear(): void {
+		this.touch();
+		this._bitsLive = false;
+		slotBitChanges = (slotBitChanges + 1) | 0;
 		this._pos.fill(-1);
 		this._size = 0;
 	}
@@ -274,11 +322,16 @@ export class SparseComponentStore {
 		const p = this._pos[index];
 		if (!(p >= 0)) return false;
 		if (DEV) this.assertMayLeave(index);
+		this.touch();
 		const last = --this._size;
 		const moved = this._dense[last];
 		this._dense[p] = moved;
 		this._pos[moved] = p;
 		this._pos[index] = -1;
+		if (this._bitsLive) {
+			this._bits[index >> WORD_SHIFT] &= ~(1 << index);
+			slotBitChanges = (slotBitChanges + 1) | 0;
+		}
 		return true;
 	}
 
@@ -302,6 +355,7 @@ export class SparseComponentStore {
 	public setField(index: number, fieldIdx: number, value: number, tick: number): boolean {
 		if (!(this._pos[index] >= 0)) return false;
 		writeElem(this._kinds[fieldIdx], this._cols[fieldIdx], index, value);
+		this.touch();
 		const t = this.ticks;
 		if (t !== null) {
 			t[index] = tick;
@@ -315,8 +369,10 @@ export class SparseComponentStore {
 	}
 
 	public stampMember(index: number, tick: number): void {
+		if (!(this._pos[index] >= 0)) return;
+		this.touch();
 		const t = this.ticks;
-		if (t === null || !(this._pos[index] >= 0)) return;
+		if (t === null) return;
 		t[index] = tick;
 		this.changedTick = tick;
 	}
@@ -327,13 +383,16 @@ export class SparseComponentStore {
 	}
 
 	public stampMembers(tick: number): void {
+		if (this._size === 0) return;
+		this.touch();
 		const t = this.ticks;
-		if (t === null || this._size === 0) return;
+		if (t === null) return;
 		for (let i = 0; i < this._size; i++) t[this._dense[i]] = tick;
 		this.changedTick = tick;
 	}
 
 	public resetTicks(): void {
+		this.touch();
 		if (this.ticks !== null) this.ticks.fill(0);
 		this.changedTick = 0;
 		this.left.length = 0;
@@ -349,16 +408,18 @@ export class SparseComponentStore {
 
 	// contract: SPARSE-3
 	public orderMembers(order: ArrayLike<number>): void {
+		this.touch();
 		for (let i = 0; i < order.length; i++) {
 			this._dense[i] = order[i];
 			this._pos[order[i]] = i;
 		}
 	}
 
-	// contract: SPARSE-3, CHANGE-5
+	// contract: SPARSE-3, CHANGE-5, RESTORE-18
 	public saveMembers(into?: SavedMembers): SavedMembers {
 		const cap = this._cap;
 		const save: SavedMembers = into ?? {
+			stateTick: NO_TICK,
 			cap: 0,
 			size: 0,
 			pos: this._pos,
@@ -368,6 +429,13 @@ export class SparseComponentStore {
 			marks: [0, 0, 0],
 			left: []
 		};
+		save.marks[0] = this.changedTick;
+		save.marks[1] = this.drainTick;
+		save.marks[2] = this.lastDrainRun;
+		save.left.length = 0;
+		for (let i = 0; i < this.left.length; i++) save.left.push(this.left[i]);
+		if (this._stayed(save)) return save;
+		save.stateTick = NO_TICK;
 		save.cap = cap;
 		save.size = this._size;
 		save.pos = keepPrefix(into?.pos, this._pos, cap);
@@ -375,9 +443,23 @@ export class SparseComponentStore {
 		for (let f = 0; f < this._cols.length; f++)
 			save.cols[f] = keepPrefix(save.cols[f], this._cols[f], cap);
 		save.ticks = this.ticks === null ? null : keepPrefix(save.ticks ?? undefined, this.ticks, cap);
-		save.marks = [this.changedTick, this.drainTick, this.lastDrainRun];
-		save.left = this.left.slice();
+		save.stateTick = this.stateTick;
 		return save;
+	}
+
+	private _stayed(save: SavedMembers): boolean {
+		return save.stateTick === this.stateTick && (save.ticks === null) === (this.ticks === null);
+	}
+
+	// contract: HASH-12
+	public hasUnreported(save: SavedMembers): boolean {
+		if (!this._stayed(save)) return false;
+		for (let i = 0; i < save.size; i++) {
+			const at = save.dense[i];
+			for (let f = 0; f < this._cols.length; f++)
+				if (!Object.is(readElemOf(save.cols[f], at), readElemOf(this._cols[f], at))) return true;
+		}
+		return false;
 	}
 
 	// contract: SPARSE-3, CHANGE-5
@@ -396,9 +478,11 @@ export class SparseComponentStore {
 		[this.changedTick, this.drainTick, this.lastDrainRun] = save.marks;
 		this.left.length = 0;
 		for (const id of save.left) this.left.push(id);
+		this.stateTick = save.stateTick;
 	}
 
 	private _join(index: number): void {
+		this.touch();
 		if (index >= this._cap) this._growToFit(index);
 		if (this._pos[index] >= 0) return;
 		// contract: ROW-10, CHANGE-2
@@ -410,6 +494,10 @@ export class SparseComponentStore {
 		}
 		this._pos[index] = this._size;
 		this._dense[this._size++] = index;
+		if (this._bitsLive) {
+			this._bits[index >> WORD_SHIFT] |= 1 << index;
+			slotBitChanges = (slotBitChanges + 1) | 0;
+		}
 	}
 
 	// contract: REF-2
@@ -433,6 +521,11 @@ export class SparseComponentStore {
 			this.ticks = ticks;
 		}
 		this._cap = cap;
+		if (this._bitsLive) {
+			const bits = new Int32Array(cap / SLOTS_PER_WORD);
+			bits.set(this._bits);
+			this._bits = bits;
+		}
 	}
 }
 
@@ -488,9 +581,8 @@ export function snapshotSparseStores(stores: readonly SparseComponentStore[]): U
 			const index = idxs[i];
 			view.setUint32(off, index, true);
 			off += 4;
-			const row = store.getRow(index)!;
 			for (let f = 0; f < fieldCount; f++) {
-				view.setFloat64(off, row[f], true);
+				view.setFloat64(off, store.memberField(index, f), true);
 				off += F64_BYTES;
 			}
 		}

@@ -5,6 +5,7 @@ import {
 	getEntityGeneration,
 	createEntityId,
 	MAX_ENTITY_ID,
+	MAX_INDEX,
 	MAX_LIVE_GENERATION,
 	RETIRED_GENERATION,
 	type EntityID
@@ -86,7 +87,8 @@ describe("Store", () => {
 
 	// Drive slot 0 through every live generation (INITIAL_GENERATION..MAX_LIVE_GENERATION) so the
 	// next destroy exhausts its counter. `destroy` cycles the slot one step, and
-	// the helper returns the freshly recreated handle occupying slot 0.
+	// the helper returns the freshly recreated handle occupying slot 0. The store counts
+	// every other slot as used, because a worn slot waits for them.
 	function churnSlotToExhaustion(
 		store: Store,
 		destroy: (store: Store, id: ReturnType<Store["createEntity"]>) => void
@@ -95,6 +97,7 @@ describe("Store", () => {
 		expect(getEntityIndex(id)).toBe(0);
 		expect(getEntityGeneration(id)).toBe(INITIAL_GENERATION);
 		const gen0Handle = id;
+		store.entityAllocator.setHighWater(MAX_INDEX + 1);
 
 		for (let g = INITIAL_GENERATION; g < MAX_LIVE_GENERATION; g++) {
 			expect(getEntityIndex(id)).toBe(0);
@@ -115,9 +118,8 @@ describe("Store", () => {
 
 		store.destroyEntity(lastLive);
 
-		// The exhausted index must not be recycled, the next entity takes a fresh slot.
-		const next = store.createEntity();
-		expect(getEntityIndex(next)).toBe(1);
+		// The exhausted index must not be recycled, and no other slot is left.
+		expect(() => store.createEntity()).toThrow(/A slot retires after 2046 entities/);
 	});
 
 	it("retires a slot once its generation counter is exhausted (deferred destroy)", () => {
@@ -130,8 +132,7 @@ describe("Store", () => {
 		store.destroyEntityDeferred(lastLive);
 		store.flushDestroys();
 
-		const next = store.createEntity();
-		expect(getEntityIndex(next)).toBe(1);
+		expect(() => store.createEntity()).toThrow(/A slot retires after 2046 entities/);
 	});
 
 	// contract: ENTITY-2

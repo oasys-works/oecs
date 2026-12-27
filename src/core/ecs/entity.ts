@@ -45,6 +45,9 @@ export const MAX_GENERATION = (1 << GENERATION_BITS) - 1;
 export const RETIRED_GENERATION = MAX_GENERATION;
 export const MAX_LIVE_GENERATION = MAX_GENERATION - 1;
 
+// contract: ENTITY-19
+export const FIRST_WORN_GENERATION = 1 << (30 - INDEX_BITS);
+
 export const MAX_ENTITY_ID = (MAX_GENERATION << INDEX_BITS) | MAX_INDEX;
 
 export const createEntityId = (index: number, generation: number): EntityID => {

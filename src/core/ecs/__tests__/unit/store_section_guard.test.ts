@@ -342,11 +342,12 @@ const ALLOWED: Allowed[] = [
 			"_entityAllocator",
 			"_entityArchetypes",
 			"_entityRows",
+			"changeTick",
 			"frameClock",
 			"tick"
 		],
 		reason:
-			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick and the clock. A write, so not exempt."
+			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick and the clock. A write, so not exempt. The hierarchy walk reads the change tick, to know if a kept order can still change in it."
 	},
 	{
 		from: S_SEAMS,
@@ -365,9 +366,15 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason:
-			"A restore replaces rows, so the snapshot host's mount seam invalidates the cached row counts and bumps the query epoch. The same invalidation seam every structural section uses."
+			"A restore replaces rows, so the snapshot host's mount seam invalidates the cached row counts. The same invalidation seam every structural section uses."
+	},
+	{
+		from: S_SEAMS,
+		to: O_QUERY_REGISTRY,
+		fields: ["_queries"],
+		reason: "A restore replaces rows, so every query has to make its list of archetypes again."
 	},
 
 	// ---- Scheduling state. Three owners under one banner, because none of
@@ -414,7 +421,7 @@ const ALLOWED: Allowed[] = [
 			"_onWarn",
 			"_regions",
 			"_storeBase",
-			"_warnedRetired"
+			"_warnedUsedUp"
 		],
 		reason:
 			"The section's own state, declared under its one sub-banner. The constructor builds the backing, _growHandler reallocs it, publishRowCounts stamps the descriptors and regionHandle reads the region table."
@@ -508,8 +515,7 @@ const ALLOWED: Allowed[] = [
 		from: S_QUERY,
 		to: O_QUERY_REGISTRY,
 		fields: ["_queries"],
-		reason:
-			"getMatchingArchetypes, registerQuery and updateQueryRef are one-line delegations over QueryRegistry."
+		reason: "getMatchingArchetypes and registerQuery are one-line delegations over QueryRegistry."
 	},
 
 	// ---- Archetype graph.
@@ -532,9 +538,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SPAWN,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason:
-			"A spawn or a destroy invalidates the cached row counts and bumps the query epoch. Every structural section writes these two, so they are the split's shared invalidation seam."
+			"A spawn or a destroy invalidates the cached row counts. Every structural section writes them, so they are the split's shared invalidation seam."
 	},
 	{
 		from: S_SPAWN,
@@ -560,7 +566,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_TOGGLE,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason: "A toggle moves the enabled partition boundary, so the cached row counts go stale."
 	},
 
@@ -591,7 +597,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_DESTROY,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason: "Same invalidation seam as the spawn section."
 	},
 	{
@@ -640,6 +646,13 @@ const ALLOWED: Allowed[] = [
 		fields: ["_sparseStores"],
 		reason:
 			"A sparse command settles against a dense one in one table, sized to cover both id ranges."
+	},
+	{
+		from: S_STRUCTURAL,
+		to: O_ROW_GRAIN,
+		fields: ["anyDirtyTracked"],
+		reason:
+			"A run of adds tells the new components from the old ones only when an observer or a tracked write asks."
 	},
 
 	// ---- Component observers.

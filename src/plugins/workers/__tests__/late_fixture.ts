@@ -235,6 +235,8 @@ export async function letLateWorkersWrite(
 ): Promise<void> {
 	for (const { vx } of w.passBytes) for (let i = 0; i < vx.length; i++) Atomics.store(vx, i, GO);
 	await passIsOver(pool, threads);
+	// The loop above writes straight into memory, and a column that did not move is still live.
+	w.query.forEachColumns((cols) => void cols.mut(w.Vel));
 }
 
 export { LATE };

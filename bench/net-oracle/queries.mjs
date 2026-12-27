@@ -6,6 +6,7 @@
  */
 import { rng } from "./spec.mjs";
 import { Divergence } from "./driver.mjs";
+import { Difference } from "./entities.mjs";
 import {
 	COLUMNS,
 	DENSE,
@@ -32,20 +33,13 @@ const KERNELS_URL = new URL("./kernels.mjs", import.meta.url).href;
 const STOP = new Error("the callback of the walk threw");
 const QUERY_IDS = 0x10000;
 
-/** A difference. `kind` names the read, so a smaller case must fail in the same way. */
-class Difference extends Error {
-	constructor(kind, message) {
-		super(message);
-		this.kind = kind;
-	}
-}
-
 // ── the world of the engine ─────────────────────────────────────────────────
-class World {
-	constructor(lib, { bare, pad }, { memory, plugins = [] } = {}) {
+export class World {
+	constructor(lib, { bare, pad }, { memory, plugins = [], deterministic } = {}) {
 		this.lib = lib;
 		this.facts = new Facts({ bare });
 		this.ecs = lib.ECS.create({
+			deterministic,
 			memory: { entities: 8192, columnCapacity: 16, maxBytes: 16 << 20, ...memory },
 			plugins: [lib.relations(), ...plugins]
 		});
@@ -246,7 +240,7 @@ function collect(q, walk) {
 }
 
 /** Compare every read that the docs allow on this query. */
-function checkQuery(w, query, q, stats) {
+export function checkQuery(w, query, q, stats) {
 	const { facts } = w;
 	const want = expected(facts, query, w.id);
 	const ordered = has(query, "hierarchy");

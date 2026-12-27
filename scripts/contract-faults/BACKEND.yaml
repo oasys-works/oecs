@@ -62,11 +62,6 @@ BACKEND-2:
     to: "\t\tif (touched.length === 0) return;
 
       \t\t"
-  - file: src/core/ecs/store.ts
-    from: |-
-      		if (removedRow) {
-      			this._rowCountsDirty = true;
-    to: "\t\tif (removedRow) {\n\t\t\t"
   - file: src/core/ecs/system_context.ts
     from: |
       		store.publishRowCounts();
@@ -76,6 +71,10 @@ BACKEND-2:
       		this._rowCountsDirty = true;
       		this._refreshEntityIndexViews();
     to: "\t\tthis._refreshEntityIndexViews();"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (removedRow) this._rowCountsDirty = true;
+    to: ""
 BACKEND-3:
   - file: src/core/ecs/store.ts
     from: if (arch.length > 0) arch.stampRows(cid, tick, arch.length);

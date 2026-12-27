@@ -152,6 +152,7 @@ STORE-14:
     - src/core/store/__tests__/extend.test.ts: re-reserves headroom on realloc so the next extend is in-place again
     - src/core/store/__tests__/grow.test.ts: an in-place grow carries the reserved-descriptor-bytes policy forward
     - src/core/ecs/__tests__/integration/flush_moves_store.test.ts: a flush that moves the store keeps every command
+    - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: keeps every entity when the store moves as a whole for rows, slots and an archetype
 
 STORE-15:
   rule: A move of the whole store can put the new layout over the old bytes. It copies out the rows and the regions before the first write of the new layout.
@@ -167,6 +168,7 @@ STORE-16:
     - src/core/store/__tests__/extend.test.ts: "preserves rows in existing archetypes when an `existing` rowCount is supplied"
     - src/core/store/__tests__/grow.test.ts: preserves grown archetype live rows at the new capacity
     - src/core/ecs/__tests__/integration/flush_moves_store.test.ts: a flush that moves the store keeps every command
+    - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: keeps every entity when the store moves as a whole for rows, slots and an archetype
 
 STORE-17:
   rule: A move of the whole store keeps the bytes of the rings, of the entity index and of the regions of a consumer, but it can put them at another place. The setup of a region runs only when the store is made.
@@ -357,6 +359,12 @@ MEMORY-15:
   tests:
     - src/core/ecs/__tests__/unit/ecs_memory.test.ts: takes twice the count or more, and then refuses the next entity
 
+MEMORY-16:
+  rule: The lists that a hierarchy query keeps shrink when the query matches far fewer entities than before. They live as long as the query.
+  why: Without that, one large walk would hold its memory for the life of the world.
+  tests:
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: gives back the room of a very large walk
+
 # Rings in shared memory
 
 RING-1:
@@ -453,6 +461,17 @@ SAVE-5:
     - src/plugins/events/__tests__/event_saves.test.ts: with no events section loads, and has no events
     - src/plugins/snapshots/__tests__/save_of_version_5.test.ts: loads with its rows, its clock and its events
     - src/core/ecs/__tests__/integration/fixed_step_count.test.ts: a save of version 5 has a count of 0
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: "loads with its rows, its count of steps and its events, and is written again without the room"
+
+SAVE-6:
+  rule: The dense section of a save has the layout of the store, and room only for the rows and the entity slots in use. The size of a save does not depend on memory.columnCapacity, on memory.entities or on rows that are gone.
+  tests:
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: "does not grow with the room of the columns, nor with the most entities"
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: grows by the bytes of the rows and the slots
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: "holds the counts of the store, and the limit of the entity slots"
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: of a world with room for %i rows loads into one with room for %i
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: of a world without entities loads
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: keeps a store of its own at another start in a larger buffer
 
 # The state hash
 
@@ -493,6 +512,7 @@ HASH-6:
   tests:
     - src/core/ecs/__tests__/integration/state_hash_ids.test.ts: sees which life of a slot an entity with no component is in
     - src/core/ecs/__tests__/integration/state_hash_ids.test.ts: sees the order of the free slots, because it decides the next ids
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: the state hash sees the order of the worn slots, because it decides later ids
 
 HASH-7:
   rule: The state hash tells a disabled entity from an enabled one, also when the entity has no component.
@@ -513,6 +533,35 @@ HASH-9:
     - src/core/ecs/__tests__/unit/store_state_hash.test.ts: stateHash throws DETERMINISM_DISABLED when determinism is off
     - src/core/ecs/__tests__/unit/store_state_hash.test.ts: snapshotSparse and restoreSparse throw DETERMINISM_DISABLED when off
     - src/core/ecs/__tests__/unit/store_state_hash.test.ts: throws when the world is not deterministic
+
+HASH-10:
+  rule: Each part of a world carries the change tick of its last change. The parts are a column, the rows of an archetype, a sparse component with the links of its relation, and the entity slots, which count their changes instead. A hash, a copy or an order that was made from a part is used only while the part carries the same number. It is kept only when that number is older than the change tick at the time of the look.
+  why: The change tick never goes back, so one number never stands for two contents. A rollback puts a part and its number back together. A part that changed in the current tick can change again in it.
+  tests:
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "in a world that hashes, saves and rolls back at any time, seed %i"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: sees a second write in the tick of the hash
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: keeps the numbers of two worlds apart
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "grows before a transacted frame, whose run conditions can write"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: the rows that a batch call moved after the last copy
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: a disabled entity that got its first tag after the last copy
+
+HASH-11:
+  rule: The state hash depends on the state and on nothing else. It is the same however often and whenever the world was hashed, saved, restored or rolled back.
+  tests:
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "in a world that hashes, saves and rolls back at any time, seed %i"
+
+HASH-12:
+  rule: A write that no change tick reports throws UNREPORTED_WRITE in a dev build, at the next state hash or transact. The error names the component, and the call after it works. A production build trusts the ticks and does not read a column again that has not changed.
+  why: Such a write goes straight into memory, or through a column, ref or cursor that an earlier run took. The kept hash or copy would be wrong, and nobody would see it.
+  tests:
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: throws at the next hash, names the component, and only once
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: throws at the next transact, and the copy after it is right
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "is found in each byte of the rows, and not behind them: %o"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "is found in a small column that starts anywhere: %s"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: throws for a cursor over a sparse component that stayed in place
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "is not seen in a production build, which doesn't read the column again"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: reads no part again that carries the same number
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: is fine when the system reports it, or takes write access again
 
 # Entities and their ids
 
@@ -536,7 +585,7 @@ ENTITY-3:
     - src/plugins/snapshots/__tests__/restore_atomic.test.ts: "control: the same parts again give a save that loads"
 
 ENTITY-4:
-  rule: The limit of a world counts living entities and free slots, but not retired slots. The slots can therefore grow past the limit, up to the last slot that an id can name.
+  rule: The limit of a world counts living entities and free slots, but not retired slots and not worn ones, as ENTITY-19 says. The slots can therefore grow past the limit, up to the last slot that an id can name.
   tests:
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: holds the full limit alive, and refuses one more, after every slot retired
 
@@ -553,7 +602,7 @@ ENTITY-6:
   rule: The length in the entity index is the number of slots ever used, and the allocator writes it at each new slot.
   why: A compiled module reads it to know which slots exist.
   tests:
-    - src/core/ecs/__tests__/limits/lifecycle_soak.test.ts: high-water stays flat across a slot's live generations, then advances by exactly one when the slot retires
+    - src/core/ecs/__tests__/limits/lifecycle_soak.test.ts: high-water stays flat while a slot gives ids, then advances by exactly one when the slot is worn
 
 ENTITY-7:
   rule: An entity with no components has no row, also when it lost its last one. In the entity index it has the archetype with no components and row -1, or row -2 when it is disabled.
@@ -626,22 +675,26 @@ ENTITY-14:
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: while a walk is open, for each walk that reads the slots
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a walk over three sparse components, when the slots grow inside it
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a sparse walk from the archetypes, when the slots grow inside it
+    - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a sparse walk by slot, when the slots grow inside it
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a walk over the sources of an entity, after the slots grew
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: the rollback takes the columns back and keeps the slots that grew %s
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: spawnMany crosses the end of the slots, and leaves nothing when it does not fit
 
 ENTITY-15:
-  rule: When the memory limit leaves no room for the entity slots alone, the error names the retired slots. When only the rows beside them do not fit, it is the error of a full store.
+  rule: When the memory limit leaves no room for the entity slots alone, the error names the slots that are worn or retired. When only the rows beside them do not fit, it is the error of a full store.
   tests:
-    - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a memory limit that stops the growth names the retired slots and maxBytes
+    - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a memory limit that stops the growth names the slots that are used up and maxBytes
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a memory limit names the slots only when the slots alone do not fit
     - src/core/ecs/__tests__/integration/memory_limit.test.ts: "slots past 2 GiB do not ask for a higher limit: %s"
 
 ENTITY-16:
-  rule: A world warns once when half of its slots are retired and it cannot add slots.
+  rule: A world warns once when half of its slots are worn or retired and it cannot add slots. In a world that has every slot that ids can name, only the retired ones count.
   tests:
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: development warns once, well before a memory limit ends the world
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a world whose slots can grow does not warn
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: development warns once when half of the slots are worn and the memory has no room
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: development does not count the free slots as used up
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: a world with every slot warns about the retired slots, and not about the worn ones
 
 ENTITY-17:
   rule: A despawn that takes others with it works through a list, and checks each one again before its turn. A chain of any length ends, and so does a ring.
@@ -655,6 +708,16 @@ ENTITY-18:
   rule: An entity id that comes from an event or from a remove observer can be dead by now, so its type is a StoredEntity. Only isAlive makes an EntityID of it.
   tests:
     - src/core/ecs/__tests__/stored_entity_types.ts: storedEntityTypes
+
+ENTITY-19:
+  rule: A free slot is worn when its next id is 2^30 or more. A worn slot waits until ids can name no other slot, neither a free one nor one that no entity had yet. Then the last slot to become worn comes first. When the memory limit has no room for more slots, the spawn is refused, as ENTITY-15 says, and it takes no worn slot.
+  why: Chrome keeps whole numbers from 2^30 up as objects on the heap, so each call with such an id is slower there. The settings of a world do not choose the ids, because two peers in lockstep can have other settings.
+  tests:
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: ids stay below 2^30 while the world has another slot
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: a world with a small limit and one with a large limit give the same ids
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: a world without memory for more slots refuses the spawn and gives no other id, with %s
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: worn slots come back when ids can name no more slots
+    - src/core/ecs/__tests__/integration/worn_slots.test.ts: "the next ids are the same after a save, a rollback, and a save into a used world"
 
 # Templates and spawns
 
@@ -708,6 +771,7 @@ ROW-4:
     - src/core/ecs/__tests__/integration/disabled_without_components.test.ts: a replacement in one frame keeps the state
     - src/core/ecs/__tests__/integration/disabled_without_components.test.ts: "SAFE-17 an entity keeps its disabled state without a component > ${removal}, then %s"
     - src/core/ecs/__tests__/unit/disable.test.ts: a disabled entity with tags alone stays disabled when it gets another tag
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: "agrees with a model, across random runs: seed %i"
 
 ROW-5:
   rule: The archetype with no components keeps a mark that it may have a disabled entity. The mark can be set when there is none, but it is never clear when there is one.
@@ -730,6 +794,8 @@ ROW-6:
     - src/core/ecs/__tests__/unit/store_publish_row_counts.test.ts: writes the counts again after a restore and after the columns leave their memory
     - src/core/ecs/__tests__/integration/transact.test.ts: "random faults in every frame, ${float ? \"float\" : \"integer\"} columns"
     - src/core/ecs/__tests__/integration/flush_moves_store.test.ts: "a flush that moves the store because of %s > %s > %s"
+    - src/core/ecs/__tests__/integration/flush_moves_store.test.ts: more rows leave the entity index %s where it is
+    - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: keeps every entity when the store moves as a whole for rows, slots and an archetype
 
 ROW-7:
   rule: An archetype asks the shared store to grow only when its columns are full. The list of its entity ids grows by itself, so an archetype with no columns can hold more rows than its capacity in the shared store says.
@@ -819,13 +885,17 @@ ARCH-6:
 ARCH-7:
   rule: The key that remembers an add of several components is exact, so two different lists never share one. A list that is too long for an exact key gets none.
   tests:
-    - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: for every two components, in both orders
-    - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: for long lists that differ in the last component alone
+    - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: "never takes the archetype of another list, for every two components, in both orders"
+    - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: "never takes the archetype of another list, for long lists that differ in the last component alone"
     - src/core/ecs/__tests__/integration/one_component_api.test.ts: batches packed and sparse items in one call
 
 ARCH-8:
-  rule: A call on the world that adds or removes several components makes only the last archetype, and none on the way.
+  rule: A call on the world that adds or removes several components makes only the last archetype, and none on the way. Adds of one entity that were queued one after the other do the same in a flush, and so do removes. An archetype on the way that exists gets no room and no change tick.
   tests:
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: "%s makes only the last archetype"
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: a queued spawn makes only the last archetype
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: removes one after the other make only the last archetype
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: "%s leave the archetypes on the way as they are"
     - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: doesn't materialise intermediate archetypes
     - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: mixed (some present, some new) only materialises the union archetype
     - src/core/ecs/__tests__/breakage/add_components_batch.test.ts: a single removeComponents dropping 3 components bumps view_stamp at most once
@@ -956,31 +1026,39 @@ SPARSE-5:
   rule: The lists of members and of values of a sparse component are replaced when they grow. Take them again after a call that can add a member.
   tests:
     - src/core/ecs/__tests__/integration/sparse_id_indexed.test.ts: a walk after the member list grew sees every member
-    - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: releases its buffer when the callback throws
+    - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: "releases its buffer when the callback throws: %s"
 
 SPARSE-6:
-  rule: A walk of a query with sparse components starts from its cheapest side. That is its smallest sparse component, or its archetypes when they have together at most a quarter as many rows as that component has members. Disabled rows count only when the query includes them. Of two sparse components with the same number of members, the first one counts as the smallest. A query that also finds entities with no dense component never starts from the archetypes. From the archetypes, the order is the one of the same query without its sparse components. Every form of the walk gives the same entities in the same order.
-  why: It costs more to check a row than a member, and with half as many rows the archetypes are still slower. An entity with no dense component has no row, as ENTITY-7 says, so the archetypes cannot count it or give it.
+  rule: |-
+    A walk of a query with sparse components takes the cheapest of three orders. The first is the one of the members of its smallest sparse component, and it costs one for each member. Of two components with the same number of members, the first one counts as the smallest.
+    The second is by rising slot, for a query with at least two sparse terms, and an excluded component is a term too. It costs one for each word that the walk reads. Each term has one word for each 32 slots that the world has used.
+    The third is the order of the same query without its sparse components. It costs four for each row of the archetypes, and disabled rows count only when the query includes them. A query that also finds entities with no dense component never takes it.
+    With equal costs, the third goes before the other two, and the first before the second. Every form of the walk gives the same entities in the same order. A save, a restore and a rollback bring back all the numbers that choose, so two peers in lockstep choose the same order.
+  why: The prices come from measurements of the package in Node on an M-series Mac, with 1,000 and 100,000 entities. One word of one term costs as much as one member, which is the middle of two cases. With as many words as members, a walk by slot took up to 1.6 times as long for two terms, and about half as long for three. With half as many rows as members, the archetypes were still slower. An entity with no dense component has no row, as ENTITY-7 says, so the archetypes cannot count it or give it.
   tests:
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: gives the entities of forEachEntity in the same order, across random worlds
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: drives from the first of two stores of one size
     - src/core/ecs/__tests__/integration/sparse_query_pair_path.test.ts: yields the same entities in the same order as the general loop, across random worlds
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "starts from the archetypes when they have a quarter as many rows: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "goes by slot when it reads fewer words than members: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "starts from the archetypes when their rows cost as much as the words: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "takes the same order after a restore and a rollback: %s"
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "starts from the sparse component when it has one member less: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: counts a slot that the world has used, also after its entity is gone
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: counts the rows of the archetypes that where() leaves
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: counts disabled rows only when the query includes them
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: finds the entities with no dense component, however few rows there are
-    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: agrees with a model of the two sides, across random worlds
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: agrees with a model of the three orders, across random worlds
 
 SPARSE-7:
   rule: A run of ids from a sparse walk is a copy, and it is valid until the next run of that walk. A walk inside the callback has a run of its own. A callback that throws gives its run back.
   tests:
-    - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: keeps the outer run intact through a nested walk
+    - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: "keeps the outer run intact through a nested walk: %s"
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: serves the next walk again after a callback that throws
 
 SPARSE-8:
-  rule: The side that a walk starts from changes the order of the entities and nothing else. An entity that matches from the start of the walk until its turn comes once, also when a callback moves it to another archetype. An entity that stops matching before its turn does not come. An entity that starts to match during the walk can be left out. In a walk by runs of ids, the turn of an entity is the moment when its run is made. After a change that only a production build lets through, as ROW-11 and QUERY-18 say, the walk may break this.
-  why: The numbers of a world choose the side, so a callback that is right from one side must be right from the other.
+  rule: The order that a walk takes changes the order of the entities and nothing else. An entity that matches from the start of the walk until its turn comes once, also when a callback moves it to another archetype. An entity that stops matching before its turn does not come. An entity that starts to match during the walk can be left out. In a walk by runs of ids, the turn of an entity is the moment when its run is made. After a change that only a production build lets through, as ROW-11 and QUERY-18 say, the walk may break this.
+  why: The numbers of a world choose the order, so a callback that is right in one order must be right in the others.
   tests:
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "a callback %s"
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: a callback moves one that came to an archetype to come
@@ -989,6 +1067,16 @@ SPARSE-8:
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "in production, a callback %s"
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "in production, a callback of a run %s"
     - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "keeps the outer walk intact through other walks inside it: %s"
+
+SPARSE-9:
+  rule: The first walk by slot that needs a sparse component gives it one bit for each slot. From then on, an add and a remove keep the bits right. A restore and a rollback drop them, and the next walk by slot makes them again.
+  why: A world that never walks by slot pays neither memory nor time for them. A component that has them grows by a 32nd of what its list of positions takes.
+  tests:
+    - src/core/ecs/__tests__/integration/sparse_slot_bits.test.ts: has no bits until a walk by slot needs them
+    - src/core/ecs/__tests__/integration/sparse_slot_bits.test.ts: are made once, and again after a restore
+    - src/core/ecs/__tests__/integration/sparse_slot_bits.test.ts: gives nothing that a restore inside the walk took away
+    - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: "splits a long match into runs and keeps the order: %s"
+    - src/core/ecs/__tests__/integration/sparse_slot_bits.test.ts: finds the same entities as a model, through adds, removes, growth, restores and rollbacks
 
 # Refs and cursors
 
@@ -1086,6 +1174,9 @@ CHANGE-5:
     - src/core/ecs/__tests__/integration/transact.test.ts: onSet on a sparse component, and only for the write that stayed
     - src/core/ecs/__tests__/integration/after_error.test.ts: leaves a host write for the next update to report
     - src/core/ecs/__tests__/integration/entity_set_modes.test.ts: gives a write back when its frame is undone
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: the row ticks of a component that began to have them after the last copy
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "the entities that left a sparse component since the last look, and not the ones before"
+    - src/core/ecs/__tests__/integration/transact.test.ts: "random faults in every frame, ${float ? \"float\" : \"integer\"} columns"
 
 CHANGE-6:
   rule: A column that a chunk walk takes gets the change tick of that moment, and not the one of the start of the walk.
@@ -1137,6 +1228,7 @@ CHANGE-11:
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: ${name} over a sparse component
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: addComponents over a dense and a sparse component, with a new one
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: a new component goes to onAdd and not to the row grain
+    - src/core/ecs/__tests__/integration/one_move_per_run.test.ts: "agrees with a model, across random runs: seed %i"
 
 CHANGE-12:
   rule: An enable counts as a change of every component of the entity that has a field.
@@ -1279,17 +1371,21 @@ QUERY-9:
     - src/core/ecs/__tests__/unit/query_for_each_reentrancy.test.ts: a walk with a where() term keeps its archetypes through a nested walk
 
 QUERY-10:
-  rule: A query keeps its list of the archetypes with rows until the dirty epoch of the world moves. The epoch moves when an archetype gets its first row or its first enabled row, and when it loses the last one.
+  rule: A query keeps its list of the archetypes with rows until one of the archetypes that its component masks match gets its first row or its first enabled row, or loses the last one. A change in another archetype leaves the list as it is. After a restore or a rollback, every query makes its list again.
+  why: Making the list takes a look at every archetype that matches, and a frame changes few of them.
   tests:
     - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: a walk visits an archetype after its first enabled row, and not after the last one left
-    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: coalesces N immediate addComponent calls into zero epoch bumps once the target archetype is non-empty
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: stays the same while entities join an archetype that has rows
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: "stays the same after %s in an archetype that it does not match"
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: is made again for each query that shares the component masks
     - src/core/ecs/__tests__/integration/transact.test.ts: "random faults in every frame, ${float ? \"float\" : \"integer\"} columns"
     - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: "does not visit an archetype that a queued %s emptied"
+    - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: "follows an archetype that %s in a run of queued %s, for %s entities"
     - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: finds an entity that a queued removal moved before the next removal threw
     - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: visits an archetype whose first row is disabled, when the query includes disabled rows
     - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: deferred add + flushStructural sees an enabled row into an all-disabled archetype
-    - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: deferred destroy + flush bumps the epoch once when an archetype empties
-    - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: bumps the dirty epoch on the enabledCount 0→1 crossing (white-box)
+    - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: a queued despawn of every entity gives a new list
+    - src/core/ecs/__tests__/unit/store_query_epoch_zero_crossings.test.ts: the first enabled row gives a new list
     - src/core/ecs/__tests__/integration/frame_seams.test.ts: a cached query agrees with the entities after a flush hits the memory cap
 
 QUERY-11:
@@ -1347,6 +1443,21 @@ QUERY-19:
   tests:
     - src/core/ecs/__tests__/integration/query_expression.test.ts: refuses a sparse component, at any depth
 
+QUERY-20:
+  rule: firstEntity() gives the first entity of forEachEntity(), and looks at no entity after it. singleEntity() stops at its second match, and walks again only to count them all for its error. An answer allocates nothing. A query with hierarchy() is the exception to all of this, because it needs its whole order first.
+  tests:
+    - src/core/ecs/__tests__/integration/first_match.test.ts: "gives the first entity of the walk, and the only one or an error with the count: %s"
+    - src/core/ecs/__tests__/integration/first_match.test.ts: "looks at no entity after the match that answers: %s"
+    - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "allocates nothing in a warm firstEntity or singleEntity"
+
+QUERY-21:
+  rule: An archetype tells the queries that match it once that its first or its last row changed, and again only after one of them made its list again.
+  why: Entities that come and go in an archetype of their own must not cost more with more queries while no query looks.
+  tests:
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: is told once about entities that come and go, until a query looks
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: is right for a query that is made after the last change
+    - src/core/ecs/__tests__/unit/store_query_dirty_epoch.test.ts: "is right after each change when only %s looks"
+
 # When a queued change is applied
 
 DEFER-1:
@@ -1393,6 +1504,7 @@ DEFER-7:
     - src/core/ecs/__tests__/integration/command_order.test.ts: every sequence of up to 4 commands on 2 components, observers ${observed}
     - src/core/ecs/__tests__/integration/command_order.test.ts: a replaced component reports onRemove before onAdd
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: a remove and an add in one flush make a new component
+    - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: a remove and one add of a single component make a new component
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: a second add after that remove replaces the new value
     - src/core/ecs/__tests__/integration/overwrite_is_a_change.test.ts: a flush without a remove forgets the one before it
     - src/core/ecs/__tests__/integration/command_order_scale.test.ts: leaves each pair as its last command says
@@ -1422,8 +1534,9 @@ DEFER-10:
     - src/core/ecs/__tests__/integration/after_error.test.ts: keeps what a command of an onSet observer did in the frame before
 
 DEFER-11:
-  rule: Adds of one entity that were queued one after the other land together or not at all.
+  rule: Adds of one entity that were queued one after the other land together or not at all, and so do removes.
   tests:
+    - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: removes of one entity land together, with %s
     - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: "SAFE-133: adds of one entity land together, with %s"
     - src/core/ecs/__tests__/integration/refused_call_steps.test.ts: leaves no archetype when %s
 
@@ -2668,7 +2781,6 @@ RELATION-12:
     - src/plugins/relations/__tests__/relations.test.ts: restore into a dirty multi world replaces the prior contents
     - src/plugins/relations/__tests__/relations.test.ts: a destroyed-target cascade works on a restored world (reverse index live)
     - src/plugins/relations/__tests__/relations.test.ts: "multi: forward sets, reverse index, and stateHash all round-trip"
-    - src/core/ecs/__tests__/integration/transact.test.ts: 'random faults in every frame, ${float ? "float" : "integer"} columns'
     - src/plugins/relations/__tests__/dead_targets.test.ts: restoreSparse drops them too
 
 RELATION-13:
@@ -2686,6 +2798,7 @@ RELATION-14:
   tests:
     - src/plugins/relations/__tests__/relations_traversal.test.ts: up-walk stops at a dangling dead handle, not the recycled slot's occupant
     - src/plugins/relations/__tests__/relations_hierarchy_query.test.ts: a dead parent whose slot has a new entity still makes a root
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "sees a parent that dies, and one that a rollback brings back"
 
 RELATION-15:
   rule: A walk over links that form a ring throws in a dev build. In production it stops at an entity that it already has, so it ends and gives each entity once.
@@ -2694,6 +2807,7 @@ RELATION-15:
     - src/plugins/relations/__tests__/relations_traversal.test.ts: throws RELATION_CYCLE on a cascade through a cycle (no hang)
     - src/plugins/relations/__tests__/relations_hierarchy_query.test.ts: throws RELATION_CYCLE on a cyclic chain in __DEV__
     - src/plugins/relations/__tests__/relations_traversal.test.ts: ends, and gives each entity of the ring once
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "is not kept from a walk that threw on a ring, in a frame that went back"
 
 RELATION-16:
   rule: A hierarchy query visits the entities by rising depth, and those of one depth by rising slot. The depth counts every ancestor, also one that the query does not match, and an entity without a parent has depth 0.
@@ -2707,10 +2821,11 @@ RELATION-17:
   rule: A hierarchy query settles its entities and their order before the first callback. A callback can change links, despawn an entity or walk again, and the outer walk stays as it was. It can therefore give an entity that a callback despawned.
   tests:
     - src/plugins/relations/__tests__/hierarchy_memory.test.ts: keeps the order of a walk while its callback walks again, links and despawns
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: stays as it was for a walk whose callback links and walks again
     - src/core/ecs/__tests__/breakage/walk_guard.test.ts: a hierarchy gives the entities and the order from its start
 
 RELATION-18:
-  rule: Each hierarchy walk stores depths above every number that the walks before it stored, so an old number means that the depth is not known. The stored numbers go back to 0 before they pass 32 bits.
+  rule: A hierarchy walk that orders again stores depths above every number that the walks before it stored, so an old number means that the depth is not known. The stored numbers go back to 0 before they pass 32 bits.
   why: The depths of all walks share one list, and nothing clears it between two walks.
   tests:
     - src/plugins/relations/__tests__/hierarchy_memory.test.ts: matches a depth computed from targetOf while links, entities and the world change
@@ -2747,6 +2862,17 @@ RELATION-22:
   tests:
     - src/plugins/relations/__tests__/undefined_target.test.ts: throws for a target that is undefined, and removes nothing
     - src/plugins/relations/__tests__/undefined_target.test.ts: "control: a call without the target removes every link"
+
+RELATION-23:
+  rule: A hierarchy query keeps its order from one walk to the next while no link of the relation and no match of the query changed. A relation that keeps its links to dead targets orders again after each spawn and despawn, because the death of a parent makes a root.
+  tests:
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: reads no link again while no link and no match changed
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "sees another entity in the place of one, and one that is gone at the end"
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "is not kept from a walk that threw on a ring, in a frame that went back"
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: sees a second link in the tick of a walk
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "sees a parent that dies, and one that a rollback brings back"
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: "belongs to one query, with its own depth"
+    - src/plugins/relations/__tests__/hierarchy_memory.test.ts: stays as it was for a walk whose callback links and walks again
 
 # Observers and their rounds
 
@@ -2909,6 +3035,7 @@ RESTORE-3:
     - src/plugins/snapshots/__tests__/restore_live_world.test.ts: into a new world that has none of the combinations
     - src/plugins/snapshots/__tests__/restore_live_world.test.ts: into a world where the combinations appeared in another order
     - src/plugins/snapshots/__tests__/restore_live_world.test.ts: the bytes of a memory region load
+    - src/plugins/snapshots/__tests__/packed_save.test.ts: of a world with room for %i rows loads into one with room for %i
 
 RESTORE-4:
   rule: A save loads only into a world that fits it. The components have the same types in the same order, memory.entities and the sizes of the memory regions are equal, and the plugin stores have the same names in the same order.
@@ -3007,6 +3134,25 @@ RESTORE-17:
   tests:
     - src/plugins/snapshots/__tests__/saved_names.test.ts: "of %s refuses before it takes memory for them"
 
+RESTORE-18:
+  rule: ecs.transact copies only the parts of the world that changed since its last copy. The consumer regions, the plugin stores and the scheduling state carry no number, so it copies them each time.
+  tests:
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "in a world that hashes, saves and rolls back at any time, seed %i"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "one column of the many, and nothing in a frame after no change"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: the rows that a batch call moved after the last copy
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: a disabled entity that got its first tag after the last copy
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: the row ticks of a component that began to have them after the last copy
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "the entities that left a sparse component since the last look, and not the ones before"
+
+RESTORE-19:
+  rule: During ecs.transact, a relation keeps the members of each key as they were before the first change, and of no other key. A rollback puts these back in their order. When the call ends, nothing of it stays in memory.
+  why: A copy of all links in each frame costs more than the frame that changes one.
+  tests:
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "in a world that hashes, saves and rolls back at any time, seed %i"
+    - src/core/ecs/__tests__/integration/transact.test.ts: "random faults in every frame, ${float ? \"float\" : \"integer\"} columns"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "its links, also when the frame loaded a save"
+    - src/core/ecs/__tests__/integration/kept_parts.test.ts: "only the sources of the parents that a frame changes, and forgets them"
+
 # The worker pool
 
 WORKER-1:
@@ -3057,8 +3203,10 @@ WORKER-8:
     - src/plugins/workers/__tests__/parallel_pass.test.ts: leave out a disabled entity
 
 WORKER-9:
-  rule: The workers divide the enabled rows of each archetype, so that each row belongs to exactly one of them. Each worker works out its own part, from the row count, its index and the number of workers.
+  rule: Each enabled row belongs to exactly one chunk of a pass, and a worker that is free takes the next chunk. A worker with slow rows therefore takes fewer of them. Which worker gets a row changes from pass to pass, and one worker can call the kernel several times for one archetype.
   tests:
+    - src/plugins/workers/__tests__/parallel_chunks.test.ts: go to the other workers while one is busy
+    - src/plugins/workers/__tests__/parallel_chunks.test.ts: run one time each, over archetypes of every size, with %i worker(s)
     - src/plugins/workers/__tests__/parallel_split.test.ts: leaves the sequential state hash across %i worker(s)
 
 WORKER-10:
@@ -3262,6 +3410,12 @@ WORKER-38:
   why: The pass ends when the kernel returns, so nothing would wait for the rest.
   tests:
     - src/plugins/workers/__tests__/parallel_answers.test.ts: "P4, a kernel that answers with a promise > %s: the pass throws and says why"
+
+WORKER-39:
+  rule: The size of a chunk is the square root of the rows for each worker times 64, rounded up. The last chunk of a pass can be smaller, and an archetype that ends inside a chunk divides it into more than one call.
+  why: Small chunks cost more claims, and large ones let workers wait at the end. The sum of the two is smallest at the root of the rows for each worker times the cost of a claim. That cost is 20 to 100 rows of the lightest kernel, from one worker to eight.
+  tests:
+    - src/plugins/workers/__tests__/parallel_chunks.test.ts: "come in chunks: %i worker(s) and %i rows make chunks of %i"
 
 # Solid views
 
@@ -3482,6 +3636,7 @@ PRIMITIVE-9:
     - src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: gives back the buffers of one very large frame that adds and removes one component
     - src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: gives back the buffer of one very large frame that adds fields
     - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "allocates nothing in warm frames: %s"
+    - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "allocates nothing in warm frames by slot: %s"
     - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "gives back the buffer of one very large walk: %s"
     - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "keeps no more buffers after callbacks that throw: %s"
 

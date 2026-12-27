@@ -1,27 +1,30 @@
 /***
  * Transaction, the copy of the world around one `ecs.transact()`.
  *
- * It holds the arrays that each copy reuses. It reads and writes the world through
- * `SnapshotHost`, as `snapshot_service.ts` does, and uses the codec of the relations
- * from `../relations/relation_store.ts`.
+ * It holds the copy of each part from one call to the next, and copies the parts that
+ * changed. It reads and writes the world through `SnapshotHost`, as
+ * `snapshot_service.ts` does. The relations record their own changes, see
+ * `../relations/link_sets.ts`.
  ***/
 
 import { DEV } from "../../dev_flag";
 import { accessCheck } from "../../core/ecs/access_check";
-import { createEntityId, type EntityID } from "../../core/ecs/entity";
+import { SPARSE_ID_BASE } from "../../core/ecs/component";
 import type { EntityAllocator } from "../../core/ecs/entity_allocator";
 import type { SavedRows } from "../../core/ecs/archetype";
 import type { SavedMembers } from "../../core/ecs/sparse_store";
-import { keepPrefix, putPrefix } from "../../core/ecs/saved_state";
+import { keepPrefix, NO_TICK, putPrefix, unreportedWriteError } from "../../core/ecs/saved_state";
 import type { SnapshotHost } from "../../core/ecs/snapshot";
 import { ECS_ERROR, ECSError } from "../../core/ecs/utils/error";
 import { UNASSIGNED } from "../../core/ecs/utils/constants";
-import { restoreRelations, snapshotRelations } from "../relations/relation_store";
 
 export class Transaction {
 	private _active = false;
-	private readonly _rows: SavedRows[] = [];
-	private readonly _members: SavedMembers[] = [];
+	private readonly _rows: (SavedRows | undefined)[] = [];
+	private readonly _members: (SavedMembers | undefined)[] = [];
+	private readonly _regions: Uint8Array[] = [];
+	private _slots = NO_TICK;
+	private _free: readonly number[] = [];
 	private readonly _rowCapacities: number[] = [];
 	private _archetypes: Int32Array | undefined;
 	private _entityRows: Int32Array | undefined;
@@ -54,6 +57,8 @@ export class Transaction {
 		try {
 			const undo = this._save();
 			try {
+				// contract: RESTORE-19
+				for (const rel of this._host.relationStores()) rel.startRecord();
 				frame();
 			} catch (err) {
 				const failed = undo();
@@ -65,25 +70,57 @@ export class Transaction {
 				);
 			}
 		} finally {
+			// contract: RESTORE-19
+			for (const rel of this._host.relationStores()) rel.endRecord();
 			// contract: RESTORE-16
 			this._active = false;
 		}
 	}
 
-	// contract: RESTORE-13
+	// contract: HASH-12
+	private _dropUnreported(): void {
+		const host = this._host;
+		host.archetypes().forEach((arch, i) => {
+			const save = this._rows[i];
+			const cid = save === undefined ? null : arch.unreportedIn(save);
+			if (cid === null) return;
+			this._rows[i] = undefined;
+			throw unreportedWriteError(`transact: ${host.componentLabel(cid)}`);
+		});
+		host.sparseStores().forEach((store, i) => {
+			const save = this._members[i];
+			if (save === undefined || !store.hasUnreported(save)) return;
+			this._members[i] = undefined;
+			throw unreportedWriteError(`transact: ${host.componentLabel(SPARSE_ID_BASE + i)}`);
+		});
+	}
+
+	// contract: RESTORE-13, RESTORE-18
 	private _save(): () => unknown[] {
+		if (DEV) this._dropUnreported();
+		// contract: HASH-10
+		this._host.advanceChangeTick();
 		const host = this._host;
 		const allocator = this._allocator;
 		const highWater = allocator.highWater;
 		const aliveCount = allocator.aliveCount;
-		const free = allocator.snapshotFreeIndices();
-		this._archetypes = keepPrefix(this._archetypes, host.entityArchetypes(), highWater);
-		this._entityRows = keepPrefix(this._entityRows, host.entityRows(), highWater);
-		this._generations = keepPrefix(this._generations, host.generations(), highWater);
-
 		const archs = host.archetypes();
 		const archCount = archs.length;
-		for (let i = 0; i < archCount; i++) this._rows[i] = archs[i].saveRows(this._rows[i]);
+		const slots = allocator.version;
+		let placed = this._slots === slots;
+		this._slots = NO_TICK;
+		for (let i = 0; i < archCount; i++) {
+			if (this._rows[i]?.rowsTick !== archs[i].rowsTick) placed = false;
+			this._rows[i] = archs[i].saveRows(this._rows[i]);
+		}
+		if (!placed) {
+			this._archetypes = keepPrefix(this._archetypes, host.entityArchetypes(), highWater);
+			this._entityRows = keepPrefix(this._entityRows, host.entityRows(), highWater);
+			this._generations = keepPrefix(this._generations, host.generations(), highWater);
+			this._free = allocator.snapshotFreeIndices();
+		}
+		this._slots = slots;
+		const free = this._free;
 		this._rowCapacities.length = 0;
 		// contract: RESTORE-14
 		host.rowCapacities(this._rowCapacities);
@@ -92,10 +129,10 @@ export class Transaction {
 		for (let i = 0; i < sparseCount; i++)
 			this._members[i] = sparse[i].saveMembers(this._members[i]);
 		const relationCount = host.relationStores().length;
-		const relations = snapshotRelations(host.relationStores());
-		// contract: RELATION-5
-		const sources = host.relationStores().map((rel) => rel.sourceOrder());
-		const regions = host.regionBytes().map((bytes) => bytes.slice());
+		const regions = this._regions;
+		const live = host.regionBytes();
+		for (let i = 0; i < live.length; i++)
+			regions[i] = keepPrefix(regions[i], live[i], live[i].length);
 		const scheduling = host.saveScheduling();
 		const tick = host.tick();
 		const clock = { ...host.frameClock() };
@@ -122,19 +159,12 @@ export class Transaction {
 			const stores = host.sparseStores();
 			for (let i = 0; i < stores.length; i++)
 				stores[i].loadMembers(i < sparseCount ? this._members[i] : undefined);
-			const gens = host.generations();
-			const createId = (index: number): EntityID => createEntityId(index, gens[index]);
 			const rels = host.relationStores();
+			// contract: RELATION-5, RESTORE-19
+			for (let r = 0; r < relationCount; r++) rels[r].undoRecord();
 			for (let r = relationCount; r < rels.length; r++) rels[r].resetIndices();
-			// contract: RELATION-12
-			restoreRelations(rels.slice(0, relationCount), relations, createId);
-			for (let r = 0; r < relationCount; r++) {
-				rels[r].rebuildReverse(createId);
-				// contract: RELATION-5
-				rels[r].applySourceOrder(sources[r]);
-			}
 			// contract: RESTORE-13
-			host.regionBytes().forEach((bytes, i) => bytes.set(regions[i]));
+			host.regionBytes().forEach((bytes, i) => putPrefix(bytes, regions[i], bytes.length));
 			scheduling();
 			host.setTick(tick);
 			Object.assign(host.frameClock(), clock);

@@ -1052,10 +1052,10 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		if (cached !== undefined) return cached.query;
 
 		// contract: QUERY-1
-		const result = this._store.registerQuery(include, exclude ?? undefined, anyOf ?? undefined);
+		const matched = this._store.registerQuery(include, exclude ?? undefined, anyOf ?? undefined);
 		// contract: QUERY-2
 		const q = new Query(
-			result,
+			matched,
 			defs as ComponentDef[],
 			this,
 			include.copy(),
@@ -1063,7 +1063,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 			anyOf?.copy() ?? null,
 			this._nextQueryIdCounter++
 		);
-		this._store.updateQueryRef(result, q);
 		// contract: QUERY-2, QUERY-3
 		this.caches.addDedup(key, {
 			includeMask: include.copy(),
@@ -1635,10 +1634,6 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		this._store.noteScan(cid);
 	}
 
-	public getQueryDirtyEpoch(): number {
-		return this._store.queryDirtyEpoch;
-	}
-
 	/** QueryResolver implementation, sparse-membership match path. */
 	public forEachSparseMatch(
 		filter: ArchetypeFilter,
@@ -1646,6 +1641,15 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		cb: (entityId: EntityID) => void
 	): void {
 		this._store.forEachSparseMatch(filter, denseArchetypes, cb);
+	}
+
+	/** QueryResolver implementation, the first sparse match, or the only one. */
+	public firstSparseMatch(
+		filter: ArchetypeFilter,
+		denseArchetypes: readonly Archetype[],
+		only: boolean
+	): EntityID | undefined {
+		return this._store.firstSparseMatch(filter, denseArchetypes, only);
 	}
 
 	/** QueryResolver implementation, the sparse match in runs of ids. */

@@ -123,6 +123,7 @@ export interface RelationLink {
 
 export interface RelationStoreView {
 	readonly exclusive: boolean;
+	readonly stateTick: number;
 	forEachCanonicalTargetSet(cb: CanonicalTargetSetFn): void;
 	resetIndices(): void;
 	restoreAddTarget(index: number, tgt: EntityID, src: EntityID): void;
@@ -130,10 +131,15 @@ export interface RelationStoreView {
 	dropDeadTargets(isAlive: (id: EntityID) => boolean): void;
 	sourceOrder(): SourceOrder[];
 	applySourceOrder(orders: readonly SourceOrder[]): void;
+	startRecord(): void;
+	endRecord(): void;
+	undoRecord(): void;
 }
 
 export interface RelationServiceHost {
 	isAlive(id: EntityID): boolean;
+	changeTick(): number;
+	slotsVersion(): number;
 	hasSparse(entityId: EntityID, def: SparseComponentDef): boolean;
 	pushSparseStore(fieldNames: string[], fieldTypes: TypedArrayTag[]): SparseComponentDef;
 	sparseStoreOf(def: SparseComponentDef): SparseComponentStore;

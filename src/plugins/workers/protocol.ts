@@ -20,8 +20,9 @@ export const CTL_HAS_EXCLUDE = CTL_EXCLUDE + COMPONENT_MASK_WORDS;
 export const CTL_ANY_OF = CTL_HAS_EXCLUDE + 1;
 export const CTL_HAS_ANY_OF = CTL_ANY_OF + COMPONENT_MASK_WORDS;
 export const CTL_MOVED = CTL_HAS_ANY_OF + 1;
+export const CTL_NEXT_ROW = CTL_MOVED + 1;
 
-const CTL_WORDS = CTL_MOVED + 1;
+const CTL_WORDS = CTL_NEXT_ROW + 1;
 
 // contract: WORKER-34
 export const CTL_DT = (CTL_WORDS + 1) >> 1;

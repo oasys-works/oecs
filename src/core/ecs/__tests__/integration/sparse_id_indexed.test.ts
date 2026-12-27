@@ -208,6 +208,7 @@ describe("the member list of a sparse component", () => {
 	it("a walk after the member list grew sees every member", () => {
 		const { ecs, S } = build();
 		const Second = ecs.registerComponent({ w: "i32" }, { storage: "sparse" });
+		const Elsewhere = ecs.registerTag();
 		const runs = (query: Pick<Query<never>, "forEachIds">) => {
 			const seen: number[] = [];
 			query.forEachIds((ids, count) => {
@@ -224,6 +225,8 @@ describe("the member list of a sparse component", () => {
 			if (i % 50 === 0) {
 				expect(runs(ecs.query(S))).toEqual(want);
 				expect(runs(ecs.query(S).and(Second))).toEqual(want);
+				// So many slots that no walk goes over them.
+				if (i === 0) ecs.spawnMany(ecs.template(Elsewhere), 20_000);
 			}
 		}
 	});

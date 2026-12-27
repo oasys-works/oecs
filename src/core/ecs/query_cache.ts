@@ -23,7 +23,6 @@ export interface QueryHost {
 	advanceChangeTick(): number;
 	trace: FrameTraceSink | null;
 	readonly anyDirtyTracked: boolean;
-	readonly queryDirtyEpoch: number;
 	noteSet(cid: number, arch: Archetype, row: number, eid: EntityID): void;
 	noteSetEntity(def: ComponentHandle, eid: EntityID): void;
 	noteScan(cid: number): void;
@@ -32,6 +31,11 @@ export interface QueryHost {
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void;
+	firstSparseMatch(
+		filter: ArchetypeFilter,
+		denseArchetypes: readonly Archetype[],
+		only: boolean
+	): EntityID | undefined;
 	forEachSparseIds(
 		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
@@ -96,13 +100,17 @@ export interface QueryResolver {
 	getLastRunTick(): number;
 	getChangeTick(): number;
 	noteScan(cid: number): void;
-	getQueryDirtyEpoch(): number;
 	nextQueryId(): number;
 	forEachSparseMatch(
 		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],
 		cb: (entityId: EntityID) => void
 	): void;
+	firstSparseMatch(
+		filter: ArchetypeFilter,
+		denseArchetypes: readonly Archetype[],
+		only: boolean
+	): EntityID | undefined;
 	forEachSparseIds(
 		filter: ArchetypeFilter,
 		denseArchetypes: readonly Archetype[],

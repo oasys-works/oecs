@@ -115,11 +115,9 @@ describe("the target of an exclusive relation in a deterministic world", () => {
 		const world = ECS.create({ deterministic: true, plugins: [relations()] });
 		const One = world.relations.register();
 		const [source, , last] = [world.spawn(), world.spawn(), world.spawn()];
-		let target = last;
-		for (let i = 0; i < 1500; i++) {
-			world.despawn(target);
-			target = world.spawn();
-		}
+		world.despawn(last);
+		world["_store"].entityAllocator.generations[2] = ~1500;
+		const target = world.spawn();
 		world.despawn(world.spawn());
 		const odd = Array.from({ length: 3 }, () => world.spawn()).concat(target);
 		for (const e of odd) {

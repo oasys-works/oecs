@@ -6,7 +6,7 @@ import type { EntityID } from "../../../core/ecs/entity";
 import { SCHEDULE } from "../../../core/ecs/phase";
 import { ECS_ERROR, ECSError } from "../../../core/ecs/utils/error";
 import { workers, type AttachWorkersOptions, type WorkerPool } from "../../workers";
-import { CTL_DONE, CTL_DT, CTL_EPOCH, CTL_FAILED, CTL_MOVED } from "../protocol";
+import { CTL_DONE, CTL_DT, CTL_EPOCH, CTL_FAILED, CTL_MOVED, CTL_NEXT_ROW } from "../protocol";
 import { WORKER_URL } from "./parallel_fixture";
 import { entryWith, watchThreads, type WatchedThreads } from "./thread_fixture";
 
@@ -96,13 +96,16 @@ describe("the job of a pass", () => {
 			return real(array, index, value);
 		}) as typeof Atomics.store;
 		const job = (words: Int32Array): number[] =>
-			[...words].filter((_, i) => ![CTL_EPOCH, CTL_DONE, CTL_FAILED, CTL_MOVED].includes(i));
+			[...words].filter(
+				(_, i) => ![CTL_EPOCH, CTL_DONE, CTL_FAILED, CTL_MOVED, CTL_NEXT_ROW].includes(i)
+			);
 		try {
 			for (let frame = 0; frame < 6; frame++) {
 				const now = frame % 2;
 				jobs.forEach((each, i) => (each.on = i === now));
 				w.ecs.update(1 / (frame + 3));
 				expect(job(seen)).toEqual(job(control));
+				expect(seen[CTL_NEXT_ROW]).toBe(0);
 				expect(w.read("x")).toEqual(all([FIRST, SECOND][now]));
 			}
 		} finally {
@@ -131,7 +134,7 @@ describe("the job of a pass", () => {
 		expect(w.read("dt")).toEqual(all(Math.PI));
 		w.ecs.update(1 / 3);
 		expect(w.read("dt")).toEqual(all(1 / 3));
-		expect(CTL_DT * 2).toBeGreaterThan(CTL_MOVED);
+		expect(CTL_DT * 2).toBeGreaterThan(CTL_NEXT_ROW);
 		expect(controlOf(pool)[CTL_MOVED]).toBe(0);
 	});
 });

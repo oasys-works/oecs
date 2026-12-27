@@ -9,6 +9,7 @@
 import { ECS_ERROR, ECSError } from "./utils/error";
 import {
 	createEntityId,
+	FIRST_WORN_GENERATION,
 	MAX_INDEX,
 	MAX_LIVE_GENERATION,
 	RETIRED_GENERATION,
@@ -19,7 +20,7 @@ import { DEV } from "../../dev_flag";
 
 export interface EntityAllocatorHost {
 	readonly grow: (slots: number) => void;
-	readonly onRetired: () => void;
+	readonly onUsedUp: () => void;
 }
 
 export class EntityAllocator {
@@ -27,11 +28,14 @@ export class EntityAllocator {
 	private _lengthView: Uint32Array;
 	private _highWater = 0;
 	private readonly _freeIndices: number[] = [];
+	private readonly _wornIndices: number[] = [];
 	private _aliveCount = 0;
 	private readonly _limit: number;
 	private readonly _host: EntityAllocatorHost;
 
 	public lastIndex = 0;
+	// contract: HASH-10
+	public version = 0;
 
 	constructor(
 		limit: number,
@@ -62,24 +66,31 @@ export class EntityAllocator {
 		return this._aliveCount;
 	}
 
-	public get freeCount(): number {
-		return this._freeIndices.length;
-	}
-
 	public get freeIndices(): readonly number[] {
 		return this._freeIndices;
 	}
 
+	public get wornIndices(): readonly number[] {
+		return this._wornIndices;
+	}
+
 	// contract: ENTITY-3, ENTITY-6
 	public alloc(): EntityID {
+		this.version++;
 		let index: number;
 		let generation: number;
-		if (this._freeIndices.length > 0) {
-			index = this._freeIndices.pop()!;
+		if (this._freeIndices.length === 0 && this._highWater >= this._limit) this._makeRoom(1, 1);
+		const free =
+			this._freeIndices.length > 0
+				? this._freeIndices
+				: this._highWater <= MAX_INDEX
+					? null
+					: this._wornIndices;
+		if (free !== null) {
+			index = free.pop()!;
 			generation = ~this._generations[index];
 			this._generations[index] = generation;
 		} else {
-			if (this._highWater >= this._limit) this._makeRoom(1, 1);
 			index = this._highWater++;
 			this._generations[index] = INITIAL_GENERATION;
 			generation = INITIAL_GENERATION;
@@ -126,31 +137,42 @@ export class EntityAllocator {
 			);
 		}
 		const needed = this._highWater + fresh;
-		if (needed > MAX_INDEX + 1) {
+		// contract: ENTITY-19
+		if (needed > MAX_INDEX + 1 + this._wornIndices.length) {
 			throw new ECSError(
 				ECS_ERROR.EID_MAX_INDEX_OVERFLOW,
 				`Cannot spawn ${count} more: of the ${MAX_INDEX + 1} entity slots that ids can name, ${alive} hold an entity and ${this.retiredCount} are retired. ` +
 					`A slot retires after ${MAX_LIVE_GENERATION} entities, so that no id names two of them. A despawn does not bring it back. Move the entities to a new world`
 			);
 		}
-		return needed;
+		return Math.min(needed, MAX_INDEX + 1);
+	}
+
+	public get usedUpCount(): number {
+		return this._highWater - this._aliveCount - this._freeIndices.length;
 	}
 
 	public get retiredCount(): number {
-		return this._highWater - this._aliveCount - this._freeIndices.length;
+		return this.usedUpCount - this._wornIndices.length;
 	}
 
 	// contract: ENTITY-2, ENTITY-3
 	public release(index: number, generation: number): void {
+		this.version++;
 		this._aliveCount--;
 		const nextGen = generation + 1;
 		if (nextGen < RETIRED_GENERATION) {
 			this._generations[index] = ~nextGen;
-			this._freeIndices.push(index);
+			if (nextGen < FIRST_WORN_GENERATION) {
+				this._freeIndices.push(index);
+				return;
+			}
+			// contract: ENTITY-19
+			this._wornIndices.push(index);
 		} else {
 			this._generations[index] = RETIRED_GENERATION;
-			if (DEV) this._host.onRetired();
 		}
+		if (DEV) this._host.onUsedUp();
 	}
 
 	public isAliveIndex(index: number, generation: number): boolean {
@@ -162,21 +184,26 @@ export class EntityAllocator {
 	}
 
 	public snapshotFreeIndices(): number[] {
-		return this._freeIndices.slice();
+		return this._wornIndices.concat(this._freeIndices);
 	}
 
 	public setHighWater(value: number): void {
+		this.version++;
 		this._highWater = value;
 	}
 
 	public restoreHostState(freeIndices: readonly number[], aliveCount: number): void {
+		this.version++;
 		this._freeIndices.length = 0;
+		this._wornIndices.length = 0;
 		const generations = this._generations;
 		for (let i = 0; i < freeIndices.length; i++) {
 			const index = freeIndices[i];
-			this._freeIndices.push(index);
 			// contract: ENTITY-3
 			if (generations[index] >= 0) generations[index] = ~generations[index];
+			// contract: ENTITY-19
+			const worn = ~generations[index] >= FIRST_WORN_GENERATION;
+			(worn ? this._wornIndices : this._freeIndices).push(index);
 		}
 		this._aliveCount = aliveCount;
 	}

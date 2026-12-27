@@ -72,8 +72,8 @@ SAVE-5:
     from: "U32 * (hasEvents ? 8 : ordered ? 7 : 6)"
     to: "U32 * (hasEvents ? 9 : ordered ? 7 : 6)"
   - file: src/core/ecs/snapshot.ts
-    from: export const ECS_SNAPSHOT_VERSION = 6;
-    to: export const ECS_SNAPSHOT_VERSION = 5;
+    from: export const ECS_SNAPSHOT_VERSION = 7;
+    to: export const ECS_SNAPSHOT_VERSION = 6;
   - file: src/plugins/snapshots/snapshot_service.ts
     from: parseHostState(sections.host, sections.hasClock, sections.hasSteps)
     to: parseHostState(sections.host)
@@ -86,3 +86,29 @@ SAVE-5:
   - file: src/plugins/snapshots/snapshot_service.ts
     from: parseSavedEvents(sections.events, sections.hasSteps)
     to: parseSavedEvents(sections.events)
+  - file: src/plugins/snapshots/resume.ts
+    from: |
+      		version !== ROOMY_ECS_SNAPSHOT_VERSION &&
+    to: ""
+SAVE-6:
+  - file: src/core/store/pack.ts
+    from: "({ ...desc, rowCapacity: desc.rowCount })"
+    to: ({ ...desc })
+  - file: src/core/store/pack.ts
+    from: |
+      		bindingsRegionBytes: 0,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: |
+      		layoutFloor: 0,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: desc.rowCount * stride
+    to: (desc.rowCount - 1) * stride
+  - file: src/core/store/pack.ts
+    from: |
+      		storeBase,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: storeRegionBytes(source).forEach((bytes, i) => regions[i].set(bytes));
+    to: ""
