@@ -658,7 +658,7 @@ const MUTANTS = [
 		id: "or-matches-like-and",
 		what: "or requires every operand instead of one",
 		find: `function or(...terms) {
-  const parts = terms.map(exprMatcher);
+  const parts = terms.map((e) => exprMatcher(e, "or"));
   const name = \`or(\${terms.map(exprName).join(", ")})\`;
   return {
     name,
@@ -671,7 +671,7 @@ const MUTANTS = [
   };
 }`,
 		to: `function or(...terms) {
-  const parts = terms.map(exprMatcher);
+  const parts = terms.map((e) => exprMatcher(e, "or"));
   const name = \`or(\${terms.map(exprName).join(", ")})\`;
   return {
     name,
@@ -813,6 +813,50 @@ const MUTANTS = [
 		find: `throw pluginMissingError(plugin, ` + "`ecs.${plugin}.${key}`" + `);`,
 		to: `return undefined;`
 	},
+	{
+		id: "a-full-command-ring-stays-silent",
+		what: "a drain says nothing about the commands that a full ring dropped",
+		devOnly: true,
+		find: `if (DEV) reportLostCommands(view, ringOff);`,
+		to: ``
+	},
+	{
+		id: "a-lost-command-fails-every-update",
+		what: "a drain that reports lost commands keeps the flag, so every later update fails",
+		devOnly: true,
+		find: `  view.setUint32(ringOff + COMMAND_RING_HEADER_OFFSETS.overflow_flag, 0, true);
+  throw new CommandRingError(`,
+		to: `  throw new CommandRingError(`
+	},
+	{
+		id: "a-failed-install-ends-nothing",
+		what: "a plugin that can't install leaves the holds of the others",
+		find: `          world.dispose();
+        } catch {
+        }
+        throw error;`,
+		to: `        } catch {
+        }
+        throw error;`
+	},
+	{
+		id: "an-expression-takes-a-sparse-component",
+		what: "and(), or() and not() take a sparse component, which no archetype holds",
+		devOnly: true,
+		find: `if (DEV) assertDenseDef(e, op);`,
+		to: `void 0;`
+	},
+	...[
+		["targetOf", "void 0"],
+		["targetsOf", "[]"],
+		["ancestorsOf", "[src]"]
+	].map(([call, nothing]) => ({
+		id: `a-dead-id-reads-the-slot-${call.toLowerCase()}`,
+		what: `${call} of a dead id gives the links of the entity that has its slot now`,
+		find: `      if (DEV) throw entityNotAliveError("${call}", src);
+      return ${nothing};`,
+		to: ``
+	})),
 	{
 		id: "a-second-plugin-of-one-name-installs",
 		what: "a second plugin of one name installs",
@@ -1493,8 +1537,38 @@ const MUTANTS = [
 		id: "a-second-run-starts-one-late",
 		what: "`forEachIds` skips one entity between two runs of ids",
 		first: "queries",
-		find: `      i = this._runNext;`,
-		to: `      i = this._runNext + 1;`
+		find: `buf, i);
+      i = this._runNext;`,
+		to: `buf, i);
+      i = this._runNext + 1;`
+	},
+	{
+		id: "a-walk-from-the-archetypes-forgets-the-other-terms",
+		what: "`forEachEntity` from the archetypes tests the first sparse term and no other",
+		first: "queries",
+		find: `if (rest !== null && !this._sparseTermsHold(rest, first, idx)) continue;`,
+		to: ``
+	},
+	{
+		id: "a-walk-from-the-archetypes-forgets-its-first-term",
+		what: "`forEachEntity` from the archetypes never tests the first sparse term",
+		first: "queries",
+		find: `if (!first.has(idx)) continue;`,
+		to: ``
+	},
+	{
+		id: "a-run-from-the-archetypes-forgets-a-term",
+		what: "`forEachIds` from the archetypes never tests the first sparse term",
+		first: "queries",
+		find: `this._fillSparseRun(settled, first, first, rest, filter, buf, i)`,
+		to: `this._fillSparseRun(settled, first, null, rest, filter, buf, i)`
+	},
+	{
+		id: "a-walk-starts-from-the-archetypes-without-the-bare-entities",
+		what: "a query that finds entities with no dense component starts from the archetypes, which hold none of them",
+		first: "queries",
+		find: `if (filter.admits(this._emptyArchetype())) return -1;`,
+		to: ``
 	},
 	{
 		id: "a-nested-run-shares-its-buffer",

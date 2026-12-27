@@ -199,14 +199,21 @@ describe("SAFE-26 where() filters every walk", () => {
 							if (JSON.stringify(got) !== JSON.stringify(expected)) wrong.push(`${name}: ${at}`);
 						};
 						const known = new Set(w.rows.map((r) => r.id));
-						const ordered = walk(plain).filter((e) => keep.has(e));
+						// A where() can leave few enough rows to change the side of the walk, as SPARSE-6 says.
+						const sides = [plain, where(w, base(w, start))].map((side) =>
+							JSON.stringify(walk(side).filter((e) => keep.has(e)))
+						);
 						const got = walk(q).filter((e) => known.has(e));
-						check("forEachEntity", got, ordered);
+						check(
+							"forEachEntity, in the order of a side",
+							sides.includes(JSON.stringify(got)),
+							true
+						);
 						check("forEachEntity, against the model", sorted(got), sorted(want));
 						check(
 							"forEachIds",
 							walkIds(q).filter((e) => known.has(e)),
-							ordered
+							got
 						);
 						check("firstEntity", q.firstEntity(), walk(q)[0]);
 						const n = walk(q).length;

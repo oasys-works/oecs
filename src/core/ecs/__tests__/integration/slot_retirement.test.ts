@@ -508,6 +508,29 @@ describe("SAFE-25 the readers that hold on to the slots", () => {
 	});
 
 	// contract: ENTITY-14
+	it("a sparse walk from the archetypes, when the slots grow inside it", () => {
+		const { ecs, P, Q, S } = build();
+		const Z = ecs.registerTag();
+		for (let i = 0; i < 20; i++) ecs.spawnBundle(Z(), S({ s: i }));
+		const ids = [0, 1, 2, 3].map((x) => ecs.spawnBundle(P({ x }), S({ s: x })));
+		for (const e of [ids[2], ids[3]]) ecs.addComponent(e, Z);
+		retire(ecs, LIMIT - 24);
+		const { capacity } = indexOf(ecs);
+		const seen: EntityID[] = [];
+		ecs
+			.query(P, S)
+			.not(Q)
+			.forEachEntity((e) => {
+				seen.push(e);
+				if (seen.length > 1) return;
+				ecs.spawn();
+				ecs.addComponent(ids[3], Q, { y: 1 });
+			});
+		expect(indexOf(ecs).capacity).toBeGreaterThan(capacity);
+		expect(seen).toEqual(ids.slice(0, 3));
+	});
+
+	// contract: ENTITY-14
 	it("a walk over the sources of an entity, after the slots grew", () => {
 		const { ecs, P, Q, One } = build();
 		const root = ecs.spawn();

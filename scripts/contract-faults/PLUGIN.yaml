@@ -7,15 +7,15 @@ PLUGIN-1:
     to: if (false)
   - file: src/core/ecs/ecs.ts
     from: |
-      				if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
+      			if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
     to: ""
   - file: src/core/ecs/ecs.ts
     from: |-
       for (let i = 0; i < plugins.length; i++) {
-      				const plugin = plugins[i] as
+      			const plugin = plugins[i];
     to: |-
       for (let i = plugins.length - 1; i >= 0; i--) {
-      				const plugin = plugins[i] as
+      			const plugin = plugins[i];
 PLUGIN-2:
   - file: src/core/ecs/plugin_slots.ts
     from: for (; !isRoot(from); from = Object.getPrototypeOf(from))
@@ -41,7 +41,7 @@ PLUGIN-3:
     from: for (const key of surfaceMembers(surface).keys()) {
     to: for (const key of Object.keys(surface)) {
   - file: src/core/ecs/ecs.ts
-    from: if (DEV) assertPluginSurface(world, plugin.name, surface);
+    from: if (DEV) assertPluginSurface(this, plugin.name, surface);
     to: ""
 PLUGIN-4:
   - file: src/core/ecs/plugin_slots.ts
@@ -172,3 +172,20 @@ PLUGIN-11:
   - file: src/core/ecs/store.ts
     from: if (i >= 0) this._savers = this._savers.filter((_, at) => at !== i);
     to: if (i >= 0) (this._savers as unknown[]).splice(i, 1);
+PLUGIN-12:
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      				try {
+      					world.dispose();
+      				} catch {}
+      				throw error;
+    to: "\t\t\t\tthrow error;"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      				try {
+      					world.dispose();
+      				} catch {}
+      				throw error;
+    to: |-
+      				world.dispose();
+      				throw error;

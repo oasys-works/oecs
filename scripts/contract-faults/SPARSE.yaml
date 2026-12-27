@@ -72,45 +72,10 @@ SPARSE-5:
     from: return this._pos;
     to: return ((this as any).keptPos ??= this._pos);
   - file: src/core/ecs/store.ts
-    from: |-
-      private _fillSparseRun(
-      		driver: SparseComponentStore,
-      		other: SparseComponentStore | null,
-      		rest: QueryTerms | null,
-      		filter: ArchetypeFilter,
-      		includesDisabled: boolean,
-      		buf: Uint32Array,
-      		start: number
-      	): number {
-      		// contract: ENTITY-14
-      		const gens = this._entityAllocator.generations;
-      		const entArch = this._entityArchetypes;
-      		const entRow = this._entityRows;
-      		const archetypes = this._archGraph.archetypes;
-      		const cap = buf.length;
-      		const n = driver.size;
-      		// contract: SPARSE-5
-      		const members = driver.members;
+    from: const { members, size } = from;
     to: |-
-      private _kept: ArrayLike<number> | undefined;
-      	private _fillSparseRun(
-      		driver: SparseComponentStore,
-      		other: SparseComponentStore | null,
-      		rest: QueryTerms | null,
-      		filter: ArchetypeFilter,
-      		includesDisabled: boolean,
-      		buf: Uint32Array,
-      		start: number
-      	): number {
-      		// contract: ENTITY-14
-      		const gens = this._entityAllocator.generations;
-      		const entArch = this._entityArchetypes;
-      		const entRow = this._entityRows;
-      		const archetypes = this._archGraph.archetypes;
-      		const cap = buf.length;
-      		const n = driver.size;
-      		// contract: SPARSE-5
-      		const members = start === 0 ? (this._kept = driver.members) : this._kept!;
+      const { size } = from;
+      		const members = start === 0 ? ((this as any).kept = from.members) : (this as any).kept;
 SPARSE-6:
   - file: src/core/ecs/store.ts
     from: if (other.size < driver.size) {
@@ -130,6 +95,39 @@ SPARSE-6:
   - file: src/core/ecs/store.ts
     from: size < stores[sparseIncludes[d] as number].size
     to: size > stores[sparseIncludes[d] as number].size
+  - file: src/core/ecs/store.ts
+    from: const ROW_COST = 4;
+    to: const ROW_COST = 3;
+  - file: src/core/ecs/store.ts
+    from: const ROW_COST = 4;
+    to: const ROW_COST = 5;
+  - file: src/core/ecs/store.ts
+    from: if (rows * ROW_COST > members) return -1;
+    to: if (rows * ROW_COST >= members) return -1;
+  - file: src/core/ecs/store.ts
+    from: if (filter.admits(this._emptyArchetype())) return -1;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "rows += includesDisabled ? archetypes[a].totalCount : archetypes[a].enabledCount;"
+    to: rows += archetypes[a].totalCount;
+  - file: src/core/ecs/store.ts
+    from: "rows += includesDisabled ? archetypes[a].totalCount : archetypes[a].enabledCount;"
+    to: rows += archetypes[a].enabledCount;
+  - file: src/core/ecs/store.ts
+    from: "rows += includesDisabled ? archetypes[a].totalCount : archetypes[a].enabledCount;"
+    to: "rows = includesDisabled ? archetypes[a].totalCount : archetypes[a].enabledCount;"
+  - file: src/core/ecs/store.ts
+    from: members = Math.min(members, 
+    to: "members = Math.max(members === Infinity ? 0 : members, "
+  - file: src/core/ecs/store.ts
+    from: "const rows = nIncludes > 0 ? this._cheaperRows(filter, denseArchetypes) : -1;"
+    to: const rows = -1 as number;
+  - file: src/core/ecs/store.ts
+    from: "const rows = sparseIncludes.length > 0 ? this._cheaperRows(filter, denseArchetypes) : -1;"
+    to: const rows = -1 as number;
+  - file: src/core/ecs/store.ts
+    from: "const rows = includesDisabled ? arch.totalCount : arch.enabledCount;"
+    to: const rows = arch.enabledCount;
 SPARSE-7:
   - file: src/core/ecs/store.ts
     from: this._batchDepth = depth + 1;
@@ -142,3 +140,80 @@ SPARSE-7:
     to: |-
       } finally {
       			void depth;
+SPARSE-8:
+  - file: src/core/ecs/store.ts
+    from: |-
+      					if (row === UNPLACED_DISABLED) continue;
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: |-
+      					if (row === UNPLACED_DISABLED) continue;
+      					if (row >= enabled) continue;
+  - file: src/core/ecs/store.ts
+    from: |-
+      ENTITY-7, SPARSE-8
+      				if (row === UNPLACED_DISABLED) continue;
+      				if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: |-
+
+      				if (row === UNPLACED_DISABLED) continue;
+      				if (row >= enabled) continue;
+  - file: src/core/ecs/store.ts
+    from: |-
+      // contract: SPARSE-8
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: if (row >= enabled) continue;
+  - file: src/core/ecs/store.ts
+    from: |-
+      // contract: SPARSE-8
+      					if (row >= enabled && row >= (enabled = arch.enabledCount)) continue;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      // contract: SPARSE-8
+      					memoOk = filter.admits(arch);
+    to: memoOk = true;
+  - file: src/core/ecs/store.ts
+    from: if (rest !== null && !this._sparseTermsHold(rest, first, idx)) continue;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: const settled = (this._settledRows[this._settledDepth] ??= {
+    to: const settled = (this._settledRows[this._settledDepth] = this._settledRows[0] ??= {
+  - file: src/core/ecs/store.ts
+    build: production
+    from: |-
+      				if (!first.has(idx)) continue;
+      				if (rest
+    to: "\t\t\t\tif (rest"
+  - file: src/core/ecs/store.ts
+    build: production
+    from: const m = this._fillSparseRun(settled, first, first, rest, filter, buf, i);
+    to: const m = this._fillSparseRun(settled, first, null, rest, filter, buf, i);
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (rows === 0) return;
+      		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
+    to: |-
+      const live = (arch: Archetype) =>
+      			filter.terms.includesDisabled ? arch.totalCount : arch.enabledCount;
+      		for (const arch of denseArchetypes)
+      			for (let r = 0; r < live(arch); r++) {
+      				const id = arch.entityIds[r] as EntityID;
+      				if (this._sparseTermsHold(filter.terms, null as never, getEntityIndex(id))) cb(id);
+      			}
+      		if (rows >= 0) return;
+      		const { sparseIncludes, sparseExcludes, includesDisabled } = filter.terms;
+  - file: src/core/ecs/store.ts
+    from: |-
+      const settled = this._settleRows(rows, denseArchetypes, includesDisabled);
+      		try {
+    to: |-
+      const all: number[] = [];
+      		this.forEachSparseMatch(filter, denseArchetypes, (id) => void all.push(id as number));
+      		for (let at = 0; at < all.length; at += buf.length) {
+      			const run = all.slice(at, at + buf.length);
+      			buf.set(run);
+      			cb(unsafeCast<ReadonlyEntityIDArray>(buf), run.length);
+      		}
+      		if (rows >= 0) return;
+      		const settled = this._settleRows(rows, denseArchetypes, includesDisabled);
+      		try {

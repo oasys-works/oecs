@@ -3,41 +3,31 @@
  * a contract notice it.
  *
  * `contract-faults/*.yaml` holds the faults, by contract. `contracts.mjs` reads the
- * contracts and their tests. Every fault is planted in a copy of the repo in the
- * temporary folder.
+ * contracts and their tests, and `broken-copy.mjs` makes the copies of the repo that
+ * the faults are planted in.
  ***/
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import ts from "typescript";
-import { parse } from "yaml";
-import { readContracts, readTests, testsOf } from "./contracts.mjs";
+import { copyRepo, node, PRODUCTION_CONFIG, removeAll, removeOnSignal } from "./broken-copy.mjs";
+import { readContracts, readFaults, readTests, testsOf } from "./contracts.mjs";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
-const LISTS = path.join(ROOT, "scripts", "contract-faults");
-const PRODUCTION_CONFIG = "vitest.production-fault.ts";
+const ARGS = process.argv.slice(2);
+const option = (name) => {
+	const at = ARGS.indexOf(name);
+	return at < 0 ? undefined : ARGS.splice(at, 2)[1];
+};
+const ROOT = path.resolve(option("--root") ?? path.join(import.meta.dirname, ".."));
 const RUN_LIMIT_MS = 120_000;
 const CONTROL_LIMIT_MS = 400_000;
 const CONTROL_FILES = 25;
 
-const USAGE = `node scripts/contract-faults.mjs [ID or prefix...] [--workers N]
+const USAGE = `node scripts/contract-faults.mjs [ID or prefix...] [--workers N] [--root DIR]
 
   node scripts/contract-faults.mjs ROW-1    the faults of one contract
   node scripts/contract-faults.mjs ROW      the faults of every ROW contract
   node scripts/contract-faults.mjs          every fault`;
-
-function readFaults() {
-	return fs
-		.readdirSync(LISTS)
-		.filter((name) => name.endsWith(".yaml"))
-		.flatMap((name) =>
-			Object.entries(parse(fs.readFileSync(path.join(LISTS, name), "utf8")) ?? {}).flatMap(
-				([id, faults]) => faults.map((fault) => ({ id, ...fault, to: fault.to ?? "" }))
-			)
-		);
-}
 
 const testsByFile = new Map();
 
@@ -67,49 +57,6 @@ function pinnedTests(contract) {
 
 const inBuild = (tests, build) =>
 	tests.filter((test) => test.build === undefined || test.build === build);
-
-function copyRepo(index) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `oecs-faults-${index}-`));
-	const settings = fs.readdirSync(ROOT).filter((name) => /\.(json|ts|yaml|lock)$/.test(name));
-	for (const name of ["src", "scripts", "examples", ...settings])
-		fs.cpSync(path.join(ROOT, name), path.join(dir, name), { recursive: true });
-	fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"));
-	const config = fs.readFileSync(path.join(dir, "vitest.config.ts"), "utf8");
-	const production = config.replace(/"?__DEV__"?: true/, "__DEV__: false");
-	if (production === config) throw new Error("vitest.config.ts does not set __DEV__ to true");
-	fs.writeFileSync(path.join(dir, PRODUCTION_CONFIG), production);
-	return dir;
-}
-
-const running = new Set();
-
-function stop(child) {
-	try {
-		process.kill(-child.pid, "SIGKILL");
-	} catch (error) {
-		if (error.code !== "ESRCH") throw error;
-	}
-}
-
-// A test worker that hangs lives on when only its parent is stopped, so each run is a process group.
-const node = (dir, args, timeout) =>
-	new Promise((done) => {
-		const child = spawn("node", args, { cwd: dir, detached: true });
-		const result = { killed: false, stdout: "", stderr: "" };
-		running.add(child);
-		for (const stream of ["stdout", "stderr"])
-			child[stream].setEncoding("utf8").on("data", (text) => (result[stream] += text));
-		const timer = setTimeout(() => {
-			result.killed = true;
-			stop(child);
-		}, timeout);
-		child.on("close", () => {
-			clearTimeout(timer);
-			running.delete(child);
-			stop(child);
-			done(result);
-		});
-	});
 
 const timedOut = (result) => result.failureMessages.some((text) => /timed out in \d+ms/.test(text));
 
@@ -194,40 +141,21 @@ function controls(faults, pinned) {
 
 const short = (text) => text.trim().replace(/\s+/g, " ").slice(0, 90);
 
-async function main(argv) {
-	const args = [...argv];
-	const at = args.indexOf("--workers");
-	const workers = at < 0 ? 2 : Number(args.splice(at, 2)[1]);
+async function main(args, workers) {
 	if (args.some((arg) => arg.startsWith("-")) || !(workers >= 1)) return (console.log(USAGE), 2);
 	const wanted = (id) => args.length === 0 || args.includes(id) || args.includes(id.split("-")[0]);
 	const { contracts } = readContracts(ROOT, ["contracts.yaml"]);
-	const faults = readFaults().filter((fault) => wanted(fault.id));
+	const read = readFaults(ROOT, contracts);
 	const problems = [];
 	const say = (text) => void (problems.push(text), console.log(text));
-	for (const id of contracts.keys())
-		if (wanted(id) && !faults.some((fault) => fault.id === id))
-			say(`${id}: no fault proves its tests`);
-	const usable = faults.filter((fault) => {
-		if (!contracts.has(fault.id)) return (say(`${fault.id} is not in contracts.yaml`), false);
-		const text = fs.readFileSync(path.join(ROOT, fault.file), "utf8");
-		if (text.split(fault.from).length === 2) return true;
-		return (
-			say(`${fault.id}: this text is not in ${fault.file} once: ${short(fault.from)}`), false
-		);
-	});
-	const pinned = new Map([...contracts].map(([id, contract]) => [id, pinnedTests(contract)]));
-	const dirs = Array.from({ length: Math.min(workers, usable.length) }, (_, i) => copyRepo(i));
+	for (const { id, text } of read.problems) if (id === undefined || wanted(id)) say(text);
+	const usable = read.faults.filter((fault) => fault.found && wanted(fault.id));
+	const pinned = new Map(
+		[...contracts].filter(([id]) => wanted(id)).map(([id, body]) => [id, pinnedTests(body)])
+	);
+	const dirs = Array.from({ length: Math.min(workers, usable.length) }, () => copyRepo(ROOT));
 	const caught = new Set();
-	const clear = () => dirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
-	for (const [signal, code] of [
-		["SIGINT", 130],
-		["SIGTERM", 143]
-	])
-		process.once(signal, () => {
-			running.forEach(stop);
-			clear();
-			process.exit(code);
-		});
+	removeOnSignal(dirs);
 	try {
 		const first = controls(usable, pinned);
 		await Promise.all(
@@ -265,7 +193,7 @@ async function main(argv) {
 			})
 		);
 	} finally {
-		clear();
+		removeAll(dirs);
 	}
 	for (const id of new Set(usable.map((fault) => fault.id)))
 		for (const test of pinned.get(id))
@@ -276,4 +204,5 @@ async function main(argv) {
 	return 0;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+const workers = Number(option("--workers") ?? 2);
+process.exitCode = await main(ARGS, workers);

@@ -8,11 +8,18 @@
  ***/
 
 import type { Archetype } from "./archetype";
-import type { ComponentDef, ComponentID } from "./component";
+import {
+	isSparseDef,
+	type ComponentDef,
+	type ComponentHandle,
+	type ComponentID
+} from "./component";
 import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import type { BitSet } from "../../type_primitives";
-import { componentDebugName } from "./debug_names";
+import { componentDebugName, componentLabel } from "./debug_names";
+import { ECSError, ECS_ERROR } from "./utils/error";
+import { DEV } from "../../dev_flag";
 
 const NO_SPARSE_TERMS: readonly SparseComponentID[] = Object.freeze([]);
 
@@ -69,8 +76,20 @@ const NO_ARCHETYPE_TERMS: readonly ArchetypeTerm[] = Object.freeze([]);
  * how one combinator nests inside another. */
 export type ArchetypeExpr = ComponentDef<any> | ArchetypeTerm;
 
-function exprMatcher(e: ArchetypeExpr): (mask: BitSet) => boolean {
+export function assertDenseDef(def: ComponentHandle, api: string): void {
+	if (isSparseDef(def)) {
+		throw new ECSError(
+			ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+			`${api}: ${componentLabel(def)} has no archetype columns. Pass a component registered without { storage: "sparse" }`,
+			{ component: def.id }
+		);
+	}
+}
+
+function exprMatcher(e: ArchetypeExpr, op: string): (mask: BitSet) => boolean {
 	if (typeof e === "function") {
+		// contract: QUERY-19
+		if (DEV) assertDenseDef(e, op);
 		const cid = e.id as number;
 		return (mask: BitSet): boolean => mask.has(cid);
 	}
@@ -92,7 +111,7 @@ function exprName(e: ArchetypeExpr): string {
  * Cold path. Build the expression once and hold it, because `where` caches on
  * the term's identity. */
 export function and(...terms: ArchetypeExpr[]): ArchetypeTerm {
-	const parts = terms.map(exprMatcher);
+	const parts = terms.map((e) => exprMatcher(e, "and"));
 	const name = `and(${terms.map(exprName).join(", ")})`;
 	return {
 		name,
@@ -109,7 +128,7 @@ export function and(...terms: ArchetypeExpr[]): ArchetypeTerm {
 /** One operand holds, or more. `or()` over nothing matches no archetype, the
  * identity of the disjunction. Cold path, same caching rule as `and`. */
 export function or(...terms: ArchetypeExpr[]): ArchetypeTerm {
-	const parts = terms.map(exprMatcher);
+	const parts = terms.map((e) => exprMatcher(e, "or"));
 	const name = `or(${terms.map(exprName).join(", ")})`;
 	return {
 		name,
@@ -128,7 +147,7 @@ export function or(...terms: ArchetypeExpr[]): ArchetypeTerm {
  * exactly what `Query.not(A, B)` matches. `not()` over nothing matches every
  * archetype. Cold path, same caching rule as `and`. */
 export function not(...terms: ArchetypeExpr[]): ArchetypeTerm {
-	const parts = terms.map(exprMatcher);
+	const parts = terms.map((e) => exprMatcher(e, "not"));
 	const name = `not(${terms.map(exprName).join(", ")})`;
 	return {
 		name,

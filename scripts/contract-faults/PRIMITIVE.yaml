@@ -1009,6 +1009,26 @@ PRIMITIVE-9:
       if (this.addIds.length > MAX_KEPT_ENTRIES || this.values.length > MAX_KEPT_VALUES)
       			this.values = NO_VALUES;
     to: ""
+  - file: src/core/ecs/store.ts
+    from: if (this._settledRows[depth].members.length > MAX_KEPT_ENTRIES)
+    to: if (false)
+  - file: src/core/ecs/store.ts
+    from: if (this._settledRows[depth].members.length > MAX_KEPT_ENTRIES)
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+      			}
+      		} finally {
+      			this._leaveSettledRows();
+      		}
+    to: |-
+      cb(((this._entityAllocator.generations[idx] << INDEX_BITS) | idx) as EntityID);
+      			}
+      			this._leaveSettledRows();
+      		} finally {
+      			void 0;
+      		}
 PRIMITIVE-10:
   - file: src/core/ecs/utils/arrays.ts
     from: if (K < 2) return out;
@@ -1016,6 +1036,9 @@ PRIMITIVE-10:
       if (K < 2) return out;
       	if (K > 0) { eids.sort((a, b) => a - b); return out; }
 PRIMITIVE-11:
+  - file: src/core/store/buffer_backed_column.ts
+    from: if (len > this._capacity) {
+    to: if (false) {
   - file: src/type_primitives/typed_arrays/typed_arrays.ts
     from: if (capacity <= this._buf.length) return;
     to: return;

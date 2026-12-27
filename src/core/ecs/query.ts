@@ -16,11 +16,9 @@ import {
 	isSparseDef,
 	sparseIdOf,
 	type ComponentDef,
-	type ComponentHandle,
 	type ComponentID,
 	type DenseOnly
 } from "./component";
-import { componentLabel } from "./debug_names";
 import type { SparseComponentID } from "./sparse_store";
 import type { RelationDef } from "./relation";
 import { BitSet } from "../../type_primitives";
@@ -34,6 +32,7 @@ import {
 	appendOptional,
 	appendRelation,
 	appendSparse,
+	assertDenseDef,
 	deriveTerms
 } from "./query_terms";
 import type { ArchetypeTerm, HierarchyTerm, QueryTerms } from "./query_terms";
@@ -791,8 +790,12 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	 * the yielded entity. A dense-only query also works here (it walks its
 	 * archetypes' entity ids), but prefer `forEachArchetype` for the SoA hot loop.
 	 *
+	 * The order of a query with a sparse term can change from one walk to the next.
+	 * The walk goes over the members of the sparse component, or over the archetypes
+	 * when they hold far fewer entities. The same world always gives the same order.
+	 *
 	 * Iteration is read-mostly: mutating the *driving* sparse component's
-	 * membership mid-iteration is unsafe. The walk drives off the store's live
+	 * membership mid-iteration is unsafe. The walk can drive off the store's live
 	 * key array, so **adding** the driving component (the store `push`es a new
 	 * key, which the `i < length` loop then visits) and **removing** it (the
 	 * store swap-pops, shifting the index list under the walk) both corrupt the
@@ -972,16 +975,6 @@ export class Query<Defs extends readonly ComponentDef[]> {
 	/** @internal */
 	public assertDenseOnly(op: string): void {
 		this._assertDenseOnly(op);
-	}
-}
-
-export function assertDenseDef(def: ComponentHandle, api: string): void {
-	if (isSparseDef(def)) {
-		throw new ECSError(
-			ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
-			`${api}: ${componentLabel(def)} has no archetype columns. Pass a component registered without { storage: "sparse" }`,
-			{ component: def.id }
-		);
 	}
 }
 

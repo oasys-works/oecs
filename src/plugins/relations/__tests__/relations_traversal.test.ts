@@ -202,6 +202,52 @@ describe("ECS relation traversal, a ring in production", () => {
 	});
 });
 
+describe("ECS relation reads of a dead entity whose slot has a new one", () => {
+	const reused = () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const ChildOf = world.relations.register();
+		const Likes = world.relations.register({ multi: true });
+		const [root, parent, old] = [world.spawn(), world.spawn(), world.spawn()];
+		world.relations.add(parent, ChildOf, root);
+		world.despawn(old);
+		const heir = world.spawn();
+		world.relations.add(heir, ChildOf, parent).add(heir, Likes, root);
+		expect(getIndex(heir)).toBe(getIndex(old));
+		expect(heir).not.toBe(old);
+		const reads = (id: EntityID) => [
+			() => world.relations.targetOf(id, ChildOf),
+			() => world.relations.targetsOf(id, ChildOf),
+			() => world.relations.targetsOf(id, Likes),
+			() => world.relations.ancestorsOf(id, ChildOf),
+			() => world.relations.rootOf(id, ChildOf)
+		];
+		return { root, parent, old, heir, reads };
+	};
+
+	// contract: ENTITY-12
+	it.runIf(!DEV)("give nothing of the new entity", () => {
+		const { old, reads } = reused();
+		expect(reads(old).map((read) => read())).toEqual([undefined, [], [], [old], old]);
+	});
+
+	// contract: ENTITY-12
+	it.runIf(DEV)("throw in a dev build", () => {
+		const { old, reads } = reused();
+		for (const read of reads(old)) expect(read).toThrow(/not alive/);
+	});
+
+	it("control: give the links of the new entity for its own id", () => {
+		const { root, parent, heir, reads } = reused();
+		expect(reads(heir).map((read) => read())).toEqual([
+			parent,
+			[parent],
+			[root],
+			[heir, parent, root],
+			root
+		]);
+	});
+});
+
 describe("ECS relation traversal, exclusive only", () => {
 	it.runIf(DEV)("throws on a multi relation", () => {
 		const world = ECS.create({ plugins: [relations()] });

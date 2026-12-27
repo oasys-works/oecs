@@ -17,7 +17,8 @@ import type { Plugin, PluginHost, PluginMemory, PluginsOf, SystemRoutePlanner } 
 import { Schedule } from "./schedule";
 import type { Phase, PhaseConfig, SchedulePhase } from "./phase";
 import type { Archetype, ArchetypeID } from "./archetype";
-import { assertDenseDef, composeQuery, Query, QueryBuilder } from "./query";
+import { composeQuery, Query, QueryBuilder } from "./query";
+import { assertDenseDef } from "./query_terms";
 import { QueryCache, type QueryResolver } from "./query_cache";
 import type { ArchetypeFilter } from "./query_terms";
 import { SystemContext } from "./system_context";
@@ -137,27 +138,39 @@ export class ECS<C extends Plugins = object> implements QueryResolver {
 		const world = new ECS<PluginsOf<P>>(options);
 		const plugins = options?.plugins;
 		if (plugins !== undefined) {
-			const installed = new Set<string>();
-			for (let i = 0; i < plugins.length; i++) {
-				const plugin = plugins[i] as unknown as Plugin<object>;
-				// contract: PLUGIN-1
-				const requires = plugin.requires;
-				if (requires !== undefined) {
-					for (let r = 0; r < requires.length; r++) {
-						if (!installed.has(requires[r]))
-							throw pluginMissingError(requires[r], `${plugin.name} plugin`);
-					}
-				}
-				// contract: PLUGIN-1
-				if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
-				installed.add(plugin.name);
-				const surface = plugin.install(world._pluginHost());
-				// contract: PLUGIN-3
-				if (DEV) assertPluginSurface(world, plugin.name, surface);
-				addPluginSurface(world, surface);
+			try {
+				world._install(plugins as unknown as readonly Plugin<object>[]);
+			} catch (error) {
+				// contract: PLUGIN-12
+				try {
+					world.dispose();
+				} catch {}
+				throw error;
 			}
 		}
 		return world as ECS<PluginsOf<P>> & PluginsOf<P>;
+	}
+
+	private _install(plugins: readonly Plugin<object>[]): void {
+		const installed = new Set<string>();
+		for (let i = 0; i < plugins.length; i++) {
+			const plugin = plugins[i];
+			// contract: PLUGIN-1
+			const requires = plugin.requires;
+			if (requires !== undefined) {
+				for (let r = 0; r < requires.length; r++) {
+					if (!installed.has(requires[r]))
+						throw pluginMissingError(requires[r], `${plugin.name} plugin`);
+				}
+			}
+			// contract: PLUGIN-1
+			if (installed.has(plugin.name)) throw pluginInstalledTwiceError(plugin.name);
+			installed.add(plugin.name);
+			const surface = plugin.install(this._pluginHost());
+			// contract: PLUGIN-3
+			if (DEV) assertPluginSurface(this, plugin.name, surface);
+			addPluginSurface(this, surface);
+		}
 	}
 
 	private _pluginHost(): PluginHost {

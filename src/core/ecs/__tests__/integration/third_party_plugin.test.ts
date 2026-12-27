@@ -406,3 +406,77 @@ describe("a plugin written outside this package", () => {
 		}
 	});
 });
+
+describe("ECS.create with a plugin that can't install", () => {
+	const fault = new Error("no install");
+	const world = () => {
+		const log: string[] = [];
+		const holds = (name: string, more: Partial<Plugin<object>> = {}): Plugin<object> => ({
+			name,
+			install(host: PluginHost): object {
+				host.onDispose(() => void log.push(name));
+				return {};
+			},
+			...more
+		});
+		const breaks: Plugin<object> = {
+			name: "breaks",
+			install(host: PluginHost): object {
+				host.onDispose(() => void log.push("breaks"));
+				throw fault;
+			}
+		};
+		const create = (...plugins: Plugin<object>[]): unknown => {
+			try {
+				return ECS.create({ memory: { maxBytes: 1 << 22 }, plugins });
+			} catch (error) {
+				return error;
+			}
+		};
+		return { log, holds, breaks, create };
+	};
+
+	// contract: PLUGIN-12
+	it("ends what the plugins before it hold, and its own, and gives its error", () => {
+		const { log, holds, breaks, create } = world();
+		expect(create(holds("a"), holds("b"), breaks, holds("c"))).toBe(fault);
+		expect(log).toEqual(["a", "b", "breaks"]);
+	});
+
+	// contract: PLUGIN-12
+	it("ends them too when the list itself is refused", () => {
+		const refusals = [
+			(w: ReturnType<typeof world>) => w.create(w.holds("a"), w.holds("a")),
+			(w: ReturnType<typeof world>) => w.create(w.holds("a"), w.holds("b", { requires: ["c"] }))
+		];
+		for (const refusal of refusals) {
+			const w = world();
+			expect(refusal(w)).toBeInstanceOf(ECSError);
+			expect(w.log).toEqual(["a"]);
+		}
+	});
+
+	// contract: PLUGIN-12
+	it("gives the error of the install, also when a dispose hook throws", () => {
+		const { log, holds, breaks, create } = world();
+		const bad = holds("bad", {
+			install(host: PluginHost): object {
+				host.onDispose(() => {
+					log.push("bad");
+					throw new Error("a hook");
+				});
+				return {};
+			}
+		});
+		expect(create(bad, holds("b"), breaks)).toBe(fault);
+		expect(log).toEqual(["bad", "b", "breaks"]);
+	});
+
+	it("control: a list that installs keeps its hooks for the end of the world", () => {
+		const { log, holds, create } = world();
+		const ecs = create(holds("a"), holds("b")) as ECS;
+		expect(log).toEqual([]);
+		ecs.dispose();
+		expect(log).toEqual(["a", "b"]);
+	});
+});

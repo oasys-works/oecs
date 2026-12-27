@@ -1206,6 +1206,114 @@ export function relationRemoval(lib) {
 	return CHECKS - at;
 }
 
+/**
+ * A command ring that gets more commands than it has slots.
+ *
+ * The ring drops what doesn't fit, and the pushes past the last slot are the only ones
+ * that may be missing. A development build fails the update that finds the loss, one
+ * time. A production build says nothing, and the flag of the ring stays set.
+ */
+export function fullCommandRing(lib) {
+	const what = "command ring";
+	const at = CHECKS;
+	const { HostCommandDispatcher, ringDespawnCodec } = lib.internal;
+	const { commandRingOverflow, pushCommand } = lib.ring;
+	const codec = ringDespawnCodec();
+	const slots = 256;
+	const ecs = snapshotWorld(lib, { deterministic: true });
+	const ring = new HostCommandDispatcher().onCommand(1, codec);
+	lib.installHostCommands(ecs, { ring });
+	ecs.startup();
+	for (const pushes of [1, slots - 1, slots, slots + 1, slots + 44, slots]) {
+		const ids = Array.from({ length: pushes }, () => ecs.spawn());
+		const { view, header } = ecs.columnStore;
+		const took = ids.filter((eid) =>
+			pushCommand(view, header.commandRingOff, 1, codec.encode({ kind: "despawn", eid }))
+		);
+		const fits = Math.min(pushes, slots);
+		eq(what, `the pushes that the ring took of ${pushes}`, took.length, fits);
+		let err = null;
+		try {
+			ecs.update(1);
+		} catch (e) {
+			err = e;
+		}
+		const lost = pushes > slots;
+		const wanted = lost && devBuild(lib) ? "CommandRingError" : undefined;
+		eq(what, `the error of the update after ${pushes} pushes`, err?.name, wanted);
+		const left = ids.filter((id) => ecs.isAlive(id));
+		eqList(what, `the entities left after ${pushes} pushes`, left, ids.slice(fits));
+		const after = ecs.columnStore;
+		const flag = commandRingOverflow(after.view, after.header.commandRingOff);
+		eq(what, `the flag after ${pushes} pushes`, flag, lost && !devBuild(lib));
+		after.view.setUint32(after.header.commandRingOff + 12, 0, true);
+		ecs.update(1);
+		eqList(
+			what,
+			`the entities left one update later`,
+			ids.filter((id) => ecs.isAlive(id)),
+			left
+		);
+		for (const id of left) ecs.despawn(id);
+	}
+	ecs.dispose();
+	return CHECKS - at;
+}
+
+/**
+ * The links of an entity that died, after a new entity took its slot.
+ *
+ * The links are stored by slot, so a read that trusts the slot gives the links of the
+ * new entity. A dead entity has none: a development build refuses the read, and a
+ * production build gives nothing. The walks up start at the entity, so they give its
+ * id alone. The slot is used again several times, and each old id is asked.
+ */
+export function deadSources(lib) {
+	const what = "dead sources";
+	const at = CHECKS;
+	const ecs = snapshotWorld(lib, { deterministic: true });
+	const One = ecs.relations.register({ exclusive: true });
+	const Many = ecs.relations.register({ multi: true });
+	const [root, parent] = [ecs.spawn(), ecs.spawn()];
+	ecs.relations.add(parent, One, root);
+	const reads = {
+		targetOf: (id) => [ecs.relations.targetOf(id, One)],
+		"targetsOf one": (id) => ecs.relations.targetsOf(id, One),
+		"targetsOf many": (id) => ecs.relations.targetsOf(id, Many),
+		ancestorsOf: (id) => ecs.relations.ancestorsOf(id, One),
+		rootOf: (id) => [ecs.relations.rootOf(id, One)]
+	};
+	const dead = [];
+	for (let life = 0; life < 4; life++) {
+		const id = ecs.spawn();
+		ecs.relations.add(id, One, parent);
+		ecs.relations.add(id, Many, root);
+		ecs.relations.add(id, Many, parent);
+		const live = {
+			targetOf: [parent],
+			"targetsOf one": [parent],
+			"targetsOf many": [root, parent],
+			ancestorsOf: [id, parent, root],
+			rootOf: [root]
+		};
+		for (const name in reads) eqList(what, `${name} of life ${life}`, reads[name](id), live[name]);
+		for (const old of dead) {
+			eq(what, "the slot of a dead id", lib.getEntityIndex(old), lib.getEntityIndex(id));
+			const none = { targetOf: [undefined], ancestorsOf: [old], rootOf: [old] };
+			for (const name in reads) {
+				const label = `${name} of a dead id in life ${life}`;
+				if (devBuild(lib))
+					throwsWith(lib, what, label, lib.ECS_ERROR.ENTITY_NOT_ALIVE, () => reads[name](old));
+				else eqList(what, label, reads[name](old), none[name] ?? []);
+			}
+		}
+		dead.push(id);
+		ecs.despawn(id);
+	}
+	ecs.dispose();
+	return CHECKS - at;
+}
+
 // ── 12. the cursors and the single-entity refs ──────────────────────────────
 /**
  * `ecs.cursor`, `ecs.cursorRead`, `ctx.ref`, `ctx.refRead` and `tryGetField`.
@@ -2169,6 +2277,30 @@ export function pluginHost(lib) {
 		["relations"],
 		() => ECS.create({ plugins: [{ ...tallyPlugin("needs"), requires: ["relations"] }] })
 	);
+	// The caller gets no world from a refused list, so nobody else can end what the
+	// plugins hold. Each plugin takes one hold and gives it back in its dispose hook.
+	for (let broken = 0; broken < 4; broken++) {
+		const fault = new Error("no install");
+		const held = [];
+		const plugins = [0, 1, 2, 3].map((i) => ({
+			name: `holder ${i}`,
+			install(host) {
+				host.onDispose(() => void held.splice(held.indexOf(i), 1));
+				held.push(i);
+				if (i === broken) throw fault;
+				return {};
+			}
+		}));
+		let err = null;
+		try {
+			ECS.create({ plugins });
+		} catch (e) {
+			err = e;
+		}
+		counted();
+		if (err !== fault) bad(what, `install ${broken} threw ${err}, want its own error`);
+		eqList(what, `the holds after install ${broken} threw`, held, []);
+	}
 
 	if (!devBuild(lib)) return CHECKS - at;
 	// A facade that names a member of the world. `Object.assign` is silent about
@@ -2472,6 +2604,25 @@ export function whereTerms(lib) {
 	eq(what, "the archetypes of not then where", archWalk(q.not(B).where(expr)), 1);
 	// Two terms on one query narrow together.
 	eq(what, "two terms on one query", walk(qa.where(or(B, C))), 5);
+	// No archetype holds a sparse component in its mask, so an expression can only be
+	// wrong about one. A production build does not check.
+	if (devBuild(lib)) {
+		const Sparse = ecs.registerComponent({ v: "i32" }, { name: "Sparse", storage: "sparse" });
+		for (const [name, build] of [
+			["and(A, Sparse)", () => and(A, Sparse)],
+			["or(Sparse)", () => or(Sparse)],
+			["not(Sparse)", () => not(Sparse)],
+			["not(or(A, Sparse))", () => not(or(A, Sparse))]
+		])
+			throwsNaming(
+				lib,
+				what,
+				name,
+				lib.ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+				["sparse component"],
+				build
+			);
+	}
 	ecs.dispose();
 	return CHECKS - at;
 }
@@ -3052,13 +3203,15 @@ export const PROBES = [
 	["the guard on a sparse restore", sparseRestoreGuard, 3],
 	["the frame trace", frameTrace, 1],
 	["the explicit removal of a relation", relationRemoval, 18],
+	["the links of a dead entity in a reused slot", deadSources, 56],
+	["a command ring that is too full", fullCommandRing, 30],
 	["the cursors and the single-entity refs", cursorsAndRefs, 31],
 	["the immediate toggle from the host", immediateToggle, 12],
 	["the guard on a restore of the whole world", worldRestoreGuard, 105],
 	["the immediate component writes of the host", immediateComponentWrites, 29],
 	["the refusal of a value that is not a template", templateRefusals, 6],
 	["the dense-path refusals of a query", denseReaderRefusals, 10],
-	["the plugin host, bare slots and a third-party plugin", pluginHost, 49],
+	["the plugin host, bare slots and a third-party plugin", pluginHost, 57],
 	["the open phase set", openPhases, 27],
 	["the write seam at a phase the caller added", seamAtAddedPhase, 7],
 	["the shape of a where term", whereTerms, 24],

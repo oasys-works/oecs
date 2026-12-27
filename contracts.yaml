@@ -370,11 +370,15 @@ RING-1:
     - src/core/ecs/__tests__/unit/host_commands.test.ts: rejects opCode 0 (reserved empty-slot marker) and out-of-u8 codes
 
 RING-2:
-  rule: A push into a full ring drops the entry, sets the overflow flag and returns false. The flag stays set after a drain, and the engine reports it nowhere, so the host must read it.
+  rule: A push into a full ring drops the entry, sets the overflow flag and returns false. In a dev build, a drain of the command ring that finds the flag set gives the entries that arrived, clears the flag and throws. A transact that fails brings the entries and the flag back, so the next one throws too. In production, and for the event and action rings, nothing clears or reports the flag, so the host must read it.
   tests:
     - src/core/store/__tests__/command_ring.test.ts: push beyond capacity returns false and sets overflow flag
     - src/core/store/__tests__/event_ring.test.ts: push beyond capacity returns false and sets overflow flag
     - src/core/store/__tests__/action_ring.test.ts: sets overflow and returns false when full
+    - src/core/store/__tests__/command_ring.test.ts: gives the ones that fitted, then throws one time in a dev build
+    - src/core/store/__tests__/command_ring.test.ts: leaves the flag for the host in a production build
+    - src/core/ecs/__tests__/unit/host_commands_transport.test.ts: fails one update, which still applies the commands that arrived
+    - src/core/ecs/__tests__/unit/host_commands_transport.test.ts: fails each transact, because a rollback brings the flag back
 
 RING-3:
   rule: The two heads only count up, and wrap at 2^32. The entries that wait are their difference as an unsigned 32-bit number, and a slot is the head masked by the capacity, so the capacity is a power of two.
@@ -597,13 +601,15 @@ ENTITY-11:
     - src/plugins/relations/__tests__/relations.test.ts: destroying a source purges it via the deferred flush path too
 
 ENTITY-12:
-  rule: For the id of a dead entity, isAlive, hasComponent and tryGetField give false or undefined, getField, setField and updateField throw, and an add, a remove, a despawn, a disable or an enable leaves the entity that has the slot now as it is. A dev build throws for these changes too. A ref, a cursor and the relation reads targetOf, targetsOf, ancestorsOf and rootOf check the id only in a dev build.
+  rule: For the id of a dead entity, isAlive, hasComponent and tryGetField give false or undefined, getField, setField and updateField throw, and an add, a remove, a despawn, a disable or an enable leaves the entity that has the slot now as it is. The relation reads targetOf and targetsOf give nothing, and ancestorsOf and rootOf give the dead id alone. A dev build throws for these changes and these relation reads too. A ref and a cursor check the id only in a dev build.
   tests:
     - src/core/ecs/__tests__/integration/entity_id_values.test.ts: a dead id still gets the quiet answers
     - src/core/ecs/__tests__/integration/field_calls_check_the_id.test.ts: "%s > with a %s component > %s refuses each bad id and changes nothing"
     - src/core/ecs/__tests__/integration/field_calls_check_the_id.test.ts: a read and a write of a field throw
     - src/core/ecs/__tests__/integration/field_calls_check_the_id.test.ts: "control: the ids are what they say, and live ones work"
     - src/core/ecs/__tests__/unit/store.test.ts: a queued %s does not reach the entity that has the slot now
+    - src/plugins/relations/__tests__/relations_traversal.test.ts: give nothing of the new entity
+    - src/plugins/relations/__tests__/relations_traversal.test.ts: throw in a dev build
 
 ENTITY-13:
   rule: A value that is no id, such as a fraction or a string, names no entity. The queue of commands drops it too.
@@ -619,6 +625,7 @@ ENTITY-14:
     - src/core/ecs/__tests__/integration/flush_moves_store.test.ts: a flush that moves the store because of %s > %s > %s
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: while a walk is open, for each walk that reads the slots
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a walk over three sparse components, when the slots grow inside it
+    - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a sparse walk from the archetypes, when the slots grow inside it
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: a walk over the sources of an entity, after the slots grew
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: the rollback takes the columns back and keeps the slots that grew %s
     - src/core/ecs/__tests__/integration/slot_retirement.test.ts: spawnMany crosses the end of the slots, and leaves nothing when it does not fit
@@ -931,7 +938,7 @@ SPARSE-2:
     - src/plugins/snapshots/__tests__/state_hash_memory.test.ts: does not depend on the order in which members joined
 
 SPARSE-3:
-  rule: A walk visits the members of a sparse component in the order in which they joined, and a remove puts the last one in the hole. A restore and a rollback put that order back.
+  rule: A walk that starts from a sparse component visits its members in the order in which they joined, and a remove puts the last one in the hole. A restore and a rollback put that order back.
   tests:
     - src/plugins/snapshots/__tests__/restore_live_world.test.ts: a failed transact keeps the order too
     - src/core/ecs/__tests__/integration/sparse_id_indexed.test.ts: a restore puts the members back in the order in which they joined
@@ -952,17 +959,36 @@ SPARSE-5:
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: releases its buffer when the callback throws
 
 SPARSE-6:
-  rule: A walk over several sparse components follows the members of the smallest one, or of the first when two have the same size. Every form of the walk gives the same entities in the same order.
+  rule: A walk of a query with sparse components starts from its cheapest side. That is its smallest sparse component, or its archetypes when they have together at most a quarter as many rows as that component has members. Disabled rows count only when the query includes them. Of two sparse components with the same number of members, the first one counts as the smallest. A query that also finds entities with no dense component never starts from the archetypes. From the archetypes, the order is the one of the same query without its sparse components. Every form of the walk gives the same entities in the same order.
+  why: It costs more to check a row than a member, and with half as many rows the archetypes are still slower. An entity with no dense component has no row, as ENTITY-7 says, so the archetypes cannot count it or give it.
   tests:
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: gives the entities of forEachEntity in the same order, across random worlds
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: drives from the first of two stores of one size
     - src/core/ecs/__tests__/integration/sparse_query_pair_path.test.ts: yields the same entities in the same order as the general loop, across random worlds
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "starts from the archetypes when they have a quarter as many rows: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "starts from the sparse component when it has one member less: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: counts the rows of the archetypes that where() leaves
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: counts disabled rows only when the query includes them
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: finds the entities with no dense component, however few rows there are
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: agrees with a model of the two sides, across random worlds
 
 SPARSE-7:
   rule: A run of ids from a sparse walk is a copy, and it is valid until the next run of that walk. A walk inside the callback has a run of its own. A callback that throws gives its run back.
   tests:
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: keeps the outer run intact through a nested walk
     - src/core/ecs/__tests__/integration/sparse_query_ids.test.ts: serves the next walk again after a callback that throws
+
+SPARSE-8:
+  rule: The side that a walk starts from changes the order of the entities and nothing else. An entity that matches from the start of the walk until its turn comes once, also when a callback moves it to another archetype. An entity that stops matching before its turn does not come. An entity that starts to match during the walk can be left out. In a walk by runs of ids, the turn of an entity is the moment when its run is made. After a change that only a production build lets through, as ROW-11 and QUERY-18 say, the walk may break this.
+  why: The numbers of a world choose the side, so a callback that is right from one side must be right from the other.
+  tests:
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "a callback %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: a callback moves one that came to an archetype to come
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "a callback moves the next one to the archetype of the walk: %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "a callback of a run %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "in production, a callback %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "in production, a callback of a run %s"
+    - src/core/ecs/__tests__/integration/sparse_query_side.test.ts: "keeps the outer walk intact through other walks inside it: %s"
 
 # Refs and cursors
 
@@ -1314,6 +1340,12 @@ QUERY-18:
     - src/core/ecs/__tests__/breakage/walk_guard.test.ts: can't lose its target to a despawn, and the refused despawn changes nothing
     - src/core/ecs/__tests__/breakage/walk_guard.test.ts: a refused flush of despawns ends none of them
     - src/core/ecs/__tests__/breakage/walk_guard.test.ts: "a refused despawn in %s ends nothing"
+
+QUERY-19:
+  rule: In a dev build, and(), or() and not() refuse a sparse component, at any depth of an expression. A production build does not check, and there the component counts as absent from every archetype.
+  why: An expression reads the component mask of an archetype, and a sparse component has no bit there.
+  tests:
+    - src/core/ecs/__tests__/integration/query_expression.test.ts: refuses a sparse component, at any depth
 
 # When a queued change is applied
 
@@ -2338,6 +2370,14 @@ PLUGIN-11:
   rule: A hook of onTransact can take itself out in its own call, and each other hook still runs.
   tests:
     - src/core/ecs/__tests__/integration/layout_listeners.test.ts: a hook that leaves in its own call
+
+PLUGIN-12:
+  rule: When ECS.create refuses its list of plugins or an install throws, it runs every dispose hook that the plugins gave so far, also those of the plugin that failed. The caller gets the error of the install, also when a dispose hook throws.
+  why: The caller gets no world, so nobody else can end what the plugins hold.
+  tests:
+    - src/core/ecs/__tests__/integration/third_party_plugin.test.ts: ends what the plugins before it hold, and its own, and gives its error
+    - src/core/ecs/__tests__/integration/third_party_plugin.test.ts: ends them too when the list itself is refused
+    - src/core/ecs/__tests__/integration/third_party_plugin.test.ts: gives the error of the install, also when a dispose hook throws
 
 # Events and their readers
 
@@ -3441,6 +3481,9 @@ PRIMITIVE-9:
     - src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: gives back the memory of one very large frame
     - src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: gives back the buffers of one very large frame that adds and removes one component
     - src/core/ecs/__tests__/unit/deferred_queue_memory.test.ts: gives back the buffer of one very large frame that adds fields
+    - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "allocates nothing in warm frames: %s"
+    - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "gives back the buffer of one very large walk: %s"
+    - src/core/ecs/__tests__/unit/sparse_walk_memory.test.ts: "keeps no more buffers after callbacks that throw: %s"
 
 PRIMITIVE-10:
   rule: The radix sort puts entities in the order of their slot. The generation takes no part, and living entities never share a slot, so the order is the same for every order of the input.
@@ -3451,6 +3494,7 @@ PRIMITIVE-11:
   rule: A column gives the room that a reserve or a new length asks for, or it throws. A column with a buffer of its own grows. A column on the shared store cannot grow, so it throws.
   tests:
     - src/core/store/__tests__/buffer_backed_column.test.ts: reserve is a no-op within capacity, throws past it
+    - src/core/store/__tests__/buffer_backed_column.test.ts: setLength past the capacity throws and keeps the length
     - src/core/ecs/__tests__/unit/archetype_row_plane.test.ts: a tag-only archetype grows its entity ids without asking the store
     - src/type_primitives/typed_arrays/__tests__/typed_array_edges.test.ts: '${tag}, ${capacity === 0 ? "" : "control: "}capacity ${capacity}'
 

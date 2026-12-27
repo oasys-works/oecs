@@ -8,7 +8,7 @@
  * comes from `query.ts` and not from here.
  ***/
 
-import { assertDenseDef } from "./query";
+import { assertDenseDef } from "./query_terms";
 import type { Store } from "./store";
 import type { FrameTraceSink } from "./frame_trace";
 import type { EntityID, StoredEntity } from "./entity";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { DEV } from "../../../dev_flag";
 import {
 	COMMAND_OP_EMPTY,
 	COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
@@ -305,6 +306,41 @@ describe("command_ring, drain", () => {
 		expect(captured[0]).not.toBe(captured[1]);
 		expect(captured[0]).toEqual(fill(new Uint8Array(15), 1));
 		expect(captured[1]).toEqual(fill(new Uint8Array(15), 2));
+	});
+});
+
+describe("command_ring, a drain after commands were lost", () => {
+	const overfull = (pushes: number) => {
+		const { view, ringOff } = freshRing(4);
+		for (let i = 0; i < pushes; i++) pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), i));
+		const seen: number[] = [];
+		const drain = () => drainCommandRing(view, ringOff, (_op, payload) => seen.push(payload[0]));
+		return { view, ringOff, seen, drain };
+	};
+
+	// contract: RING-2
+	it.runIf(DEV)("gives the ones that fitted, then throws one time in a dev build", () => {
+		const { view, ringOff, seen, drain } = overfull(6);
+		expect(drain).toThrow(CommandRingError);
+		expect(seen).toEqual([0, 1, 2, 3]);
+		expect(commandRingOverflow(view, ringOff)).toBe(false);
+		pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), 9));
+		expect(drain()).toBe(1);
+		expect(seen).toEqual([0, 1, 2, 3, 9]);
+	});
+
+	// contract: RING-2
+	it.runIf(!DEV)("leaves the flag for the host in a production build", () => {
+		const { view, ringOff, seen, drain } = overfull(6);
+		expect(drain()).toBe(4);
+		expect(seen).toEqual([0, 1, 2, 3]);
+		expect(commandRingOverflow(view, ringOff)).toBe(true);
+	});
+
+	it("control: a ring that is just full lost nothing", () => {
+		const { seen, drain } = overfull(4);
+		expect(drain()).toBe(4);
+		expect(seen).toEqual([0, 1, 2, 3]);
 	});
 });
 

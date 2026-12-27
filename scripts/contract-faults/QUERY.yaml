@@ -506,14 +506,14 @@ QUERY-16:
       			if (!filter.admits(arch)) continue;
     to: ""
   - file: src/core/ecs/store.ts
-    from: "\t\t\t\t\tmemoOk = filter.admits(arch);"
+    from: "\t\t\t\t\t// contract: QUERY-16\n\t\t\t\t\tmemoOk = filter.admits(arch);"
     to: "\t\t\t\t\tmemoOk = true;"
   - file: src/core/ecs/store.ts
     from: |-
       			const archId = this._entityArchetypes[idx];
       			if (archId === UNASSIGNED) continue;
       			if (archId !== memoArch) {
-      				const arch = archetypes[archId];
+      				arch = archetypes[archId];
       				memoArch = archId;
       				// contract: QUERY-16
       				memoOk = filter.admits(arch);
@@ -521,7 +521,7 @@ QUERY-16:
       			const archId = this._entityArchetypes[idx];
       			if (archId === UNASSIGNED) continue;
       			if (archId !== memoArch) {
-      				const arch = archetypes[archId];
+      				arch = archetypes[archId];
       				memoArch = archId;
       				// contract: QUERY-16
       				memoOk = true;
@@ -600,4 +600,8 @@ QUERY-18:
     to: return this.sourcesOf(id).some(single) && id === (0 as EntityID);
   - file: src/core/ecs/store.ts
     from: if (relations !== null && relations.walkNeeds(root)) throw memberLeavesWalkError("despawn");
+    to: ""
+QUERY-19:
+  - file: src/core/ecs/query_terms.ts
+    from: if (DEV) assertDenseDef(e, op);
     to: ""

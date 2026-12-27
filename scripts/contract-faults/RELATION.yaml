@@ -312,10 +312,10 @@ RELATION-13:
   - file: src/plugins/relations/relation_service.ts
     from: |-
       		if (!this._host.isAlive(src)) {
-      			if (DEV) throw
+      			if (DEV) throw entityNotAliveError("addRelation"
     to: |-
       		if (src < 0) {
-      			if (DEV) throw
+      			if (DEV) throw entityNotAliveError("addRelation"
   - file: src/plugins/relations/relation_service.ts
     from: |-
       		if (!this._host.isAlive(src)) {

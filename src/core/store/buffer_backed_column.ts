@@ -79,6 +79,7 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		this._len = 0;
 	}
 
+	// contract: PRIMITIVE-11
 	public setLength(len: number): void {
 		if (len > this._capacity) {
 			throw new StoreColumnOverflowError(this._capacity, len);
@@ -106,6 +107,7 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		};
 	}
 
+	// contract: PRIMITIVE-11
 	public reserve(capacity: number): void {
 		if (capacity > this._capacity) {
 			throw new StoreColumnOverflowError(this._capacity, capacity);

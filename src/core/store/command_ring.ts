@@ -10,6 +10,8 @@
  *   slots: code u8, payload 15 bytes
  */
 
+import { DEV } from "../../dev_flag";
+
 // contract: STORE-2
 export const COMMAND_RING_HEADER_BYTES = 16;
 
@@ -138,6 +140,16 @@ export function popCommand(view: DataView, ringOff: number, outPayload: Uint8Arr
 	return opCode;
 }
 
+// contract: RING-2
+function reportLostCommands(view: DataView, ringOff: number): void {
+	if (!commandRingOverflow(view, ringOff)) return;
+	view.setUint32(ringOff + COMMAND_RING_HEADER_OFFSETS.overflow_flag, 0, true);
+	throw new CommandRingError(
+		`the command ring was full, so commands were lost. It holds ${commandRingCapacitySlots(view, ringOff)} ` +
+			`commands between two drains. A push that gives false was lost, so push it again after the next drain`
+	);
+}
+
 // contract: RING-4
 export function drainCommandRing(
 	view: DataView,
@@ -148,7 +160,10 @@ export function drainCommandRing(
 	const scratch = new Uint8Array(COMMAND_RING_SLOT_BYTES - 1);
 	for (;;) {
 		const op = popCommand(view, ringOff, scratch);
-		if (op === COMMAND_OP_EMPTY) return drained;
+		if (op === COMMAND_OP_EMPTY) {
+			if (DEV) reportLostCommands(view, ringOff);
+			return drained;
+		}
 		handler(op, scratch.slice());
 		drained++;
 	}

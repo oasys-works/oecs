@@ -125,6 +125,20 @@ export function hot(lib) {
 		});
 	});
 	for (const walk of ["forEachEntity", "forEachIds"]) {
+		add(`query/sparse_few_rows_${walk}`, () => {
+			const { ecs, Pos, Vel, ids } = base();
+			const Boss = ecs.registerTag();
+			const Mark = ecs.registerTag({ storage: "sparse" });
+			ids.forEach((e, i) => {
+				if (i % 8 === 0) ecs.addComponent(e, Boss);
+				ecs.addComponent(e, Mark);
+			});
+			const q = ecs.query(Pos, Vel, Boss, Mark);
+			const cb = (e) => {
+				sink = e;
+			};
+			return loop(100, () => q[walk](cb));
+		});
 		add(`query/sparse_where_${walk}`, () => {
 			const { ecs, Pos, Vel, Tag, ids } = base();
 			const Mark = ecs.registerTag({ storage: "sparse" });

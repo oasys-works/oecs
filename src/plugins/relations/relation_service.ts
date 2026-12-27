@@ -149,14 +149,22 @@ export class RelationService implements RelationHooks {
 					`targetOf: relation is multi-target, use targetsOf`
 				);
 			}
-			if (!this._host.isAlive(src)) throw entityNotAliveError("targetOf", src);
+		}
+		// contract: ENTITY-12
+		if (!this._host.isAlive(src)) {
+			if (DEV) throw entityNotAliveError("targetOf", src);
+			return undefined;
 		}
 		return rs.singleTargetAt(getEntityIndex(src));
 	}
 
 	public targetsOf(src: EntityID, def: RelationDef): EntityID[] {
 		const rs = this._relationOf(def);
-		if (DEV && !this._host.isAlive(src)) throw entityNotAliveError("targetsOf", src);
+		// contract: ENTITY-12
+		if (!this._host.isAlive(src)) {
+			if (DEV) throw entityNotAliveError("targetsOf", src);
+			return [];
+		}
 		return rs.targetsAt(getEntityIndex(src));
 	}
 
@@ -308,7 +316,11 @@ export class RelationService implements RelationHooks {
 					`ancestorsOf: relation is multi-target, traversal needs an exclusive (parent) chain`
 				);
 			}
-			if (!this._host.isAlive(src)) throw entityNotAliveError("ancestorsOf", src);
+		}
+		// contract: ENTITY-12
+		if (!this._host.isAlive(src)) {
+			if (DEV) throw entityNotAliveError("ancestorsOf", src);
+			return [src];
 		}
 		const store = this._host.sparseStoreOf(rs.sparse);
 		const out: EntityID[] = [src];

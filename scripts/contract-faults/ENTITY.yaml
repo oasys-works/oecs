@@ -138,17 +138,14 @@ ENTITY-7:
     from: if (row < 0) return row === UNPLACED_DISABLED;
     to: ""
   - file: src/core/ecs/store.ts
-    from: "\t\t\t\t\tif (row >= memoEnabled || row === UNPLACED_DISABLED) continue;"
-    to: "\t\t\t\t\tif (row >= memoEnabled) continue;"
+    from: "\t\t\t\t\tif (row === UNPLACED_DISABLED) continue;"
+    to: ""
   - file: src/core/ecs/store.ts
     from: |-
       				const row = this._entityRows[idx];
-      				// contract: ENTITY-7
-      				if (row >= memoEnabled || row === UNPLACED_DISABLED) continue;
-    to: |-
-      				const row = this._entityRows[idx];
-      				// contract: ENTITY-7
-      				if (row >= memoEnabled) continue;
+      				// contract: ENTITY-7, SPARSE-8
+      				if (row === UNPLACED_DISABLED) continue;
+    to: "\t\t\t\tconst row = this._entityRows[idx];"
   - file: src/core/ecs/store.ts
     from: |-
       				const row = entRow[idx];
@@ -295,6 +292,27 @@ ENTITY-12:
     build: production
     from: if (index < 0) throw
     to: if (DEV && index < 0) throw
+  - file: src/plugins/relations/relation_service.ts
+    build: production
+    from: |-
+      			if (DEV) throw entityNotAliveError("targetOf", src);
+      			return undefined;
+    to: ""
+  - file: src/plugins/relations/relation_service.ts
+    build: production
+    from: |-
+      			if (DEV) throw entityNotAliveError("targetsOf", src);
+      			return [];
+    to: ""
+  - file: src/plugins/relations/relation_service.ts
+    build: production
+    from: |-
+      			if (DEV) throw entityNotAliveError("ancestorsOf", src);
+      			return [src];
+    to: ""
+  - file: src/plugins/relations/relation_service.ts
+    from: if (DEV) throw entityNotAliveError("targetOf", src);
+    to: ""
 ENTITY-13:
   - file: src/core/ecs/store.ts
     from: if (raw !== id) return -1;
@@ -484,7 +502,8 @@ ENTITY-14:
       			const archetypes = this._archGraph.archetypes;
       			let memoArch = -2;
       			let memoOk = false;
-      			let memoEnabled = 0;
+      			let arch = archetypes[0];
+      			let enabled = 0;
       			for (let i = 0; i < driver.size; i++) {
       				const idx = driver.indexAt(i);
       				let ok = true;
@@ -515,7 +534,8 @@ ENTITY-14:
       			const archetypes = this._archGraph.archetypes;
       			let memoArch = -2;
       			let memoOk = false;
-      			let memoEnabled = 0;
+      			let arch = archetypes[0];
+      			let enabled = 0;
       			for (let i = 0; i < driver.size; i++) {
       				const idx = driver.indexAt(i);
       				let ok = true;
@@ -543,7 +563,8 @@ ENTITY-14:
       		const archetypes = this._archGraph.archetypes;
       		let memoArch = -2;
       		let memoOk = false;
-      		let memoEnabled = 0;
+      		let arch = archetypes[0];
+      		let enabled = 0;
       		for (let i = 0; i < driver.size; i++) {
       			const idx = driver.indexAt(i);
       			if (other !== null && !other.has(idx)) continue;
@@ -556,12 +577,31 @@ ENTITY-14:
       		const archetypes = this._archGraph.archetypes;
       		let memoArch = -2;
       		let memoOk = false;
-      		let memoEnabled = 0;
+      		let arch = archetypes[0];
+      		let enabled = 0;
       		for (let i = 0; i < driver.size; i++) {
       			const idx = driver.indexAt(i);
       			if (other !== null && !other.has(idx)) continue;
       			// contract: ENTITY-14
       			const archId = live[idx];
+  - file: src/core/ecs/store.ts
+    from: |-
+      		try {
+      			for (let i = 0; i < rows; i++) {
+      				const idx = members[i];
+      				if (!first.has(idx)) continue;
+      				if (rest !== null && !this._sparseTermsHold(rest, first, idx)) continue;
+      				// contract: ENTITY-14
+      				const archId = this._entityArchetypes[idx];
+    to: |-
+      		const live = this._entityArchetypes;
+      		try {
+      			for (let i = 0; i < rows; i++) {
+      				const idx = members[i];
+      				if (!first.has(idx)) continue;
+      				if (rest !== null && !this._sparseTermsHold(rest, first, idx)) continue;
+      				// contract: ENTITY-14
+      				const archId = live[idx];
   - file: src/core/ecs/store.ts
     from: |-
       		this._rowCountsDirty = true;

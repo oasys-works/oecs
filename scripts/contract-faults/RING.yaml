@@ -34,6 +34,18 @@ RING-2:
       Atomics.store(heads, HEAD_OVERFLOW_IDX, 1);
       		return false;
     to: return true;
+  - file: src/core/store/command_ring.ts
+    from: if (DEV) reportLostCommands(view, ringOff);
+    to: ""
+  - file: src/core/store/command_ring.ts
+    from: if (!commandRingOverflow(view, ringOff)) return;
+    to: |-
+      if (!commandRingOverflow(view, ringOff)) return;
+      	if (ringOff >= 0) throw new CommandRingError("lost");
+  - file: src/core/store/command_ring.ts
+    build: production
+    from: if (DEV) reportLostCommands(view, ringOff);
+    to: reportLostCommands(view, ringOff);
 RING-3:
   - file: src/core/store/command_ring.ts
     from: ReadHead(view, ringOff)) >>> 0;

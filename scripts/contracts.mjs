@@ -1,16 +1,19 @@
 /**
  * Contract checker. A contract in `contracts.yaml` has code that keeps it and
- * tests that prove it. Both link to its ID, and `contracts.lock` holds the last
- * review of each.
+ * tests that prove it. Both link to its ID. `contract-faults/` holds the faults
+ * that its tests catch, and `contracts.lock` holds the last review of all three.
  *
  *   node scripts/contracts.mjs check                  everything
  *   node scripts/contracts.mjs check <file...>        the comments and links of these files
  *   node scripts/contracts.mjs show <ID...>           a contract, its places and its tests
- *   node scripts/contracts.mjs review <ID...>         record that you read these contracts
+ *   node scripts/contracts.mjs review <ID...>         run the faults of these contracts, and
+ *                                                     record that you read them if all are caught
  *
  * `--with <yaml>` adds contracts from another file, and `--root <dir>` reads another checkout.
+ * `--workers <n>` runs the faults of a review in n copies of the repo at once.
  */
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +32,7 @@ const MARKERS = {
 	"src/core/ecs/ecs.ts": [/^\/\/ === (BEGIN|END) STORE PASS-THROUGH BAND ===$/]
 };
 const FIELDS = new Set(["rule", "why", "tests"]);
+const FAULTS = "scripts/contract-faults";
 const PRIVATE = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
 
 const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -91,6 +95,52 @@ export function readContracts(root, files) {
 
 export function testsOf(body) {
 	return (body?.tests ?? []).flatMap((entry) => Object.entries(entry));
+}
+
+export function readFaults(root, contracts) {
+	const faults = [];
+	const problems = [];
+	const pins = [];
+	const texts = new Map();
+	const holds = ({ file, from }) => {
+		if (!texts.has(file)) {
+			const full = path.join(root, file);
+			texts.set(file, fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "");
+		}
+		return texts.get(file).split(from).length === 2;
+	};
+	const dir = path.join(root, FAULTS);
+	for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
+		if (!name.endsWith(".yaml")) continue;
+		const file = `${FAULTS}/${name}`;
+		const text = fs.readFileSync(path.join(dir, name), "utf8");
+		const doc = parseDocument(text);
+		for (const error of doc.errors) problems.push({ text: `${file}: ${error.message}` });
+		if (doc.errors.length > 0) continue;
+		const lines = text.split("\n");
+		for (const [id, list] of Object.entries(doc.toJS() ?? {})) {
+			const line = lines.indexOf(`${id}:`) + 1;
+			if (!contracts.has(id)) {
+				problems.push({ id, text: `${file}:${line}: ${id} does not exist` });
+				continue;
+			}
+			for (const fault of list ?? []) {
+				const found = holds(fault);
+				faults.push({ id, ...fault, to: fault.to ?? "", found });
+				if (!found)
+					problems.push({
+						id,
+						text: `${file}:${line}: a fault of ${id} needs a text that ${fault.file} holds once. Write it again for the code of today: ${String(fault.from).trim().replace(/\s+/g, " ").slice(0, 90)}`
+					});
+			}
+			if (list?.length > 0)
+				pins.push({ id, file, line, place: file, code: hash(JSON.stringify(list)) });
+		}
+	}
+	const proven = new Set(pins.map((pin) => pin.id));
+	for (const id of contracts.keys())
+		if (!proven.has(id)) problems.push({ id, text: `${id}: no fault proves its tests` });
+	return { faults, problems, pins };
 }
 
 const RUNS = /^(runIf\(!?DEV\)|skipIf\(!?DEV\))$/;
@@ -486,7 +536,7 @@ function placeOf(source, comment) {
 	return { name: names.join("."), node };
 }
 
-function nameOf(node, source) {
+export function nameOf(node, source) {
 	if (ts.isConstructorDeclaration(node)) return "constructor";
 	if (node.name) return node.name.getText(source);
 	if (ts.isVariableStatement(node))
@@ -514,6 +564,15 @@ export function codeTokens(source, node = source) {
 	return tokens;
 }
 
+function linksOf(source, file, comment) {
+	const ids = idsOf(comment.text);
+	const place = ids.length > 0 && placeOf(source, comment);
+	if (!place) return [];
+	const code = hash(codeTokens(source, place.node).join("\u0000"));
+	const line = lineAt(source, comment.pos);
+	return ids.map((id) => ({ id, file, line, place: `${file}#${place.name}`, code }));
+}
+
 export function scan(root = ROOT) {
 	const files = filesOf(root).sources;
 	const { program, helpers } = helperTexts(root, files);
@@ -523,19 +582,9 @@ export function scan(root = ROOT) {
 		const source = program.getSourceFile(path.join(root, file));
 		const first = source.statements[0]?.getStart(source) ?? source.text.length;
 		commentsOf(source).forEach((comment, index) => {
-			const line = source.getLineAndCharacterOfPosition(comment.pos).line + 1;
-			const ids = idsOf(comment.text);
-			if (ids.length > 0) {
-				const place = placeOf(source, comment);
-				if (!place) return;
-				for (const id of ids)
-					links.push({
-						id,
-						file,
-						line,
-						place: `${file}#${place.name}`,
-						code: hash(codeTokens(source, place.node).join("\u0000"))
-					});
+			const line = lineAt(source, comment.pos);
+			if (idsOf(comment.text).length > 0) {
+				links.push(...linksOf(source, file, comment));
 				return;
 			}
 			if (index === 0 && comment.pos < first && comment.text.startsWith("/**")) return;
@@ -564,7 +613,7 @@ export function scan(root = ROOT) {
 	return { problems, links };
 }
 
-function readLock(root) {
+export function readLock(root) {
 	const file = path.join(root, "contracts.lock");
 	const lock = new Map();
 	if (!fs.existsSync(file)) return lock;
@@ -591,6 +640,26 @@ function placesOf(links) {
 	return places;
 }
 
+export function touched(root, file) {
+	const full = path.join(root, file);
+	const text = fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "";
+	const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+	const places = placesOf(commentsOf(source).flatMap((comment) => linksOf(source, file, comment)));
+	const lock = readLock(root);
+	const found = [];
+	for (const [key, place] of places)
+		if (lock.get(key)?.code !== place.code)
+			found.push({ id: place.id, where: `${file}:${place.line}`, place: place.place });
+	for (const [key, last] of lock)
+		if (last.place.startsWith(`${file}#`) && !places.has(key))
+			found.push({
+				id: last.id,
+				where: `${last.place}, where its link is gone`,
+				place: last.place
+			});
+	return found;
+}
+
 function reviewProblems(root, contracts, links) {
 	const lock = readLock(root);
 	const places = placesOf(links);
@@ -601,9 +670,23 @@ function reviewProblems(root, contracts, links) {
 		const last = lock.get(key);
 		const where = `${place.file}:${place.line}`;
 		const then = `Then run: node scripts/contracts.mjs review ${place.id}`;
-		if (!last) problems.push(`${where}: the link to ${place.id} is new. Read the rule. ${then}`);
+		const isFaults = place.file.startsWith(`${FAULTS}/`);
+		if (!last)
+			problems.push(
+				isFaults
+					? `${where}: the faults of ${place.id} are new. ${then}`
+					: `${where}: the link to ${place.id} is new. Read the rule. ${then}`
+			);
 		else if (last.rule !== ruleHash(body))
-			problems.push(`${where}: the rule of ${place.id} changed. Make this code agree. ${then}`);
+			problems.push(
+				isFaults
+					? `${where}: the rule of ${place.id} changed. Make these faults break the new rule. ${then}`
+					: `${where}: the rule of ${place.id} changed. Make this code agree. ${then}`
+			);
+		else if (last.code !== place.code && isFaults)
+			problems.push(
+				`${where}: the faults of ${place.id} changed. Make sure that each one breaks the rule. ${then}`
+			);
 		else if (last.code !== place.code)
 			problems.push(
 				place.file.includes("/__tests__/")
@@ -614,7 +697,9 @@ function reviewProblems(root, contracts, links) {
 	for (const [key, last] of lock) {
 		if (!places.has(key) && contracts.has(last.id))
 			problems.push(
-				`${last.place}: its link to ${last.id} is gone. Correct the rule if it is no longer true. Then run: node scripts/contracts.mjs review ${last.id}`
+				last.place.startsWith(`${FAULTS}/`)
+					? `${last.place}: the faults of ${last.id} are gone. Then run: node scripts/contracts.mjs review ${last.id}`
+					: `${last.place}: its link to ${last.id} is gone. Correct the rule if it is no longer true. Then run: node scripts/contracts.mjs review ${last.id}`
 			);
 		else if (!contracts.has(last.id))
 			problems.push(
@@ -646,31 +731,51 @@ export function check(root = ROOT, { files = [], extra = [] } = {}) {
 			if (!used.has(id)) problems.push(`${id}: no source file links to it`);
 		for (const [id, body] of contracts)
 			if (testsOf(body).length === 0) problems.push(`${id}: no test proves it`);
-		problems.push(...tests.unpinned, ...reviewProblems(root, contracts, [...links, ...tests.pins]));
+		const faults = readFaults(root, contracts);
+		problems.push(
+			...tests.unpinned,
+			...faults.problems.map((problem) => problem.text),
+			...reviewProblems(root, contracts, [...links, ...tests.pins, ...faults.pins])
+		);
 	}
 	return { problems, contracts, links };
 }
 
 export function review(root, ids) {
 	const { contracts } = readContracts(root, ["contracts.yaml"]);
-	const { links } = scan(root);
-	const lock = readLock(root);
-	const known = new Set([...lock.values()].map((entry) => entry.id));
+	const known = new Set([...readLock(root).values()].map((entry) => entry.id));
 	const missing = ids.filter((id) => !contracts.has(id) && !known.has(id));
-	if (missing.length > 0) return missing;
-	for (const [key, entry] of lock) if (ids.includes(entry.id)) lock.delete(key);
-	for (const [key, place] of placesOf([...links, ...pinnedTests(root, contracts).pins])) {
-		const body = contracts.get(place.id);
-		if (!ids.includes(place.id) || typeof body?.rule !== "string") continue;
-		lock.set(key, { id: place.id, rule: ruleHash(body), code: place.code, place: place.place });
-	}
-	const byId = (a, b) =>
-		a.id.localeCompare(b.id, "en", { numeric: true }) || (a.place < b.place ? -1 : 1);
-	const lines = [...lock.values()]
-		.sort(byId)
-		.map((entry) => `${entry.id} ${entry.rule} ${entry.code} ${entry.place}`);
-	fs.writeFileSync(path.join(root, "contracts.lock"), `${lines.join("\n")}\n`);
-	return [];
+	const alive = ids.filter((id) => contracts.has(id));
+	const pins = [
+		...scan(root).links,
+		...pinnedTests(root, contracts).pins,
+		...readFaults(root, contracts).pins
+	];
+	const entries = [...placesOf(pins)].filter(
+		([, place]) => ids.includes(place.id) && typeof contracts.get(place.id)?.rule === "string"
+	);
+	const record = () => {
+		const lock = readLock(root);
+		for (const [key, entry] of lock) if (ids.includes(entry.id)) lock.delete(key);
+		for (const [key, { id, code, place }] of entries)
+			lock.set(key, { id, rule: ruleHash(contracts.get(id)), code, place });
+		const byId = (a, b) =>
+			a.id.localeCompare(b.id, "en", { numeric: true }) || (a.place < b.place ? -1 : 1);
+		const lines = [...lock.values()]
+			.sort(byId)
+			.map((entry) => `${entry.id} ${entry.rule} ${entry.code} ${entry.place}`);
+		fs.writeFileSync(path.join(root, "contracts.lock"), `${lines.join("\n")}\n`);
+	};
+	return { missing, alive, record };
+}
+
+function catchesFaults(root, ids, workers) {
+	const script = path.join(ROOT, "scripts", "contract-faults.mjs");
+	const more = workers === undefined ? [] : ["--workers", workers];
+	const { status } = spawnSync("node", [script, ...ids, "--root", root, ...more], {
+		stdio: "inherit"
+	});
+	return status === 0;
 }
 
 function main() {
@@ -678,9 +783,11 @@ function main() {
 	const extra = [];
 	const names = [];
 	let root = ROOT;
+	let workers;
 	for (let i = 0; i < rest.length; i++) {
 		if (rest[i] === "--with") extra.push(rest[++i]);
 		else if (rest[i] === "--root") root = path.resolve(rest[++i]);
+		else if (rest[i] === "--workers") workers = rest[++i];
 		else names.push(rest[i]);
 	}
 	if (command === "check") {
@@ -708,11 +815,17 @@ function main() {
 			for (const [file, title] of testsOf(body)) console.log(`  test: ${file}: ${title}`);
 		}
 	} else if (command === "review" && names.length > 0) {
-		const missing = review(root, names);
+		const { missing, alive, record } = review(root, names);
 		if (missing.length > 0) {
 			console.log(`Nothing is recorded: ${missing.join(", ")} is not in contracts.yaml`);
 			process.exitCode = 1;
-		} else console.log(`Reviewed ${names.join(", ")}`);
+		} else if (alive.length > 0 && !catchesFaults(root, alive, workers)) {
+			console.log("Nothing is recorded: first correct the tests or the faults above");
+			process.exitCode = 1;
+		} else {
+			record();
+			console.log(`Reviewed ${names.join(", ")}`);
+		}
 	} else {
 		console.log(
 			"Usage: node scripts/contracts.mjs check [file...] | show <ID...> | review <ID...>"

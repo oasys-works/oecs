@@ -27,7 +27,9 @@ import {
 	uninstallHostCommands
 } from "../../host_commands";
 import { SCHEDULE } from "../../phase";
-import { pushCommand } from "../../../store";
+import { CommandRingError, pushCommand } from "../../../store";
+import { snapshots } from "../../../../plugins/snapshots";
+import { DEV } from "../../../../dev_flag";
 
 type CellDef = ComponentDef<{ x: "i32" }>;
 
@@ -124,6 +126,39 @@ describe("the entity-id ring codecs", () => {
 		expect(() => ringDisableCodec().encode(wrong)).toThrow(/disable/);
 		expect(() => ringEnableCodec().encode(wrong)).toThrow(/enable/);
 		expect(() => ringRemoveComponentCodec(Cell).encode(wrong)).toThrow(/remove_component/);
+	});
+});
+
+describe("a command ring that lost commands", () => {
+	const CAPACITY = 256;
+	const lossy = () => {
+		const world = ECS.create({ deterministic: true, plugins: [snapshots()] });
+		const ring = new HostCommandDispatcher().onCommand(OP_DESPAWN, ringDespawnCodec());
+		installHostCommands(world, { ring });
+		const es = Array.from({ length: CAPACITY + 10 }, () => world.spawn());
+		world.startup();
+		for (const e of es) pushEid(world, OP_DESPAWN, Number(e));
+		const alive = () => es.filter((e) => world.isAlive(e)).length;
+		return { world, es, alive };
+	};
+
+	// contract: RING-2
+	it.runIf(DEV)("fails one update, which still applies the commands that arrived", () => {
+		const { world, es, alive } = lossy();
+		expect(() => world.update(1 / 60)).toThrow(CommandRingError);
+		expect(alive()).toBe(10);
+		for (const e of es.slice(CAPACITY)) pushEid(world, OP_DESPAWN, Number(e));
+		world.update(1 / 60);
+		expect(alive()).toBe(0);
+	});
+
+	// contract: RING-2
+	it.runIf(DEV)("fails each transact, because a rollback brings the flag back", () => {
+		const { world, es, alive } = lossy();
+		for (let i = 0; i < 2; i++) {
+			expect(() => world.transact(1 / 60)).toThrow(CommandRingError);
+			expect(alive()).toBe(es.length);
+		}
 	});
 });
 
