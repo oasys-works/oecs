@@ -1,0 +1,467 @@
+WORKER-1:
+  - file: src/plugins/workers/pool.ts
+    from: Atomics.wait(ctl, CTL_DONE, done, left);
+    to: if (Atomics.wait(ctl, CTL_DONE, done, left) === "ok") break;
+WORKER-2:
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (Atomics.add(ctl, CTL_DONE, 1) === count - 1) Atomics
+    to: |-
+      Atomics.add(ctl, CTL_DONE, 1);
+      			Atomics
+WORKER-3:
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      Atomics.wait(probe, 0, 1, 0);
+      		return true;
+    to: return probe.length > 0;
+WORKER-4:
+  - file: src/plugins/workers/pool.ts
+    from: |
+      Atomics.store(ctl, CTL_KERNEL, plan.slot);
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |
+      ctl[CTL_HAS_ANY_OF] = anyOf === null ? 0 : 1;
+      		this._ctlF64[CTL_DT] = deltaTime;
+      		Atomics.store(ctl, CTL_KERNEL, plan.slot);
+      		// contract: WORKER-4
+      		Atomics.store(ctl, CTL_EPOCH, ++this._epoch);
+    to: |
+      ctl[CTL_HAS_ANY_OF] = anyOf === null ? 0 : 1;
+      		Atomics.store(ctl, CTL_KERNEL, plan.slot);
+      		Atomics.store(ctl, CTL_EPOCH, ++this._epoch);
+      		this._ctlF64[CTL_DT] = deltaTime;
+  - file: src/plugins/workers/worker_loop.ts
+    from: |-
+      while (Atomics.load(ctl, CTL_EPOCH) === seen) {
+      				Atomics.wait(ctl, CTL_EPOCH, seen);
+      			}
+      			seen = Atomics.load(ctl, CTL_EPOCH);
+      			const slot = Atomics.load(ctl, CTL_KERNEL);
+    to: |-
+      const slot = Atomics.load(ctl, CTL_KERNEL);
+      			while (Atomics.load(ctl, CTL_EPOCH) === seen) {
+      				Atomics.wait(ctl, CTL_EPOCH, seen);
+      			}
+      			seen = Atomics.load(ctl, CTL_EPOCH);
+WORKER-5:
+  - file: src/plugins/workers/worker_loop.ts
+    from: "function barrierLoop(): boolean {"
+    to: |-
+      function barrierLoop(): boolean {
+      		seen = Atomics.load(ctl, CTL_EPOCH);
+WORKER-6:
+  - file: src/plugins/workers/pool.ts
+    from: if (pending.length > 0 && this._state === "running") await this._park();
+    to: if (this._state === "running") return;
+WORKER-7:
+  - file: src/plugins/workers/pool.ts
+    from: "const worker = new threads.Worker(url as URL, { workerData: start });"
+    to: |-
+      const worker = new threads.Worker(url as URL);
+      	worker.postMessage(start);
+  - file: src/plugins/workers/pool.ts
+    from: |
+      	worker.postMessage(start);
+    to: ""
+WORKER-8:
+  - file: src/plugins/workers/worker_loop.ts
+    from: arch.rows = Math.min(
+    to: arch.rows ||= Math.min(
+  - file: src/plugins/workers/worker_bind.ts
+    from: ARCHETYPE_DESCRIPTOR_OFFSETS.enabled_count
+    to: ARCHETYPE_DESCRIPTOR_OFFSETS.row_count
+WORKER-9:
+  - file: src/plugins/workers/worker_loop.ts
+    from: let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk);
+    to: let row = Atomics.add(ctl, CTL_NEXT_ROW, chunk - 1);
+  - file: src/plugins/workers/worker_loop.ts
+    from: const end = Math.min(bound[b].rows, stop - first);
+    to: const end = bound[b].rows;
+  - file: src/plugins/workers/worker_loop.ts
+    from: while (row >= first + bound[b].rows) first += bound[b++].rows;
+    to: if (row >= first + bound[b].rows) first += bound[b++].rows;
+  - file: src/plugins/workers/worker_loop.ts
+    from: const chunk = Math.ceil(Math.sqrt((total / count) * CLAIM_COST_ROWS));
+    to: const chunk = Math.ceil(total / count);
+  - file: src/plugins/workers/pool.ts
+    from: Atomics.store(ctl, CTL_NEXT_ROW, 0);
+    to: ""
+WORKER-10:
+  - file: src/plugins/workers/worker_loop.ts
+    from: for (let c = 0; c < columns; c++) args[c] = source[c];
+    to: for (let c = 0; c < columns; c++) args[columns - 1 - c] = source[c];
+  - file: src/plugins/workers/worker_bind.ts
+    from: offsets[s] = address;
+    to: offsets[s] = address - storeBase;
+  - file: src/plugins/workers/worker_bind.ts
+    from: |
+      				found++;
+    to: |
+      				found++;
+      				break;
+WORKER-11:
+  - file: src/plugins/workers/worker_loop.ts
+    from: pointer.value = storeBase - index * region;
+    to: pointer.value = storeBase;
+  - file: src/plugins/workers/worker_loop.ts
+    from: pointer.value = storeBase - index * region;
+    to: pointer.value = floor + index * region;
+WORKER-12:
+  - file: src/plugins/workers/worker_loop.ts
+    from: pointer.value = storeBase - index * region;
+    to: pointer.value = floor + (index + 1) * region;
+  - file: src/plugins/workers/worker_loop.ts
+    from: |-
+      stackBytes > 0
+      			? stackBytes
+      			:
+    to: ""
+  - file: src/plugins/workers/worker_loop.ts
+    from: |-
+      stackBytes > 0
+      			? stackBytes
+      			: Math.floor(reserve / count / KERNEL_STACK_ALIGN) * KERNEL_STACK_ALIGN
+    to: "stackBytes > 0 ? stackBytes : KERNEL_STACK_MIN_BYTES"
+WORKER-13:
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (pointer === null || count === 1) return;
+    to: if (pointer === null) return;
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (pointer === null || count === 1) return;
+    to: |-
+      if (pointer === null) throw new Error("no stack pointer");
+      	if (count === 1) return;
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (heapBase === null) {
+    to: |-
+      if (heapBase === null) return;
+      	if (heapBase === null) {
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (region < KERNEL_STACK_MIN_BYTES) {
+    to: if (false) {
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (count * region > reserve) {
+    to: if (region > reserve) {
+  - file: src/plugins/workers/worker_loop.ts
+    from: |-
+      	} catch {
+      		throw new Error(
+      			`the kernel export '${exportName}' comes from a module whose
+    to: |-
+      	} catch {
+      		if (count > 0) return;
+      		throw new Error(
+      			`the kernel export '${exportName}' comes from a module whose
+WORKER-14:
+  - file: src/plugins/workers/plan.ts
+    from: if (!memory) {
+    to: if (false) {
+  - file: src/plugins/workers/plan.ts
+    from: |
+      			memory = true;
+      			continue;
+      		}
+    to: |
+      			memory = true;
+      			continue;
+      		}
+      		if (entry.kind === "function") continue;
+WORKER-15:
+  - file: src/plugins/workers/plan.ts
+    from: terms.archetypeTerms.length > 0
+    to: "false"
+  - file: src/plugins/workers/plan.ts
+    from: terms.includesDisabled ||
+    to: ""
+  - file: src/plugins/workers/index.ts
+    from: |
+      assertParallelQuery(config, query);
+    to: ""
+  - file: src/plugins/workers/plan.ts
+    build: production
+    from: terms.archetypeTerms.length > 0
+    to: "false"
+  - file: src/plugins/workers/index.ts
+    build: production
+    from: |
+      assertParallelQuery(config, query);
+    to: ""
+WORKER-16:
+  - file: src/plugins/workers/index.ts
+    from: |-
+      			this._disposed = true;
+      			this.dispose();
+    to: "\t\t\tthis._disposed = true;"
+WORKER-17:
+  - file: src/plugins/workers/index.ts
+    from: if (this._held !== null) {
+    to: if (this._pool !== null) {
+  - file: src/plugins/workers/index.ts
+    from: |
+      this._held = null;
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      this._detaching ??= this._detach();
+      		return this._detaching;
+    to: |-
+      if (this._state === "detached") return Promise.resolve();
+      		this._detaching ??= this._detach();
+      		return this._detaching;
+  - file: src/plugins/workers/pool.ts
+    from: await this._endThreads();
+    to: void this._endThreads();
+  - file: src/plugins/workers/index.ts
+    from: if (this._held !== null) {
+    to: if (this._held !== null && this._pool === null) {
+WORKER-18:
+  - file: src/plugins/workers/pool.ts
+    from: |
+      await this.detach();
+    to: |
+      void this.detach();
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      		// contract: WORKER-18
+      		if (this._stopped()) throw attachStopped();
+      		for (const start of this._starts) {
+    to: "\t\tfor (const start of this._starts) {"
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      		// contract: WORKER-18
+      		if (this._stopped()) throw attachStopped();
+      		for (let i = 0; i < ready.length; i++) {
+    to: "\t\tfor (let i = 0; i < ready.length; i++) {"
+  - file: src/plugins/workers/index.ts
+    from: "\t\tvoid this._held?.detach();"
+    to: |-
+      		this._disposed = true;
+      		void this._held?.detach();
+  - file: src/plugins/workers/index.ts
+    from: "throw this._disposed && stopped ? worldDisposed() : error;"
+    to: throw error;
+  - file: src/plugins/workers/index.ts
+    from: "throw this._disposed && stopped ? worldDisposed() : error;"
+    to: "throw stopped ? worldDisposed() : error;"
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      			if (this._stopped()) throw attachStopped();
+      			this._throwFirstFailure();
+    to: "\t\t\tthis._throwFirstFailure();"
+WORKER-19:
+  - file: src/plugins/workers/pool.ts
+    from: |
+      		settled.catch(() => {});
+    to: ""
+WORKER-20:
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      if (this._state !== "idle" && this._state !== "running") return;
+      		this._pending.push(plan);
+    to: this._pending.push(plan);
+  - file: src/plugins/workers/pool.ts
+    from: "} while (syncing !== this._syncing);"
+    to: "} while (false);"
+WORKER-21:
+  - file: src/plugins/workers/index.ts
+    from: |
+      this._plans.delete(plan);
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: if (this._loading === plan) this._skipLoad();
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      if (!this._world.plans().has(plan)) continue;
+      			const replies
+    to: const replies
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      if (!this._world.plans().has(plan)) continue;
+      			this._loading = null;
+    to: |-
+      if (!this._world.plans().has(plan) && replies.length === 0) throw new Error("no system");
+      			this._loading = null;
+WORKER-22:
+  - file: src/plugins/workers/pool.ts
+    from: if (plan.ready) this._freeSlots.push(plan.slot);
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: void answered.then(() => this._freeSlots.push(slot));
+    to: this._freeSlots.push(slot);
+WORKER-23:
+  - file: src/plugins/workers/pool.ts
+    from: |
+      			plan.ready = false;
+      			plan.slot = -1;
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      		plan.ready = false;
+      		plan.slot = -1;
+      		this._failures.delete(plan);
+    to: "\t\tthis._failures.delete(plan);"
+WORKER-24:
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      if (desc.backendHandle !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick);
+      						else if (desc.parallel !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick, desc.passQuery);
+    to: |-
+      if (desc.backendHandle !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick);
+      						else if (desc.parallel !== undefined)
+      							ctx["_store"].notePass(desc.writes, ctx.changeTick, undefined);
+  - file: src/core/ecs/schedule.ts
+    from: else if (desc.parallel !== undefined)
+    to: else if (desc.parallel !== undefined && plan === null)
+  - file: src/core/ecs/store.ts
+    from: arch.stampRows(cid, tick, arch.enabledCount);
+    to: arch.stampRows(cid, tick, arch.length);
+WORKER-25:
+  - file: src/plugins/workers/worker_loop.ts
+    from: Atomics.compareExchange(ctl, CTL_FAILED, 0, index + 1);
+    to: ""
+WORKER-26:
+  - file: src/plugins/workers/pool.ts
+    from: this._state = "failed";
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |
+      const deadline = performance.now() + this._joinTimeoutMs;
+      		for (;;) {
+      			// contract: WORKER-1
+      			const done = Atomics.load(ctl, CTL_DONE);
+      			if (done === expected) break;
+      			const left = deadline - performance.now();
+      			if (left <= 0) {
+      				const danger = this._cutOff(plan);
+      				throw new ECSError(
+      					ECS_ERROR.PARALLEL_KERNEL_FAILED,
+      					`a worker did not reach the join of the kernel export '${plan.exportName}' within joinTimeoutMs of ${this._joinTimeoutMs}.${danger} The world holds whatever the pass wrote, and every later frame runs the sequential body. Detach the pool and fix the kernel.`
+      				);
+      			}
+      			Atomics.wait(ctl, CTL_DONE, done, left);
+    to: |
+      let deadline = performance.now() + this._joinTimeoutMs;
+      		for (;;) {
+      			// contract: WORKER-1
+      			const done = Atomics.load(ctl, CTL_DONE);
+      			if (done === expected) break;
+      			const left = deadline - performance.now();
+      			if (left <= 0) {
+      				const danger = this._cutOff(plan);
+      				throw new ECSError(
+      					ECS_ERROR.PARALLEL_KERNEL_FAILED,
+      					`a worker did not reach the join of the kernel export '${plan.exportName}' within joinTimeoutMs of ${this._joinTimeoutMs}.${danger} The world holds whatever the pass wrote, and every later frame runs the sequential body. Detach the pool and fix the kernel.`
+      				);
+      			}
+      			if (Atomics.wait(ctl, CTL_DONE, done, left) === "ok") deadline = performance.now() + this._joinTimeoutMs;
+WORKER-27:
+  - file: src/plugins/workers/pool.ts
+    from: if (this._waitForThreads(THREAD_END_MS)) return "";
+    to: return "";
+  - file: src/plugins/workers/pool.ts
+    from: if (this._waitForThreads(THREAD_END_MS)) return "";
+    to: ""
+WORKER-28:
+  - file: src/plugins/workers/pool.ts
+    from: reports = (loopTime(worker)?.active ?? 0) > 0;
+    to: reports = false;
+  - file: src/plugins/workers/pool.ts
+    from: "ended: () => (reports ? exited || loopTime(worker)?.idle === -1 : undefined)"
+    to: "ended: () => exited || loopTime(worker)?.idle === -1"
+WORKER-29:
+  - file: src/plugins/workers/pool.ts
+    from: Atomics.or(this._ctl, CTL_MOVED, 1);
+    to: ""
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (Atomics.or(ctl, CTL_MOVED, 0) !== 0) return;
+    to: ""
+WORKER-30:
+  - file: src/plugins/workers/worker_loop.ts
+    from: Math.min(readEnabledCount(buffer, arch.descriptorOff), arch.rowCapacity)
+    to: readEnabledCount(buffer, arch.descriptorOff)
+WORKER-31:
+  - file: src/plugins/workers/pool.ts
+    from: if (this._waitForThreads(this._joinTimeoutMs)) return "";
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: if (this._waitForThreads(this._joinTimeoutMs)) return "";
+    to: if (this._waitForThreads(this._joinTimeoutMs) || error) return "";
+WORKER-32:
+  - file: src/plugins/workers/pool.ts
+    from: 'worker${dot < 0 ? "" : file.slice(dot)}`'
+    to: worker.js`
+  - file: src/plugins/workers/pool.ts
+    from: const parent = dir.slice(0, dir.lastIndexOf("/") + 1);
+    to: const parent = `${dir}/`;
+WORKER-33:
+  - file: src/plugins/workers/pool.ts
+    from: 'waiters.shift()!({ type: "kernel", error });'
+    to: 'waiters.shift()!({ type: "kernel" });'
+  - file: src/plugins/workers/pool.ts
+    from: ": `the script at '${String(url)}' did not load`"
+    to: ': ""'
+  - file: src/plugins/workers/pool.ts
+    from: 'worker.addEventListener("error", (event: Event) => {'
+    to: 'worker.addEventListener("messageerror", (event: Event) => {'
+  - file: src/plugins/workers/pool.ts
+    from: |
+      		router.fail("the thread ended before it answered");
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: "const slow = DEV ? setTimeout(() => this._warnSlowStart(), this._joinTimeoutMs) : undefined;"
+    to: const slow = undefined;
+WORKER-34:
+  - file: src/plugins/workers/protocol.ts
+    from: (CTL_WORDS + 1) >> 1
+    to: (CTL_WORDS - 1) >> 1
+WORKER-35:
+  - file: src/plugins/workers/worker_bind.ts
+    from: |-
+      	Int16Array,
+      	Uint32Array,
+      	Int32Array,
+      	Float32Array,
+      	Float64Array
+      ] as const
+    to: |-
+      	Int16Array,
+      	Int32Array,
+      	Uint32Array,
+      	Float32Array,
+      	Float64Array
+      ] as const
+WORKER-36:
+  - file: src/plugins/workers/pool.ts
+    from: if (DEV) this._warnMisfit(plan, replies[0].misfit);
+    to: ""
+  - file: src/plugins/workers/worker_loop.ts
+    from: if (count >= columns + 2) return undefined;
+    to: ""
+WORKER-37:
+  - file: src/plugins/workers/pool.ts
+    from: for (const error of this._failures.values()) throw error;
+    to: ""
+  - file: src/plugins/workers/pool.ts
+    from: |-
+      this._pending.unshift(...pending.slice(p + 1));
+      				break;
+    to: void pending;
+WORKER-38:
+  - file: src/plugins/workers/pool.ts
+    from: if (failed < 0) {
+    to: if (failed < 0 && plan === null) {
+  - file: src/plugins/workers/worker_loop.ts
+    from: Atomics.compareExchange(ctl, CTL_FAILED, 0, -(index + 1));
+    to: ""
+WORKER-39:
+  - file: src/plugins/workers/worker_loop.ts
+    from: const chunk = Math.ceil(Math.sqrt((total / count) * CLAIM_COST_ROWS));
+    to: const chunk = Math.ceil(Math.sqrt(total * CLAIM_COST_ROWS));
+  - file: src/plugins/workers/worker_loop.ts
+    from: const CLAIM_COST_ROWS = 64;
+    to: const CLAIM_COST_ROWS = 256;

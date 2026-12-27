@@ -27,6 +27,7 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { _ecsInternals } from "../../ecs";
+import { SCHEDULE } from "../../phase";
 import { STORE_HEADER_OFFSETS } from "../../../store/header";
 import { openAccess } from "../test_helpers";
 import { BitSet } from "../../../../type_primitives";
@@ -45,7 +46,7 @@ describe("archetype pre-warming", () => {
 		const Vel = world.registerComponent(["vx", "vy"] as const);
 
 		let onAddedArchetypeCount = -1;
-		world.registerSystem({
+		const system = world.registerSystem({
 			...openAccess([Pos, Vel]),
 			spawns: [[Pos, Vel]],
 			onAdded: () => {
@@ -55,6 +56,7 @@ describe("archetype pre-warming", () => {
 			},
 			fn: () => {}
 		});
+		world.addSystems(SCHEDULE.UPDATE, system);
 
 		world.startup();
 
@@ -103,6 +105,7 @@ describe("archetype pre-warming", () => {
 		expect(world.archetypeCount).toBe(3);
 	});
 
+	// contract: ARCH-9
 	it("the entire closure goes through one extendColumnStore (view_stamp bumps once)", () => {
 		const world = ECS.create({ plugins: [observers()] });
 		const A = world.registerComponent(["v"] as const);
@@ -206,6 +209,7 @@ describe("archetype pre-warming", () => {
 		expect(viewStamp(world)).toBe(afterStartup);
 	});
 
+	// contract: ARCH-9
 	it("a system with transitions but no spawns contributes nothing to the closure", () => {
 		// The closure walk seeds from `spawns`. A transition with nothing
 		// to fire on can't materialise an archetype on its own.
@@ -218,7 +222,6 @@ describe("archetype pre-warming", () => {
 			reads: [A, B],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [{ whenHas: [A], add: [B] }],
 			resourceReads: [],
 			resourceWrites: [],
@@ -232,6 +235,7 @@ describe("archetype pre-warming", () => {
 		expect(world.archetypeCount).toBe(1);
 	});
 
+	// contract: ARCH-9
 	it("an observer's declared spawn is prewarmed at startup, like a system's", () => {
 		const world = ECS.create({ plugins: [observers()] });
 		const Trigger = world.registerTag();
@@ -319,7 +323,6 @@ describe("computeArchetypeClosure, the closure walk on its own", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

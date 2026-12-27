@@ -17,6 +17,7 @@
  *
  *   node bench/vs/probe-dictmode.mjs
  */
+import "../record-probe.mjs";
 const N = 10_000;
 let sink = 0;
 

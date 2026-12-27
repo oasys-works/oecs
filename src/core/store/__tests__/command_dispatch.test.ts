@@ -86,6 +86,7 @@ describe("CommandDispatcher", () => {
 		expect(b).toHaveBeenCalledTimes(1);
 	});
 
+	// contract: STORE-26
 	it("skips commands with no registered opcode but still advances the ring", () => {
 		const { view, ringOff } = freshRing();
 		const handled = vi.fn();
@@ -104,6 +105,7 @@ describe("CommandDispatcher", () => {
 		expect(handled).toHaveBeenCalledTimes(1);
 	});
 
+	// contract: RING-1
 	it("rejects registering the reserved empty-slot marker (op 0) or a non-u8 code", () => {
 		const dispatcher = new CommandDispatcher();
 		const codec: PayloadCodec<Uint8Array> = { encode: (v) => v, decode: (p) => p };

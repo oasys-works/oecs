@@ -1,0 +1,21 @@
+RESOURCE-1:
+  - file: src/core/ecs/store.ts
+    from: this._assertDeterministic("stateHash()");
+    to: |-
+      this._assertDeterministic("stateHash()");
+      		for (const v of this._resources["_values"].values()) if (typeof v === "number") return v;
+RESOURCE-2:
+  - file: src/core/ecs/resource_registry.ts
+    from: for (const [key, value] of saved) this._values.set(key, value);
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		this._store.onTransact(() => this._store.resources.save());
+    to: ""
+RESOURCE-3:
+  - file: src/core/ecs/resource.ts
+    from: "(value: T) => T }"
+    to: () => T }
+  - file: src/core/ecs/resource.ts
+    from: "(value: T) => T }"
+    to: "(value: T) => void }"

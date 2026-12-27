@@ -23,9 +23,16 @@ import {
 	popCommand,
 	pushCommand
 } from "../command_ring";
-import { entityIndexCapacity, entityIndexLength, setEntityIndexLength } from "../entity_index";
+import { DEFAULT_SAB_ALLOCATOR } from "../allocator";
+import {
+	createEntityIndexViews,
+	entityIndexCapacity,
+	entityIndexLength,
+	setEntityIndexLength
+} from "../entity_index";
 import { eventRingCapacitySlots, pendingEventCount, popEvent, pushEvent } from "../event_ring";
 import { growColumnStore } from "../grow";
+import { resizeColumnStore } from "../resize";
 
 const SPEC: ArchetypeSpec = {
 	archetypeId: 0,
@@ -50,6 +57,7 @@ function payload(mark: number): Uint8Array {
 }
 
 describe("the mechanism regions across a realloc", () => {
+	// contract: STORE-17
 	it("carries every region's capacity and live bytes into the new buffer", () => {
 		const old = createColumnStore([SPEC], undefined, REGIONS);
 		const h = readStoreHeader(old.view);
@@ -95,6 +103,7 @@ describe("the mechanism regions across a realloc", () => {
 		expect(out[0]).toBe(0xa1);
 	});
 
+	// contract: STORE-20
 	it("leaves an undeclared region absent after the realloc", () => {
 		// Only the command ring is declared. The other three offsets are 0
 		// before the grow and must stay 0 after it, rather than appearing with
@@ -110,5 +119,42 @@ describe("the mechanism regions across a realloc", () => {
 		expect(n.entityIndexOff).toBe(0);
 		expect(n.eventRingOff).toBe(0);
 		expect(n.actionRingOff).toBe(0);
+	});
+
+	// contract: STORE-20
+	it("keeps the header whole when every region is absent", () => {
+		const { store: next } = growColumnStore(createColumnStore([SPEC]), {
+			archetypes: [{ archetypeId: 0, newRowCapacity: 64, rowCount: 0 }]
+		});
+		expect(readStoreHeader(next.view)).toEqual(next.header);
+		expect(next.header.capacity).toBe(next.buffer.byteLength);
+	});
+
+	// contract: STORE-17
+	it("keeps the slots when the move also gives the entity index more of them", () => {
+		const old = createColumnStore([SPEC], undefined, REGIONS);
+		const index = (store: typeof old, capacity: number) =>
+			createEntityIndexViews(store.buffer, readStoreHeader(store.view).entityIndexOff, capacity);
+		index(old, 8).generations.set([1, 2, 3]);
+		index(old, 8).archetypes.set([4, 5, 6]);
+		index(old, 8).rows.set([7, 8, 9]);
+		setEntityIndexLength(old.view, readStoreHeader(old.view).entityIndexOff, 3);
+
+		const { store: next, viewsPreserved } = resizeColumnStore(
+			old,
+			{ newArchetypes: [], grown: [], indexCapacity: 16, existing: () => [] },
+			DEFAULT_SAB_ALLOCATOR
+		);
+		expect(viewsPreserved).toBe(false);
+		const off = readStoreHeader(next.view).entityIndexOff;
+		expect([entityIndexCapacity(next.view, off), entityIndexLength(next.view, off)]).toEqual([
+			16, 3
+		]);
+		const { generations, archetypes, rows } = index(next, 16);
+		expect([generations, archetypes, rows].map((v) => [...v.subarray(0, 3)])).toEqual([
+			[1, 2, 3],
+			[4, 5, 6],
+			[7, 8, 9]
+		]);
 	});
 });

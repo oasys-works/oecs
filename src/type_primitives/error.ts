@@ -1,9 +1,8 @@
 /***
- * Type errors. Validation and assertion failure errors.
+ * AssertionError and its categories. `assertions.ts` throws them.
  *
- * Separate from ECSError so type-primitive assertions don't depend
- * on the ECS error hierarchy.
- *
+ * It extends the `AppError` of `utils/error.ts`, next to the `ECSError` of the
+ * core.
  ***/
 
 import { AppError } from "../utils/error";
@@ -15,9 +14,7 @@ export enum TYPE_ERROR {
 	ASSERTION_FAIL_UNREACHABLE = "ASSERTION_FAIL_UNREACHABLE"
 }
 
-/**
- * Error class thrown by the type-primitive assertions. Non-operational.
- */
+// contract: ERROR-3
 export class AssertionError extends AppError {
 	constructor(
 		public readonly category: TYPE_ERROR,
@@ -25,6 +22,7 @@ export class AssertionError extends AppError {
 		context?: Record<string, unknown>
 	) {
 		super(message, false, context);
+		// contract: ERROR-1
 		this.name = "AssertionError";
 	}
 }

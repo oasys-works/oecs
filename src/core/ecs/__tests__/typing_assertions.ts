@@ -17,7 +17,8 @@ import { snapshots, type SnapshotsPlugin } from "../../../plugins/snapshots";
 import type { ArchetypeView } from "../archetype";
 import type { ComponentDef, ComponentSchema } from "../component";
 import type { EntityID } from "../entity";
-import type { EventKey, EventReader } from "../event";
+import { eventKey } from "../event";
+import type { EventDef, EventKey, EventReader, SignalKey } from "../event";
 import type { HostCommandQueue } from "../host_commands";
 import { spawnEntry } from "../host_commands";
 import { bundle } from "../component";
@@ -27,6 +28,7 @@ import type { SparseComponentDef } from "../sparse_store";
 import type { RelationDef, RelationCardinality } from "../relation";
 import type { ResourceKey } from "../resource";
 import type { Template } from "../store";
+import type { AccessDomain } from "../access_domain_types";
 import { events, type EventsPlugin } from "../../../plugins/events";
 import { relations, type RelationsPlugin } from "../../../plugins/relations";
 import { observers, type ObserversPlugin } from "../../../plugins/observers";
@@ -103,6 +105,7 @@ function componentDefVariance(): void {
 declare const ContactEvent: EventKey<{ a: EntityID; b: EntityID }>;
 declare const ErasedEvent: EventKey<Record<string, number>>;
 
+// contract: EVENT-25
 function registerEventAssertions(): void {
 	// Complete cover, any order.
 	world.events.register(ContactEvent, ["a", "b"]);
@@ -180,12 +183,12 @@ declare const tpl: Template<[typeof Vel, typeof Frozen]>;
 
 declare function permissiveHelper(ctx: SystemContext): void;
 
+// contract: ACCESS-12, ACCESS-13
 function typestateEnforcementAssertions(): void {
 	world.registerSystem({
 		reads: [Pos],
-		writes: [Vel],
+		writes: [Vel, SPos],
 		spawns: [tpl],
-		sparseWrites: [SPos],
 		resourceReads: [KeyA],
 		queries: [[Pos, Vel]],
 		fn(ctx) {
@@ -201,8 +204,8 @@ function typestateEnforcementAssertions(): void {
 			ctx.commands.add(e, Vel, { vx: 0, vy: 0 });
 			void ctx.commands.spawn(Vel({ vx: 1 }), Frozen);
 			// Granted: sparse write implies sparse read.
-			ctx.setSparseField(e, SPos, "x", 1);
-			void ctx.getSparseField(e, SPos, "x");
+			ctx.setField(e, SPos, "x", 1);
+			void ctx.getField(e, SPos, "x");
 			// Granted: declared resource read.
 			void ctx.getResource(KeyA);
 			// A narrowed context flows into a permissive helper unchanged.
@@ -216,7 +219,7 @@ function typestateEnforcementAssertions(): void {
 			// appears in the spawn template (the [__schema] slot, component.ts)
 			ctx.getField(e, Frozen, "x");
 
-			// @ts-expect-error, removeComponent needs despawns or transitions.remove
+			// @ts-expect-error, removeComponent needs removes or transitions.remove
 			ctx.commands.remove(e, Vel);
 
 			// @ts-expect-error, no despawns declared: destroyEntity is blocked
@@ -258,17 +261,40 @@ function typestateEnforcementAssertions(): void {
 		}
 	});
 
-	// Despawns grant destroy and remove. Transitions feed add and remove.
+	// Removes grant remove, and despawns grants destroy. Transitions feed add and remove.
 	world.registerSystem({
 		reads: [],
 		writes: [],
-		despawns: [Vel],
+		removes: [Vel],
+		despawns: true,
 		transitions: [{ whenHas: [Pos], add: [Frozen], remove: [Vel] }],
 		fn(ctx) {
 			ctx.commands.despawn(e);
 			ctx.commands.despawn(e);
 			ctx.commands.remove(e, Vel);
 			ctx.commands.add(e, Frozen);
+		}
+	});
+
+	world.registerSystem({
+		reads: [],
+		writes: [],
+		removes: [Vel],
+		fn(ctx) {
+			ctx.commands.remove(e, Vel);
+			// @ts-expect-error, removes does not grant despawn
+			ctx.commands.despawn(e);
+		}
+	});
+
+	world.registerSystem({
+		reads: [],
+		writes: [],
+		despawns: true,
+		fn(ctx) {
+			ctx.commands.despawn(e);
+			// @ts-expect-error, despawns does not grant remove
+			ctx.commands.remove(e, Vel);
 		}
 	});
 
@@ -304,12 +330,17 @@ function typestateConversionAssertions(): void {
 	});
 }
 
+// contract: RESOURCE-3
 function resourceKeyVarianceAssertions(): void {
 	// Keys are invariant in T (resource.ts): a key must not widen, or
 	// setResource could store a mismatched value behind a narrower key.
 	// @ts-expect-error, covariant widening is a write hole
 	const widened: ResourceKey<{ v: number | string }> = KeyA;
 	void widened;
+
+	// @ts-expect-error, a key of a wider type would read a value that KeyA never promised
+	const narrowed: typeof KeyA = {} as ResourceKey<{ v: number | string }>;
+	void narrowed;
 
 	// @ts-expect-error, keys with different T never cross-assign
 	const crossed: ResourceKey<{ other: string }> = KeyA;
@@ -320,6 +351,7 @@ function resourceKeyVarianceAssertions(): void {
 	void erased;
 }
 
+// contract: EVENT-23
 function eventKeyVarianceAssertions(): void {
 	// Event keys and defs are invariant in the payload schema (event.ts): a
 	// covariantly-widened key would let `emit` under-fill the channel's
@@ -339,7 +371,7 @@ declare function archHelper(arch: ArchetypeView): void;
 function queryTermAssertions(): void {
 	// Column accessors are constrained to the query's terms.
 	const movers = world.query(Pos, Vel);
-	movers.forEachChunk((cols) => {
+	movers.forEachColumns((cols) => {
 		const { x, y } = cols.mut(Pos);
 		const { vx } = cols.read(Vel);
 		void x;
@@ -350,7 +382,7 @@ function queryTermAssertions(): void {
 		// @ts-expect-error, mut on a non-term
 		void cols.mut(Health);
 	});
-	movers.forEach((arch) => {
+	movers.forEachArchetype((arch) => {
 		void arch.getColumnRead(Pos, "x");
 		void arch.getColumnsRead(Vel, "vx", "vy");
 		// @ts-expect-error, health is not a term of this query
@@ -361,13 +393,13 @@ function queryTermAssertions(): void {
 		archHelper(arch);
 	});
 	// .and() extends the term set.
-	movers.and(Health).forEachChunk((cols) => {
+	movers.and(Health).forEachColumns((cols) => {
 		void cols.read(Health);
 		void cols.read(Pos);
 	});
 	// Optional fetches stay compile-permissive (the runtime owns them): the
 	// fetch-if-present accessor may name components outside the term set.
-	movers.optional(Health).forEach((arch) => {
+	movers.optional(Health).forEachArchetype((arch) => {
 		void arch.getOptionalColumnRead(Health, "hp");
 	});
 }
@@ -375,6 +407,7 @@ function queryTermAssertions(): void {
 declare const ExclusiveRel: RelationDef<"exclusive">;
 declare const MultiRel: RelationDef<"multi">;
 
+// contract: RELATION-21
 function relationCardinalityAssertions(): void {
 	// The registerRelation overloads stamp the cardinality.
 	const excl = world.relations.register();
@@ -440,6 +473,7 @@ function facadeCardinalityAssertions(): void {
 void addComponentsAssertions;
 void tagValueAssertions;
 void componentDefVariance;
+// contract: PLUGIN-9
 function pluginGateAssertions(): void {
 	// The plugin surface is a compile-time gate, not a convention. A world
 	// built without a plugin has no member to reach, and a world built with one
@@ -465,6 +499,32 @@ function pluginGateAssertions(): void {
 	void asBare;
 }
 
+// ── Access domains ───────────────────────────────────────────────────────
+// The typed config form takes `domainReads` and `domainWrites` beside every
+// other term, and a domain changes nothing the context narrows. A value that is
+// not a domain does not pass for one.
+declare const Domain: AccessDomain;
+function accessDomainAssertions(): void {
+	world.registerSystem({
+		reads: [Pos],
+		writes: [],
+		domainReads: [Domain],
+		domainWrites: [Domain],
+		fn(ctx) {
+			ctx.getField(e, Pos, "x");
+			// @ts-expect-error, a domain grants no component: pos stays read-only
+			ctx.setField(e, Pos, "x", 1);
+		}
+	});
+	// @ts-expect-error, a resource key is not an access domain
+	world.registerSystem({
+		reads: [],
+		writes: [],
+		domainReads: [KeyA]
+	});
+}
+
+void accessDomainAssertions;
 void registerEventAssertions;
 void hostSeamAssertions;
 void noInferAssertions;
@@ -478,3 +538,67 @@ void relationCardinalityAssertions;
 void queryTermAssertions;
 void facadeCardinalityAssertions;
 void pluginGateAssertions;
+
+function readOnlyColumnAssertions(maybe: EntityID | undefined, M: RelationDef<"multi">): void {
+	world.query(Pos).forEachColumns((cols) => {
+		void cols.read(Pos).x[0];
+		cols.mut(Pos).x[0] = 1;
+		// @ts-expect-error, `read` gives columns that no code may write
+		cols.read(Pos).x[0] = 1;
+		const ticks = cols.ticksRead(Pos);
+		void (ticks[0] > cols.since && ticks.length);
+		cols.ticksMut(Pos)[0] = cols.tick;
+		cols.ticksMut(Pos).fill(cols.tick);
+		// @ts-expect-error, `ticksRead` gives ticks that no code may write
+		ticks[0] = 1;
+		// @ts-expect-error, and no method of them writes
+		ticks.fill(1);
+		// @ts-expect-error, also not into a part of them
+		ticks.subarray(0, 1)[0] = 1;
+	});
+	world.relations.remove(e, M);
+	world.relations.remove(e, M, e);
+	// @ts-expect-error, an undefined target would mean every target
+	world.relations.remove(e, M, maybe);
+}
+
+void readOnlyColumnAssertions;
+
+declare const ContactDef: EventDef<{ a: EntityID; b: EntityID }>;
+declare const Pinged: SignalKey;
+
+// contract: EVENT-23
+function eventDefVarianceAssertions(): void {
+	// @ts-expect-error, a key of fewer fields is no key of more fields
+	const narrowed: EventKey<{ a: EntityID; b: EntityID; c: number }> = ContactEvent;
+	// @ts-expect-error, an emit through this would leave out a field
+	const widenedDef: EventDef<{ a: EntityID }> = ContactDef;
+	// @ts-expect-error, a read through this would find no such column
+	const narrowedDef: EventDef<{ a: EntityID; b: EntityID; c: number }> = ContactDef;
+	void [narrowed, widenedDef, narrowedDef];
+}
+
+// contract: EVENT-24
+function signalKeyAssertions(ctx: SystemContext): void {
+	ctx.emit(Pinged);
+	ctx.emit(ContactEvent, { a: e, b: e });
+	// @ts-expect-error, an event with fields needs its values
+	ctx.emit(ContactEvent);
+	// @ts-expect-error, a key without fields that is not from signalKey is no signal
+	const signal: SignalKey = eventKey<Record<never, number>>("Pinged");
+	void signal;
+}
+
+// contract: EVENT-22
+function eventFieldNameAssertions(): void {
+	// @ts-expect-error, the reader of an event has a length of its own
+	eventKey<{ length: number; x: number }>("Rope");
+	// @ts-expect-error, no plain property has this name
+	eventKey<{ __proto__: number }>("Rope");
+	// @ts-expect-error, a key without a schema refuses the name in the list
+	world.events.register(ErasedEvent, ["length", "x"]);
+}
+
+void eventFieldNameAssertions;
+void eventDefVarianceAssertions;
+void signalKeyAssertions;

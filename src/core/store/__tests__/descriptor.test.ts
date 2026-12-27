@@ -110,6 +110,7 @@ const REGION_FIXTURE: readonly ArchetypeDescriptor[] = [ARCHETYPE_FIXTURE, ARCHE
 // ───────────────────────── Tests ─────────────────────────────
 
 describe("SAB ColumnDescriptor, 16-byte fixed layout", () => {
+	// contract: STORE-2
 	it("fixture writes to the golden byte sequence", () => {
 		const buf = new ArrayBuffer(COLUMN_DESCRIPTOR_BYTES);
 		const view = new DataView(buf);
@@ -150,6 +151,11 @@ describe("SAB ColumnDescriptor, 16-byte fixed layout", () => {
 		for (let i = 0; i < 16; i++) expect(u8[i]).toBe(0);
 	});
 
+	// contract: STORE-2
+	it("the number of each column type is locked", () => {
+		expect(TYPE_TAG).toEqual({ u8: 0, i8: 1, u16: 2, i16: 3, u32: 4, i32: 5, f32: 6, f64: 7 });
+	});
+
 	it("TYPE_TAG_STRIDE matches IEEE byte widths for every tag", () => {
 		expect(TYPE_TAG_STRIDE[TYPE_TAG.u8]).toBe(1);
 		expect(TYPE_TAG_STRIDE[TYPE_TAG.i8]).toBe(1);
@@ -163,6 +169,7 @@ describe("SAB ColumnDescriptor, 16-byte fixed layout", () => {
 });
 
 describe("SAB ArchetypeDescriptor, 40-byte header + N × 16", () => {
+	// contract: STORE-2
 	it("fixture writes to the golden byte sequence (1 column)", () => {
 		const buf = new ArrayBuffer(archetypeDescriptorBytes(1));
 		const view = new DataView(buf);
@@ -188,6 +195,7 @@ describe("SAB ArchetypeDescriptor, 40-byte header + N × 16", () => {
 		expect(ARCHETYPE_DESCRIPTOR_OFFSETS.entity_ids_off + 4).toBe(ARCHETYPE_DESCRIPTOR_HEADER_BYTES);
 	});
 
+	// contract: STORE-24
 	it("the writer stores zero in entity_ids_off, which means the table is absent", () => {
 		// The field is reserved. The row-to-entity table does not live in the
 		// store yet, so a reader that finds anything but zero here would follow
@@ -215,6 +223,7 @@ describe("SAB ArchetypeDescriptor, 40-byte header + N × 16", () => {
 		expect(archetypeDescriptorBytes(2, LEGACY_ARCHETYPE_DESCRIPTOR_HEADER_BYTES)).toBe(36 + 2 * 16);
 	});
 
+	// contract: STORE-2
 	it("write → read round-trips header + every column", () => {
 		const buf = new ArrayBuffer(archetypeDescriptorBytes(2));
 		const view = new DataView(buf);

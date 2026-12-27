@@ -7,6 +7,8 @@ dist
 # `.out/` of its own (`bench/vs/.out/` holds the bundles the comparison builds),
 # so the pattern covers the tree rather than just the root.
 bench/**/.out/
+# The saved result of each benchmark run. No tool can make these again.
+bench/results/
 # The documented profile command sends its output to `bench/.out/prof`, which the
 # rule above already covers. This catches the run that omits `--cpu-prof-dir`:
 # V8 then drops `CPU.<timestamp>.cpuprofile` into the working directory, which is

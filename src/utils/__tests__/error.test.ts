@@ -55,6 +55,7 @@ describe("AppError", () => {
 });
 
 describe("AppError without Error.captureStackTrace", () => {
+	// contract: ERROR-2
 	it("delivers the fault when the extension is absent", () => {
 		// A V8 extension. An engine without it must still hand the caller the
 		// message and the name.

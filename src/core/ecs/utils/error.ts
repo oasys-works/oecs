@@ -22,11 +22,13 @@ export enum ECS_ERROR {
 	 * counter, so only a forged id reaches this. Dev-only. */
 	INVALID_EVENT_ID = "INVALID_EVENT_ID",
 	FIELD_NOT_REGISTERED = "FIELD_NOT_REGISTERED",
+	/** A ref or a cursor was used after its entity left the row it was made for.
+	 * The row can hold another entity by then. Dev-only. */
+	REF_STALE = "REF_STALE",
 	RELATION_NOT_REGISTERED = "RELATION_NOT_REGISTERED",
 	RELATION_MODE_INVALID = "RELATION_MODE_INVALID",
 	RELATION_MODE_MISMATCH = "RELATION_MODE_MISMATCH",
 	RELATION_CYCLE = "RELATION_CYCLE",
-	SPARSE_CACHE_KEY_OVERFLOW = "SPARSE_CACHE_KEY_OVERFLOW",
 	SPARSE_QUERY_DENSE_PATH = "SPARSE_QUERY_DENSE_PATH",
 	/** A reader that answers from the unfiltered dense archetype list ran on a
 	 * query that carries an archetype term. The term narrows the list, so the
@@ -36,10 +38,10 @@ export enum ECS_ERROR {
 	HIERARCHY_INVALID_MAX_DEPTH = "HIERARCHY_INVALID_MAX_DEPTH",
 	OBSERVER_NON_CONVERGENT = "OBSERVER_NON_CONVERGENT",
 	OBSERVER_INVALID_CONFIG = "OBSERVER_INVALID_CONFIG",
-	OBSERVER_ONSET_EMIT = "OBSERVER_ONSET_EMIT",
 	ROW_TICKS_NOT_TRACKED = "ROW_TICKS_NOT_TRACKED",
 	INVALID_FIXED_TIMESTEP = "INVALID_FIXED_TIMESTEP",
 	INVALID_MAX_FIXED_STEPS = "INVALID_MAX_FIXED_STEPS",
+	INVALID_DELTA_TIME = "INVALID_DELTA_TIME",
 	INVALID_RECORDER_SCHEDULE = "INVALID_RECORDER_SCHEDULE",
 	EMPTY_ARCHETYPE_MATERIALIZE = "EMPTY_ARCHETYPE_MATERIALIZE",
 	COMPONENT_INDEX_INVARIANT = "COMPONENT_INDEX_INVARIANT",
@@ -56,11 +58,22 @@ export enum ECS_ERROR {
 	 * in its access surface, distinct from *_NOT_REGISTERED (which means the
 	 * thing was never registered with the world at all). */
 	ACCESS_UNDECLARED = "ACCESS_UNDECLARED",
-	/** `Query.singleEntity` found 0 or >1 matches (dev-only assertion). */
+	/** `Query.singleEntity` found 0 or >1 matches. */
 	QUERY_NOT_SINGLETON = "QUERY_NOT_SINGLETON",
 	/** A run-condition factory was given invalid arguments (dev-only). */
 	INVALID_RUN_CONDITION = "INVALID_RUN_CONDITION",
 	SYSTEM_FN_ARITY = "SYSTEM_FN_ARITY",
+	/** `removeSystem` was given a system this world does not hold: one from
+	 * another world, or one already removed. Dev-only. Production does nothing. */
+	SYSTEM_NOT_REGISTERED = "SYSTEM_NOT_REGISTERED",
+	/** `ecs.startup()` ran a second time. Dev-only. */
+	STARTUP_REPEATED = "STARTUP_REPEATED",
+	/** `ecs.update()` ran before `ecs.startup()`, on a world with a startup system
+	 * or an `onAdded` hook that would never run. Dev-only. */
+	STARTUP_SKIPPED = "STARTUP_SKIPPED",
+	/** A call that needs a live world ran after `ecs.dispose()`. Dev-only, except
+	 * for `workers.attach`. */
+	WORLD_DISPOSED = "WORLD_DISPOSED",
 	/** A system id is not an integer >= 0. The schedule and the observers plugin
 	 * mint ids from a counter, so this catches a forged id. Dev-only. */
 	INVALID_SYSTEM_ID = "INVALID_SYSTEM_ID",
@@ -74,11 +87,19 @@ export enum ECS_ERROR {
 	 * and component registration differs from the capture. The live world is
 	 * unchanged. In each build. */
 	SNAPSHOT_RESTORE_FAILED = "SNAPSHOT_RESTORE_FAILED",
+	SNAPSHOT_PENDING_COMMANDS = "SNAPSHOT_PENDING_COMMANDS",
+	TRANSACTION_REFUSED = "TRANSACTION_REFUSED",
+	/** A value changed and no change tick tells it: a write straight into memory,
+	 * or through a column, ref or cursor that an earlier run took. Take write
+	 * access again for each run, or call `ctx.markChanged`. In a dev build. */
+	UNREPORTED_WRITE = "UNREPORTED_WRITE",
 	NON_DETERMINISTIC_COLUMN_TYPE = "NON_DETERMINISTIC_COLUMN_TYPE",
 	INVALID_MEMORY_OPTIONS = "INVALID_MEMORY_OPTIONS",
 	STORE_CAP_EXCEEDED = "STORE_CAP_EXCEEDED",
 	REGION_NOT_DECLARED = "REGION_NOT_DECLARED",
 	COMMAND_LOG_TAG_COLLISION = "COMMAND_LOG_TAG_COLLISION",
+	/** A replay of a command log is not the recorded run, see `replayCommandLog`. */
+	REPLAY_DIVERGED = "REPLAY_DIVERGED",
 	INVALID_FRAME_STEP = "INVALID_FRAME_STEP",
 	/** `spawn` or `spawnMany` got a value that is not a template. A component
 	 * definition and a bundle are the two usual mistakes. Dev-only. Without this
@@ -97,9 +118,15 @@ export enum ECS_ERROR {
 	 * `Object.assign` would overwrite it without a word, and the world would
 	 * lose a method it needs. Dev-only. */
 	PLUGIN_SURFACE_COLLISION = "PLUGIN_SURFACE_COLLISION",
+	/** A provider handed to `registerStorage` has no name, a name already in
+	 * use, or `capture` without `restore` or the reverse. */
+	INVALID_STORAGE_PROVIDER = "INVALID_STORAGE_PROVIDER",
 	/** `workers.attach` ran on a world that already holds a pool. One pool per
 	 * world, because one control buffer carries one barrier. */
 	WORKERS_ATTACHED = "WORKERS_ATTACHED",
+	/** `workers.detach` ran while `workers.attach` was still starting the
+	 * workers, so the start was stopped and the world holds no pool. */
+	WORKERS_DETACHED = "WORKERS_DETACHED",
 	/** `workers.attach` ran on a world whose bytes a worker cannot reach. A
 	 * worker needs a `SharedArrayBuffer` or a shared `WebAssembly.Memory`. */
 	WORKERS_NEED_SHARED_BACKING = "WORKERS_NEED_SHARED_BACKING",
@@ -129,6 +156,7 @@ export enum ECS_ERROR {
 	PARALLEL_KERNEL_FAILED = "PARALLEL_KERNEL_FAILED"
 }
 
+// contract: PACKAGE-2
 export class ECSError extends AppError {
 	constructor(
 		public readonly category: ECS_ERROR,
@@ -136,6 +164,7 @@ export class ECSError extends AppError {
 		context?: Record<string, unknown>
 	) {
 		super(message ?? category, true, context);
+		// contract: ERROR-1
 		this.name = "ECSError";
 	}
 }
@@ -150,9 +179,11 @@ export function isEcsError(error: unknown): error is ECSError {
  * `ECSError` with category `SNAPSHOT_RESTORE_FAILED`, so `isEcsError` answers
  * true, and its own class beside `StoreRestoreError` and `SparseRestoreError`
  * so a caller catches one class per restore layer. */
+// contract: PACKAGE-2
 export class ECSRestoreError extends ECSError {
 	constructor(message: string) {
 		super(ECS_ERROR.SNAPSHOT_RESTORE_FAILED, message);
+		// contract: ERROR-1
 		this.name = "ECSRestoreError";
 	}
 }

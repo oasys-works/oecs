@@ -191,7 +191,7 @@ async function caseDispatch(lib, size) {
 			reads: [Vel],
 			writes: [Pos],
 			fn: (ctx, dt) => {
-				q.forEachChunk((cols, count) => {
+				q.forEachColumns((cols, count) => {
 					const p = cols.mut(Pos);
 					const v = cols.read(Vel);
 					const x = p.x;
@@ -230,15 +230,15 @@ async function caseShape(lib, order) {
 	const REPS = 20;
 	const ecs = new ECS({ memory: { entities: N } });
 	const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
-	const Heat = ecs.registerSparseComponent({ h: "f64" });
+	const Heat = ecs.registerComponent({ h: "f64" }, { storage: "sparse" });
 	const T = ecs.template(Pos({ x: 1, y: 2 }));
 	const ids = new Uint32Array(N);
 	for (let i = 0; i < N; i++) {
 		ids[i] = ecs.spawn(T);
-		ecs.addSparse(ids[i], Heat, { h: i });
+		ecs.addComponent(ids[i], Heat, { h: i });
 	}
 	const dense = ecs.cursor(Pos);
-	const sparse = ecs.sparseCursor(Heat);
+	const sparse = ecs.cursor(Heat);
 	const denseLoop = () => {
 		let s = 0;
 		for (let r = 0; r < REPS; r++)

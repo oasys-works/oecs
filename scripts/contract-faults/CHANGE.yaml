@@ -1,0 +1,422 @@
+CHANGE-1:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this.changedTick[cid] = tick;
+      		const fi
+    to: const fi
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this.changedTick[cid] = tick;
+      		return this._mutGroupCache
+    to: return this._mutGroupCache
+  - file: src/core/ecs/ref.ts
+    from: plane.changedTick = now;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (stampTick) {
+    to: if (true) {
+CHANGE-2:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+      		this.stampRowsMoved();
+      		this.length++;
+    to: |-
+      this.stampRowsMoved();
+      		this.length++;
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+      		this._placeTailBulk
+    to: this._placeTailBulk
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      for (let i = 0; i < ids.length; i++) this.changedTick[ids[i]] = tick;
+      		return this._placeTail(tail, entityRows);
+    to: return this._placeTail(tail, entityRows);
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this.changedTick[ids[i]] = tick;
+      		}
+
+      		this.stampRowsMoved();
+    to: |-
+      }
+
+      		this.stampRowsMoved();
+  - file: src/core/ecs/archetype.ts
+    from: for (let i = n; i < bufs.length; i++) bufs[i][row] = 0;
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      for (let i = 0; i < ticks.length; i++) ticks[i].fill(0, startRow, end);
+      		return startRow;
+    to: return startRow;
+  - file: src/core/ecs/archetype.ts
+    from: "bufs[i][to] = st !== undefined ? st[from] : 0;"
+    to: "bufs[i][to] = st !== undefined ? st[from] : 0x7fffffff;"
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this.ticks !== null) this.ticks[index] = 0;
+    to: ""
+CHANGE-3:
+  - file: src/core/ecs/archetype.ts
+    from: if (n !== dst.length) this._copyTicksFrom(src, to, from);
+    to: for (let i = n; i < dst.length; i++) dst[i][to] = 0;
+  - file: src/core/ecs/archetype.ts
+    from: rowBufs[base + i] = buf;
+    to: rowBufs[base + i] = buf.slice();
+  - file: src/core/ecs/archetype.ts
+    from: if (st !== undefined) dt.set(st.subarray(0, count), dstStart);
+    to: if (st !== undefined) dt.fill(0, dstStart, dstStart + count);
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      for (let i = 0; i < bufs.length; i++) {
+      			const c = bufs[i];
+    to: |-
+      for (let i = 0; i < this.flatColumns.length; i++) {
+      			const c = bufs[i];
+  - file: src/core/ecs/archetype.ts
+    from: for (let i = 0; i < bufs.length; i++) bufs[i][to] = bufs[i][from];
+    to: for (let i = 0; i < this.flatColumns.length; i++) bufs[i][to] = bufs[i][from];
+CHANGE-4:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      if (this.length === 0) return;
+      		for (let i = 0; i < this.columnIds.length; i++) this.changedTick[this.columnIds[i]] = tick;
+    to: if (this.length === 0) return;
+  - file: src/core/ecs/archetype.ts
+    from: for (let i = 0; i < this._tickBufs.length; i++) this._tickBufs[i].fill(tick, 0, this.length);
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: this.drainTick = tick;
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      this.stampMembers(tick);
+      		this.changedTick = tick;
+    to: this.changedTick = tick;
+  - file: src/plugins/observers/index.ts
+    from: registry.skipTo(host.store.changeTick - 1)
+    to: registry.skipTo(0)
+  - file: src/core/ecs/store.ts
+    from: this._stampSparseRestored(this.advanceChangeTick());
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: for (const arch of this._archGraph.archetypes) arch.stampRestored(tick);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._componentMetas[cid].drainTick = tick;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (list !== undefined) list.length = 0;
+    to: ""
+CHANGE-5:
+  - file: src/core/ecs/archetype.ts
+    from: this.changedTick[this.columnIds[i]] = save.ticks[i];
+    to: void save;
+  - file: src/core/ecs/archetype.ts
+    from: if (i < save.bufs.length) putPrefix(bufs[i], save.bufs[i], n);
+    to: if (i < this.flatColumns.length) putPrefix(bufs[i], save.bufs[i], n);
+  - file: src/core/ecs/sparse_store.ts
+    from: "[this.changedTick, this.drainTick, this.lastDrainRun] = save.marks;"
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: if (save.ticks !== null) putPrefix(this.ticks, save.ticks, cap);
+    to: ""
+  - file: src/plugins/observers/index.ts
+    from: |
+      			host.store.onTransact(() => registry.save());
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			for (const [entry, tick] of baselines) entry.lastSetTick = tick;
+    to: |
+      			void baselines;
+  - file: src/core/ecs/ecs.ts
+    from: |
+      				this._updateEndTick = updateEndTick;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: Object.assign(meta, saved.marks);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: for (const id of saved.list) live!.push(id);
+    to: ""
+CHANGE-6:
+  - file: src/core/ecs/chunk_columns.ts
+    from: const now = this.resolver.getChangeTick();
+    to: const now = this.tick || this.resolver.getChangeTick();
+CHANGE-7:
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this._cols.length !== 0) this.stampMember(index, tick);
+    to: this.stampMember(index, tick);
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (meta.fieldNames.length === 0) return;
+      		meta.rowTicks = true;
+    to: meta.rowTicks = true;
+  - file: src/core/ecs/store.ts
+    from: if (meta.fieldNames.length === 0) return;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (store.fieldNames.length > 0) store.stampMembers(tick);
+    to: store.stampMembers(tick);
+  - file: src/core/ecs/store.ts
+    from: " || this._componentMetas[cid].fieldNames.length === 0"
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: " && store.fieldNames.length > 0"
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: " || meta.fieldNames.length === 0"
+    to: ""
+CHANGE-8:
+  - file: src/core/ecs/sparse_store.ts
+    from: |-
+      this.left.push(id);
+      		this.remove(index);
+    to: |-
+      {}
+      		this.remove(index);
+  - file: src/core/ecs/store.ts
+    from: this._keepRecord(compId, src, srcRow, eid, tgt);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._dirtyLists[cid]!.push(eid);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._keepRecord(def.id, currentArch, srcRow, entityId, targetArch);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._keepRecord(defs[i].id, currentArch, srcRow, entityId, targetArch);
+    to: void i;
+  - file: src/core/ecs/store.ts
+    from: this._keepRecords(compId, srcArch, tgt);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (st.left.length !== 0) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: "this._keepRecord(cid, src, srcRow, eid, tgt);\n\t\t\tif (collecting && this"
+    to: "if (collecting && this"
+CHANGE-9:
+  - file: src/core/ecs/store.ts
+    from: if (meta.lastDrainRun === run) return res;
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      						if (!this._store.reportsSet(obs.cid, eid)) continue;
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      						if (!this._store.reportsSparseSet(obs.sid, eid)) continue;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-9
+      		st.drainTick = this.advanceChangeTick() - 1;
+    to: |-
+      		// contract: CHANGE-9
+      		st.drainTick = this.advanceChangeTick();
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-9
+      		st.drainTick = this.advanceChangeTick() - 1;
+    to: |-
+      		// contract: CHANGE-9
+      		st.drainTick = this.changeTick;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-9
+      		meta.drainTick = this.advanceChangeTick() - 1;
+    to: |-
+      		// contract: CHANGE-9
+      		meta.drainTick = this.advanceChangeTick();
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-9
+      		meta.drainTick = this.advanceChangeTick() - 1;
+    to: |-
+      		// contract: CHANGE-9
+      		meta.drainTick = this.changeTick;
+  - file: src/core/ecs/store.ts
+    from: if (st.lastDrainRun === run) return out;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: return index >= 0 && this._sparseStores[sid].has(index) && !this.isDisabled(eid);
+    to: return index >= 0;
+  - file: src/core/ecs/store.ts
+    from: return row >= 0 && row < arch.enabledCount && arch.mask.has(cid);
+    to: return row >= 0 || arch === undefined || cid < 0;
+  - file: src/core/ecs/store.ts
+    from: this._collectRecords(cid, drainTick, late);
+    to: |-
+      this._collectRecords(cid, drainTick, late);
+      		this._dirtyLists[cid]!.length = 0;
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (!this.reportsSet(cid, eid)) continue;
+      			const index
+    to: const index
+  - file: src/core/ecs/store.ts
+    from: this._collectRecords(cid, drainTick, late);
+    to: ""
+CHANGE-10:
+  - file: src/core/ecs/chunk_columns.ts
+    from: this.resolver.noteScan(cid);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this.noteScan(cid);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: CHANGE-10
+      			this.noteScan(cid);
+    to: ""
+CHANGE-11:
+  - file: src/core/ecs/store.ts
+    from: this._noteWrite(def.id, currentArch, this._entityRows[entityIndex], entityId);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (isSparseDef(def)) this._sparseStoreOf(def).stampOverwrite(entityIndex, this.changeTick);
+    to: void def;
+  - file: src/core/ecs/store.ts
+    from: for (let i = 0; i < n; i++) this._noteWrite(entries[i].def.id, currentArch, row, entityId);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (currentArch.mask.has(cid)) this._noteWrite
+    to: if (false) this._noteWrite
+  - file: src/core/ecs/store.ts
+    from: if (currentArch.mask.has(cid)) this._noteWrite
+    to: this._noteWrite
+  - file: src/core/ecs/store.ts
+    from: if (settled === null || settled[i] !== 2) store.stampOverwrite(idx, tick);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (settled === null || settled[i] !== 2) this._noteWrite(compId, src, entRow[idx], eid);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (held) store.stampOverwrite(entityIndex, this.changeTick);
+    to: ""
+CHANGE-12:
+  - file: src/core/ecs/store.ts
+    from: "\t\t\tthis._noteSparseEnabled(index);"
+    to: "\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-12
+      		for (let i = 0; i < cids.length; i++)
+    to: |-
+      		// contract: CHANGE-12
+      		for (let i = 1; i < cids.length; i++)
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-12
+      		this._noteSparseEnabled(index);
+    to: "\t\t// contract: CHANGE-12\n\t\t"
+CHANGE-13:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      		this._reconfigureComponent(entry.cid);
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			if (!left) this._store.configureSparseObservation(OBSERVERS_CONSUMER, sid, false);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "\t\t\tmeta.drainTick = this.advanceChangeTick() - 1;"
+    to: "\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: "\t\t\tmeta.drainTick = this.advanceChangeTick() - 1;"
+    to: "\t\t\tmeta.drainTick = this.advanceChangeTick();"
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-13
+      		st.drainTick = this.advanceChangeTick() - 1;
+    to: "\t\t// contract: CHANGE-13\n\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: CHANGE-13
+      			st.left.length = 0;
+    to: "\t\t\t// contract: CHANGE-13\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			this._dirtyLists[cid]!.length = 0;
+      			meta.drainTick = this.changeTick;
+    to: "\t\t\tmeta.drainTick = this.changeTick;"
+CHANGE-14:
+  - file: src/core/ecs/store.ts
+    from: arch.changedTick[cids[i]] = this.changeTick;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      		// contract: CHANGE-14
+      		arch.changedTick[cid] = this.changeTick;
+    to: "\t\t// contract: CHANGE-14\n\t\t"
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\tarch.changedTick[cid] = this.changeTick;"
+    to: "\t\t\t\t"
+CHANGE-15:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\t\t\tif (e.onSetEntity !== undefined) trackDirty = true;"
+    to: "\t\t\t\ttrackDirty = e.onSetEntity !== undefined;"
+  - file: src/core/ecs/store.ts
+    from: for (const rec of this._observationFlags.values())
+    to: for (const rec of [byCid])
+  - file: src/core/ecs/store.ts
+    from: for (const rec of this._sparseObservationFlags.values())
+    to: for (const rec of [bySid])
+  - file: src/plugins/observers/observer_registry.ts
+    from: const OBSERVERS_CONSUMER = "observers";
+    to: const OBSERVERS_CONSUMER = "solid";
+CHANGE-16:
+  - file: src/core/ecs/store.ts
+    from: "\tpublic changeTick: number = 1"
+    to: "\tpublic changeTick: number = 0"
+  - file: src/core/ecs/store.ts
+    from: "return st.has(index) ? t[index] : 0;"
+    to: return t[index];
+CHANGE-17:
+  - file: src/core/ecs/store.ts
+    from: for (let i = 0; i < cids.length; i++) archetype.installTicks(cids[i]);
+    to: void cids;
+  - file: src/core/ecs/store.ts
+    from: for (let b = 0; b < bucket.length; b++) archs[bucket[b] as number].installTicks(cid);
+    to: void archs;
+CHANGE-18:
+  - file: src/core/ecs/store.ts
+    from: if (target.materializesRows) target.reserveRows(1);
+    to: ""
+CHANGE-19:
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      			dedupeSorted(res.listed);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "t[row] <= meta.drainTick && "
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |2-
+       && t[index] <= since) out.push(eid);
+      			}
+      			st.left
+    to: |-
+      ) out.push(eid);
+      			}
+      			st.left
+  - file: src/core/ecs/store.ts
+    from: of new Set(st.left)
+    to: of st.left
+  - file: src/core/ecs/store.ts
+    from: arch.changedTick[cid] > since && arch.rowTicks[cid]![entRow[index]] > since
+    to: "false"
+CHANGE-20:
+  - file: src/core/ecs/archetype.ts
+    from: const buf = new Float64Array(Math.max(1, this._rowCap));
+    to: const buf = new Uint32Array(Math.max(1, this._rowCap)) as unknown as Float64Array;
+  - file: src/core/ecs/archetype.ts
+    from: const grown = new Float64Array(cap);
+    to: const grown = new Uint32Array(cap) as unknown as Float64Array;
+  - file: src/core/ecs/sparse_store.ts
+    from: this.ticks = new Float64Array(this._cap);
+    to: this.ticks = new Uint32Array(this._cap) as unknown as Float64Array;

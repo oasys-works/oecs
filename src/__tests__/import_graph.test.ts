@@ -255,9 +255,6 @@ const TANGLED_MODULES: readonly string[] = [
 	// so it inherits the store's cycle. A module carved out of a tangled
 	// file joins that file's tangle, and the ceiling below rises with it.
 	"core/ecs/query_registry.ts",
-	// Extracted out of store.ts. It avoids naming Archetype, and it still
-	// names HostState, which snapshot.ts declares from inside the cycle.
-	"core/ecs/snapshot_mount.ts",
 	"core/ecs/relation.ts",
 	"core/ecs/snapshot.ts",
 	"core/ecs/store.ts",
@@ -282,8 +279,8 @@ const TANGLED_MODULES: readonly string[] = [
  * names a relation and the relation service names the terms record. Each of
  * `query_cache.ts`, `chunk_columns.ts` and `changed_query.ts` names a query
  * or its resolver, and `query.ts` names it back. That is the price of the
- * split: one member per module carved off `query.ts`. `query_registry.ts`
- * and `snapshot_mount.ts`, carved out of `store.ts`, pay the same price.
+ * split: one member per module carved off `query.ts`. `query_registry.ts`,
+ * carved out of `store.ts`, pays the same price.
  * `component_registry.ts` does not, because it holds functions over plain
  * data and names no type from inside the cycle.
  *
@@ -320,6 +317,30 @@ describe("import graph", () => {
 			return `value import cycle: ${withLines}`;
 		});
 		expect(found, found.join("\n")).toEqual([]);
+	});
+
+	// contract: PACKAGE-1
+	it("declares no global type in a published file", () => {
+		const global = files.filter((file) => {
+			const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext);
+			return (
+				!ts.isExternalModule(source) ||
+				source.statements.some((node) => node.flags & ts.NodeFlags.GlobalAugmentation)
+			);
+		});
+		expect(global.map(label)).toEqual([]);
+	});
+
+	// contract: PACKAGE-7
+	it("awaits nothing at the top level of a module", () => {
+		const waits = (node: ts.Node): boolean =>
+			ts.isAwaitExpression(node) ||
+			(ts.isForOfStatement(node) && node.awaitModifier !== undefined) ||
+			(!ts.isFunctionLike(node) && ts.forEachChild(node, waits) === true);
+		const waiting = files.filter((file) =>
+			waits(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext))
+		);
+		expect(waiting.map(label)).toEqual([]);
 	});
 
 	it("lets no new module join a type cycle", () => {

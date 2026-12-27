@@ -3,6 +3,7 @@ import path from "node:path";
 import url from "node:url";
 import { buildLib } from "./build.mjs";
 import { report } from "./harness.mjs";
+import { record, treeSide } from "./record.mjs";
 import { runSuite } from "./suite.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
@@ -17,6 +18,13 @@ const cmpIdx = args.indexOf("--cmp");
 const cmpName = cmpIdx >= 0 ? args[cmpIdx + 1] : null;
 const filter = args.find((a) => !a.startsWith("--") && a !== saveName && a !== cmpName) ?? "";
 
+const addData = record({
+	tool: "run",
+	sides: { code: treeSide() },
+	settings: { filter, dev, cmp: cmpName },
+	label: dev ? "dev" : ""
+});
+
 const stamp = String(process.hrtime.bigint());
 const outfile = path.join(outDir, `oecs.${dev ? "dev" : "prod"}.${stamp}.mjs`);
 await buildLib(outfile, { dev });
@@ -25,6 +33,7 @@ fs.rmSync(outfile, { force: true });
 
 const results = runSuite(lib, filter);
 report(results);
+addData({ results });
 
 // The saved baseline records the filter as well as the values. `makeSuite` builds
 // every world whatever the filter is, but it runs only the cases that match, and

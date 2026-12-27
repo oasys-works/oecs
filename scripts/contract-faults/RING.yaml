@@ -1,0 +1,85 @@
+RING-1:
+  - file: src/core/store/command_ring.ts
+    from: if (opCode === COMMAND_OP_EMPTY) {
+    to: if (false) {
+  - file: src/core/store/event_ring.ts
+    from: if (opCode === EVENT_OP_EMPTY) {
+    to: if (false) {
+  - file: src/core/store/action_ring.ts
+    from: if (len === 0) {
+    to: if (false) {
+  - file: src/core/store/command_dispatch.ts
+    from: if (opCode === COMMAND_OP_EMPTY) {
+    to: if (false) {
+  - file: src/core/ecs/host_commands.ts
+    from: if (opCode === COMMAND_OP_EMPTY) {
+    to: if (false) {
+RING-2:
+  - file: src/core/store/command_ring.ts
+    from: |-
+      overflow_flag, 1, true);
+      		return false;
+    to: |-
+      overflow_flag, 0, true);
+      		return true;
+  - file: src/core/store/event_ring.ts
+    from: |-
+      overflow_flag, 1, true);
+      		return false;
+    to: |-
+      overflow_flag, 0, true);
+      		return true;
+  - file: src/core/store/action_ring.ts
+    from: |-
+      Atomics.store(heads, HEAD_OVERFLOW_IDX, 1);
+      		return false;
+    to: return true;
+  - file: src/core/store/command_ring.ts
+    from: if (DEV) reportLostCommands(view, ringOff);
+    to: ""
+  - file: src/core/store/command_ring.ts
+    from: if (!commandRingOverflow(view, ringOff)) return;
+    to: |-
+      if (!commandRingOverflow(view, ringOff)) return;
+      	if (ringOff >= 0) throw new CommandRingError("lost");
+  - file: src/core/store/command_ring.ts
+    build: production
+    from: if (DEV) reportLostCommands(view, ringOff);
+    to: reportLostCommands(view, ringOff);
+RING-3:
+  - file: src/core/store/command_ring.ts
+    from: ReadHead(view, ringOff)) >>> 0;
+    to: ReadHead(view, ringOff));
+  - file: src/core/store/event_ring.ts
+    from: ReadHead(view, ringOff)) >>> 0;
+    to: ReadHead(view, ringOff));
+  - file: src/core/store/action_ring.ts
+    from: return n > 0 && (n & (n - 1)) === 0;
+    to: return n > 0;
+RING-4:
+  - file: src/core/store/command_ring.ts
+    from: handler(op, scratch.slice());
+    to: handler(op, scratch);
+  - file: src/core/store/event_ring.ts
+    from: handler(op, scratch.slice());
+    to: handler(op, scratch);
+  - file: src/core/store/action_ring.ts
+    from: handler(scratch.slice(0, len));
+    to: handler(scratch.subarray(0, len));
+RING-5:
+  - file: src/core/store/action_ring.ts
+    from: Atomics.store(heads, HEAD_WRITE_IDX, (writeHead + 1) >>> 0);
+    to: ""
+  - file: src/core/store/action_ring.ts
+    from: Atomics.store(heads, HEAD_READ_IDX, (readHead + 1) >>> 0);
+    to: ""
+RING-6:
+  - file: src/core/store/action_ring.ts
+    from: "\t\tconst len = popAction(view, ringOff, scratch);"
+    to: |-
+      		const len = popAction(view, ringOff, scratch);
+      		if (len === 0) break;
+RING-7:
+  - file: src/core/store/action_ring.ts
+    from: if ((view.byteOffset + ringOff) % 4 !== 0) {
+    to: if (false) {

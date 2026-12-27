@@ -22,6 +22,7 @@
  *
  *   node bench/vs/probe-refcursor.mjs [bundle]
  */
+import "../record-probe.mjs";
 // The default is the artifact that `vs.mjs` makes. Run `vs.mjs` first, or give the
 // path of a different build.
 const bundle = process.argv[2] ?? "./.out/oecs.prod/index.js";

@@ -1,0 +1,478 @@
+STORE-1:
+  - file: src/core/store/command_ring.ts
+    from: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		view.byteOffset + slotOff + 1
+    to: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		slotOff + 1
+  - file: src/core/store/event_ring.ts
+    from: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		view.byteOffset + slotOff + 1
+    to: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		slotOff + 1
+  - file: src/core/store/action_ring.ts
+    from: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		view.byteOffset + slotOff + 1
+    to: |-
+      const dest = new Uint8Array(
+      		view.buffer,
+      		slotOff + 1
+  - file: src/core/store/column_store.ts
+    from: const byteOff = storeBase + relOff;
+    to: const byteOff = relOff;
+  - file: src/core/store/layout_ops.ts
+    from: old._allocator(old.storeBase + newTotal)
+    to: old._allocator(newTotal)
+  - file: src/core/store/layout_ops.ts
+    from: new Uint8Array(old.buffer, old.storeBase + off, bytes).slice()
+    to: new Uint8Array(old.buffer, off, bytes).slice()
+  - file: src/core/store/layout_ops.ts
+    from: new Uint8Array(old.buffer, old.storeBase + e.byteOffset, e.byteLength).slice()
+    to: new Uint8Array(old.buffer, e.byteOffset, e.byteLength).slice()
+  - file: src/core/store/layout_ops.ts
+    from: |-
+      const dst = new Uint8Array(newStore.buffer, newStore.storeBase + off, bytes.byteLength);
+      		dst.set(bytes);
+      	}
+      	for
+    to: |-
+      const dst = new Uint8Array(newStore.buffer, off, bytes.byteLength);
+      		dst.set(bytes);
+      	}
+      	for
+  - file: src/core/store/shrink.ts
+    from: const freed = new Uint8Array(old.buffer, storeBase, oldCapacity);
+    to: const freed = new Uint8Array(old.buffer, 0, oldCapacity);
+  - file: src/core/store/snapshot.ts
+    from: return new Uint8Array(store.buffer, store.storeBase, capacity);
+    to: return new Uint8Array(store.buffer, 0, capacity);
+  - file: src/core/store/store_regions.ts
+    from: new Uint8Array(buffer, storeBase + off, region.regionBytes(view, off))
+    to: new Uint8Array(buffer, off, region.regionBytes(view, off))
+  - file: src/plugins/workers/worker_bind.ts
+    from: const address = storeBase + dv
+    to: const address = dv
+  - file: src/core/ecs/store.ts
+    from: const base = this._columnStore.storeBase;
+    to: const base = 0;
+  - file: src/core/ecs/store.ts
+    from: this._columnStore.storeBase + rel
+    to: rel
+  - file: src/core/ecs/store.ts
+    from: this._columnStore.storeBase + entry.byteOffset
+    to: entry.byteOffset
+STORE-2:
+  - file: src/core/store/command_ring.ts
+    from: |-
+      write_head: 0,
+      	read_head: 4,
+    to: |-
+      write_head: 4,
+      	read_head: 0,
+  - file: src/core/store/event_ring.ts
+    from: |-
+      write_head: 0,
+      	read_head: 4,
+    to: |-
+      write_head: 4,
+      	read_head: 0,
+  - file: src/core/store/entity_index.ts
+    from: |-
+      length: 0,
+      	capacity: 4,
+    to: |-
+      length: 4,
+      	capacity: 0,
+  - file: src/core/store/descriptor.ts
+    from: |-
+      	u8: 0,
+      	i8: 1,
+    to: |-
+      	u8: 1,
+      	i8: 0,
+  - file: src/core/store/vendored_abi/abi.ts
+    from: |-
+      	capacity: 12,
+      	archetype_count: 16,
+    to: |-
+      	capacity: 16,
+      	archetype_count: 12,
+  - file: src/core/store/vendored_abi/abi.ts
+    from: |-
+      	row_count: 20,
+      	row_capacity: 24,
+    to: |-
+      	row_count: 24,
+      	row_capacity: 20,
+  - file: src/core/store/vendored_abi/abi.ts
+    from: |-
+      	component_id: 0,
+      	field_id: 2,
+    to: |-
+      	component_id: 2,
+      	field_id: 0,
+  - file: src/core/store/vendored_abi/abi.ts
+    from: |-
+      	region_id: 0,
+      	byte_offset: 4,
+    to: |-
+      	region_id: 4,
+      	byte_offset: 0,
+  - file: src/core/store/header.ts
+    from: if (view.getUint32(STORE_HEADER_OFFSETS.sim_abi_version, true) !== SIM_ABI_VERSION) return false;
+    to: ""
+  - file: src/core/store/snapshot.ts
+    from: if (abi !== SIM_ABI_VERSION && abi !== LEGACY_ABSOLUTE_ABI_VERSION) {
+    to: if (false) {
+  - file: src/core/store/vendored_abi/abi.ts
+    from: export const COMPONENT_MASK_WORDS = 4;
+    to: export const COMPONENT_MASK_WORDS = 3;
+STORE-3:
+  - file: src/core/store/grow.ts
+    from: if (newCapacity > oldArch.rowCapacity) {
+    to: if (newCapacity >= oldArch.rowCapacity) {
+  - file: src/core/store/grow.ts
+    from: const { descriptors, newTotal, grownBuffer, newView } = placeColumnsAtTail(old, tailLayouts);
+    to: |-
+      const { descriptors: moved, newTotal, grownBuffer, newView } = placeColumnsAtTail(old, tailLayouts);
+      	const descriptors = moved.map((d) => ({ ...d, columns: d.columns.map((c, j) => ({ ...c, byteOff: old.archetypes.get(d.archetypeId)!.columnsInOrder[j].byteOff })) }));
+  - file: src/core/store/extend.ts
+    from: const mergedArchetypes = old.archetypes as Map<number, ArchetypeViews>;
+    to: "const mergedArchetypes = createArchetypeViews(grownBuffer, old.storeBase, [...old.archetypes.values()].map((a) => ({ ...a, rowCount: 0, enabledCount: 0, columns: a.columnsInOrder })));"
+  - file: src/core/store/grow_index.ts
+    from: copyEntityIndex(view, to, view, from);
+    to: ""
+STORE-4:
+  - file: src/core/store/grow_index.ts
+    from: view.setUint32(STORE_HEADER_OFFSETS.view_stamp, viewStamp, true);
+    to: ""
+  - file: src/core/store/header.ts
+    from: view.setUint32(STORE_HEADER_OFFSETS.view_stamp, next, true);
+    to: ""
+  - file: src/core/store/header.ts
+    from: |-
+      + 1) >>> 0;
+      	view.setUint32(STORE_HEADER_OFFSETS.view_stamp, next
+    to: |-
+      + 1);
+      	view.setUint32(STORE_HEADER_OFFSETS.view_stamp, next
+  - file: src/core/store/grow.ts
+    from: const newViewStamp = (oldViewStamp + 1) >>> 0;
+    to: const newViewStamp = oldViewStamp;
+  - file: src/core/store/extend.ts
+    from: const newViewStamp = (oldViewStamp + 1) >>> 0;
+    to: const newViewStamp = oldViewStamp;
+  - file: src/core/store/layout_ops.ts
+    from: const newViewStamp = (oldViewStamp + 1) >>> 0;
+    to: const newViewStamp = 1;
+  - file: src/core/store/layout_ops.ts
+    from: const newViewStamp = (oldViewStamp + 1) >>> 0;
+    to: const newViewStamp = oldViewStamp + 1;
+  - file: src/core/store/shrink.ts
+    from: view.setUint32(STORE_HEADER_OFFSETS.view_stamp, viewStamp, true);
+    to: ""
+  - file: src/plugins/workers/worker_loop.ts
+    from: " || kernel.stamp !== stamp"
+    to: ""
+STORE-5:
+  - file: src/core/store/resize.ts
+    from: indexSpan(columnsSpan(cursor, columns))
+    to: cursor
+  - file: src/core/store/layout_ops.ts
+    from: |-
+      	const from = tailCursor(old, spanFrom);
+      	const newTotal = spanFrom(from);
+    to: |-
+      	const from = tailCursor(old, spanFrom);
+      	const newTotal = spanFrom(from);
+      	old.view.setUint32(STORE_HEADER_OFFSETS.capacity, newTotal, true);
+STORE-6:
+  - file: src/core/store/layout_ops.ts
+    from: if (from < end && !isReservedAtCap(old))
+    to: if (false)
+  - file: src/core/store/layout_ops.ts
+    from: return old._allocator.reservedAtCap === true || old.buffer instanceof ArrayBuffer;
+    to: return true;
+  - file: src/core/store/shrink.ts
+    from: |-
+      freed.fill(0, clearFrom);
+      	new
+    to: new
+  - file: src/core/store/shrink.ts
+    from: const freed = new Uint8Array(old.buffer, storeBase, oldCapacity);
+    to: const freed = new Uint8Array(old.buffer, 0, oldCapacity);
+  - file: src/core/store/allocator.ts
+    from: "reservedAtCap: inner.reservedAtCap === true,"
+    to: "reservedAtCap: true,"
+STORE-7:
+  - file: src/core/store/layout_ops.ts
+    from: if (newTotal > STORE_MAX_BYTE_OFFSET) throw new StoreLayoutOverflowError(newTotal);
+    to: ""
+  - file: src/core/store/column_store.ts
+    from: if (off + align > STORE_MAX_BYTE_OFFSET) {
+    to: if (false) {
+  - file: src/core/store/column_store.ts
+    from: if (cursor > STORE_MAX_BYTE_OFFSET) {
+    to: if (false) {
+STORE-8:
+  - file: src/core/store/grow_index.ts
+    from: "\t\tMath.ceil(cursor / REGION_ALIGN) * REGION_ALIGN + entityIndexRegionBytes(capacity);"
+    to: |-
+      		alignUp(alignUp(cursor, REGION_ALIGN) + entityIndexRegionBytes(capacity), 1);
+      import { alignUp } from "./column_store";
+STORE-9:
+  - file: src/core/store/layout_ops.ts
+    from: cursor = Math.ceil(cursor / stride) * stride + stride * rowCapacity;
+    to: cursor = cursor + stride * rowCapacity;
+  - file: src/core/store/resize.ts
+    from: newView.setUint32(STORE_HEADER_OFFSETS.capacity, from, true);
+    to: newView.setUint32(STORE_HEADER_OFFSETS.capacity, newView.getUint32(STORE_HEADER_OFFSETS.capacity, true) + 16, true);
+  - file: src/core/store/resize.ts
+    from: |-
+      		...newArchetypes.map((spec) => ({
+      			rowCapacity: spec.rowCapacity,
+      			columns: spec.columns.map(({ typeTag }) => ({ stride: TYPE_TAG_STRIDE[typeTag] }))
+      		})),
+    to: ""
+STORE-10:
+  - file: src/core/store/grow_index.ts
+    from: Math.ceil(cursor / REGION_ALIGN) * REGION_ALIGN +
+    to: cursor +
+  - file: src/core/store/column_store.ts
+    from: cursor = alignUp(cursor, stride);
+    to: ""
+  - file: src/core/store/layout_ops.ts
+    from: cursor = alignUp(cursor, c.stride);
+    to: ""
+  - file: src/core/store/column_store.ts
+    from: if (storeBase % STORE_BASE_ALIGNMENT !== 0) {
+    to: if (false) {
+  - file: src/core/ecs/../store/column_store.ts
+    from: const REGION_ALIGNMENT = 8;
+    to: const REGION_ALIGNMENT = 1;
+  - file: src/core/ecs/../store/column_store.ts
+    from: if (bindingsBytes > 0) cursor = alignUp(cursor, REGION_ALIGNMENT);
+    to: ""
+STORE-11:
+  - file: src/core/store/snapshot.ts
+    from: return new Uint8Array(store.buffer, store.storeBase, capacity);
+    to: return new Uint8Array(store.buffer, store.storeBase);
+  - file: src/core/store/layout_ops.ts
+    from: let cursor = old.view.getUint32(STORE_HEADER_OFFSETS.capacity, true);
+    to: let cursor = old.buffer.byteLength - base;
+  - file: src/core/store/column_store.ts
+    from: "capacity: totalBytes,"
+    to: "capacity: buffer.byteLength - storeBase,"
+  - file: src/core/store/column_store.ts
+    from: const view = new DataView(buffer, storeBase);
+    to: |-
+      const view = new DataView(buffer, storeBase);
+      	if (storeBase > 0) new Uint8Array(buffer, 0, storeBase).fill(0);
+STORE-12:
+  - file: src/core/store/column_store.ts
+    from: return new Float64Array(buffer, byteOff, rowCapacity);
+    to: return new Float64Array(buffer, byteOff);
+  - file: src/core/store/column_store.ts
+    from: return new Int32Array(buffer, byteOff, rowCapacity);
+    to: return new Int32Array(buffer, byteOff);
+  - file: src/plugins/workers/worker_bind.ts
+    from: new Ctor(buffer, address, rowCapacity)
+    to: new Ctor(buffer, address)
+STORE-13:
+  - file: src/core/store/extend.ts
+    from: let descOff = regionOff + usedRegion;
+    to: let descOff = regionOff;
+  - file: src/core/store/grow.ts
+    from: |-
+      		merged.set(archetypeId, rebuilt ?? arch);
+      	}
+    to: |-
+      		if (rebuilt === undefined) merged.set(archetypeId, arch);
+      	}
+      	for (const [archetypeId, arch] of grownViews) merged.set(archetypeId, arch);
+  - file: src/plugins/workers/worker_bind.ts
+    from: off + ARCHETYPE_DESCRIPTOR_HEADER_BYTES + columnCount * COLUMN_DESCRIPTOR_BYTES;
+    to: off + ARCHETYPE_DESCRIPTOR_HEADER_BYTES + specs.length * COLUMN_DESCRIPTOR_BYTES;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		let archAddr = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
+      		const archs = this._archGraph.archetypes;
+    to: |-
+      		let archAddr = view.getUint32(STORE_HEADER_OFFSETS.layout_descriptor_off, true);
+      		const archs = this._archGraph.ordered;
+STORE-14:
+  - file: src/core/store/column_store.ts
+    from: const regionSize = naturalRegionSize + headroomBytes;
+    to: const regionSize = naturalRegionSize;
+  - file: src/core/store/extend.ts
+    from: if (usedRegion + newRegion <= old._regionBytes) {
+    to: if (true) {
+  - file: src/core/store/layout_ops.ts
+    from: options.reservedDescriptorBytes = old._reservedDescriptorBytes;
+    to: ""
+  - file: src/core/store/grow.ts
+    from: "_reservedDescriptorBytes: old._reservedDescriptorBytes,"
+    to: "_reservedDescriptorBytes: 0,"
+  - file: src/core/store/extend.ts
+    from: "_reservedDescriptorBytes: old._reservedDescriptorBytes,"
+    to: "_reservedDescriptorBytes: 0,"
+  - file: src/core/store/resize.ts
+    from: return bytes <= old._regionBytes;
+    to: return true;
+STORE-15:
+  - file: src/core/store/layout_ops.ts
+    from: |-
+      const snap = new Uint8Array(liveBytes);
+      			snap.set(new Uint8Array(c.view.buffer, c.view.byteOffset, liveBytes));
+    to: const snap = new Uint8Array(c.view.buffer, c.view.byteOffset, liveBytes);
+  - file: src/core/store/layout_ops.ts
+    from: new Uint8Array(old.buffer, old.storeBase + off, bytes).slice()
+    to: new Uint8Array(old.buffer, old.storeBase + off, bytes)
+STORE-16:
+  - file: src/core/store/layout_ops.ts
+    from: const rowCount = rowCountsById.get(archetypeId) ?? 0;
+    to: const rowCount = rowCountsById.get(archetypeId) ?? oldArch.rowCapacity;
+  - file: src/core/store/extend.ts
+    from: rowCountsById.set(spec.archetypeId, spec.rowCount);
+    to: ""
+  - file: src/core/store/resize.ts
+    from: plan.existing().map((spec) => [spec.archetypeId, spec.rowCount])
+    to: "[]"
+  - file: src/core/store/grow.ts
+    from: const live = target.rowCount * oldc.stride;
+    to: const live = 0;
+  - file: src/core/ecs/store.ts
+    from: |-
+      				newRowCapacity: storeArch.rowCapacity,
+      				// contract: STORE-16, ROW-7
+      				rowCount: a.hasColumns ? a.length : 0
+    to: |-
+      				newRowCapacity: storeArch.rowCapacity,
+      				// contract: STORE-16, ROW-7
+      				rowCount: 0
+  - file: src/core/ecs/store.ts
+    from: "rowCount: a.hasColumns ? a.length : 0"
+    to: "rowCount: 0"
+STORE-17:
+  - file: src/core/store/layout_ops.ts
+    from: "\trestoreRegions(newStore, prefixSnap);"
+    to: ""
+  - file: src/core/store/layout_ops.ts
+    from: "\tfor (const [regionId, bytes] of snap.consumer) {"
+    to: "\tfor (const [regionId, bytes] of new Map(snap.consumer).entries().drop(99)) {"
+  - file: src/core/store/layout_ops.ts
+    from: if (off !== 0) region.readOptions(old.view, off, options);
+    to: ""
+  - file: src/core/store/layout_ops.ts
+    from: if (indexCapacity > 0) prefixSnap.mechanism.delete("entity_index_off");
+    to: ""
+  - file: src/core/store/store_regions.ts
+    from: commandRingBytes(view.getUint32(off + COMMAND_RING_HEADER_OFFSETS.capacity_slots, true)),
+    to: 16,
+STORE-18:
+  - file: src/core/store/column_store.ts
+    from: if (bindingsBytes > 0) new Uint8Array(buffer, storeBase + bindingsOff, bindingsBytes).fill(0);
+    to: ""
+STORE-19:
+  - file: src/core/store/layout_ops.ts
+    from: descriptorOff - bindingsOff;
+    to: 0;
+STORE-20:
+  - file: src/core/store/layout_ops.ts
+    from: |-
+      		if (off === 0) continue;
+      		const bytes
+    to: "\t\tconst bytes"
+  - file: src/core/store/column_store.ts
+    from: "regionOffsets[region.headerOff] = bytes === 0 ? 0 : cursor;"
+    to: regionOffsets[region.headerOff] = cursor;
+  - file: src/core/store/region_table.ts
+    from: |-
+      	// contract: STORE-20
+      	return 0;
+      }
+    to: |-
+      	return -1;
+      }
+  - file: src/core/ecs/store.ts
+    from: "return rel === 0 ? 0 : "
+    to: "return "
+STORE-21:
+  - file: src/core/store/layout_ops.ts
+    from: if (base + cursor < to && base + spanFrom(cursor) > from) cursor = to - base;
+    to: ""
+  - file: src/core/store/column_store.ts
+    from: if (holdsForeignPage(allocator, storeBase, storeBase + totalBytes)) {
+    to: if (false) {
+  - file: src/core/store/shrink.ts
+    from: if (holdsForeignPage(old._allocator, storeBase + columnsOff, storeBase + newTotal)) return null;
+    to: ""
+  - file: src/core/store/shrink.ts
+    from: clearFrom = Math.max(clearFrom, to - storeBase);
+    to: ""
+  - file: src/core/store/allocator.ts
+    from: if (length > known) foreign.push([known, length]);
+    to: ""
+  - file: src/core/store/allocator.ts
+    from: |-
+      		known = memory.buffer.byteLength;
+      		return bufferAsSab
+    to: "\t\treturn bufferAsSab"
+STORE-22:
+  - file: src/core/store/shrink.ts
+    from: |-
+      freed.fill(0, clearFrom);
+      	new
+    to: new
+  - file: src/core/store/shrink.ts
+    from: const index = new Uint8Array(old.buffer, storeBase + indexFrom, indexBytes).slice();
+    to: const index = new Uint8Array(old.buffer, storeBase + indexFrom, indexBytes);
+  - file: src/core/store/shrink.ts
+    from: const indexMoves = indexFrom >= columnsOff;
+    to: const indexMoves = false;
+  - file: src/plugins/snapshots/transaction.ts
+    from: for (let i = 0; i < archCount; i++) live[i].loadRows(this._rows[i]);
+    to: ""
+STORE-23:
+  - file: src/core/store/grow.ts
+    from: "_layoutFloor: floor }"
+    to: "_layoutFloor: undefined }"
+  - file: src/core/store/grow.ts
+    from: "_layoutFloor: old._layoutFloor"
+    to: "_layoutFloor: undefined"
+  - file: src/core/store/extend.ts
+    from: "_layoutFloor: old._layoutFloor"
+    to: "_layoutFloor: undefined"
+  - file: src/core/store/layout_ops.ts
+    from: options.layoutFloor = old._layoutFloor;
+    to: ;
+  - file: src/core/store/shrink.ts
+    from: Math.max(regionOff + old._regionBytes, old._layoutFloor ?? 0)
+    to: regionOff + old._regionBytes
+  - file: src/core/store/column_store.ts
+    from: alignUp(options.layoutFloor ?? 0, STORE_BASE_ALIGNMENT)
+    to: "0"
+STORE-24:
+  - file: src/core/store/descriptor.ts
+    from: view.setUint32(off + ARCHETYPE_DESCRIPTOR_OFFSETS.entity_ids_off, 0, true);
+    to: ""
+STORE-25:
+  - file: src/core/store/extend.ts
+    from: old.archetypes as Map<number, ArchetypeViews>;
+    to: new Map(old.archetypes);
+STORE-26:
+  - file: src/core/store/command_dispatch.ts
+    from: if (binding === undefined) return;
+    to: if (binding === undefined) throw new CommandRingError(`no handler for ${opCode}`);
+  - file: src/core/ecs/host_commands.ts
+    from: if (applier === undefined) return;
+    to: if (applier === undefined) throw new Error("no handler");

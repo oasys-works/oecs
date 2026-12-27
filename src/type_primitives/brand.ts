@@ -1,14 +1,8 @@
 /***
- * Brand. Nominal typing for TypeScript.
+ * Brand. A type that marks a primitive with a name, so that two kinds of number
+ * are two types.
  *
- * Brand<T, Name> intersects T with a phantom readonly symbol property
- * tagged with Name. The symbol never exists at runtime. It only prevents
- * accidental assignment between structurally identical types.
- *
- * Example: EntityID and ComponentID are both numbers at runtime, but
- * Brand<number, "entityId"> and Brand<number, "component_id"> are
- * incompatible at compile time.
- *
+ * The entity, component, event and other ids of the engine use it.
  ***/
 
 declare const brand: unique symbol;

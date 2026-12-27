@@ -1176,8 +1176,8 @@
 		{
 			"label": "wasm_memory/A/extend",
 			"layout": {
-				"byteLength": 196608,
-				"headerCapacity": 131328,
+				"byteLength": 131072,
+				"headerCapacity": 808,
 				"headerViewStamp": 1,
 				"headerArchetypeCount": 3,
 				"headerLayoutDescriptorOff": 52,
@@ -1223,21 +1223,21 @@
 								"componentId": 20,
 								"fieldId": 0,
 								"typeTag": 6,
-								"byteOff": 131072,
+								"byteOff": 552,
 								"stride": 4
 							},
 							{
 								"componentId": 21,
 								"fieldId": 1,
 								"typeTag": 7,
-								"byteOff": 131136,
+								"byteOff": 616,
 								"stride": 8
 							},
 							{
 								"componentId": 22,
 								"fieldId": 2,
 								"typeTag": 6,
-								"byteOff": 131264,
+								"byteOff": 744,
 								"stride": 4
 							}
 						]
@@ -1247,7 +1247,7 @@
 			"viewsPreserved": true,
 			"oldViewStamp": 0,
 			"newViewStamp": 1,
-			"bufferIdentityKept": false,
+			"bufferIdentityKept": true,
 			"dataProbe": [
 				0,
 				1,
@@ -1257,8 +1257,8 @@
 		{
 			"label": "wasm_memory/A/grow",
 			"layout": {
-				"byteLength": 262144,
-				"headerCapacity": 196992,
+				"byteLength": 131072,
+				"headerCapacity": 1192,
 				"headerViewStamp": 2,
 				"headerArchetypeCount": 3,
 				"headerLayoutDescriptorOff": 52,
@@ -1271,14 +1271,14 @@
 								"componentId": 0,
 								"fieldId": 0,
 								"typeTag": 6,
-								"byteOff": 196608,
+								"byteOff": 808,
 								"stride": 4
 							},
 							{
 								"componentId": 1,
 								"fieldId": 1,
 								"typeTag": 7,
-								"byteOff": 196736,
+								"byteOff": 936,
 								"stride": 8
 							}
 						]
@@ -1304,21 +1304,21 @@
 								"componentId": 20,
 								"fieldId": 0,
 								"typeTag": 6,
-								"byteOff": 131072,
+								"byteOff": 552,
 								"stride": 4
 							},
 							{
 								"componentId": 21,
 								"fieldId": 1,
 								"typeTag": 7,
-								"byteOff": 131136,
+								"byteOff": 616,
 								"stride": 8
 							},
 							{
 								"componentId": 22,
 								"fieldId": 2,
 								"typeTag": 6,
-								"byteOff": 131264,
+								"byteOff": 744,
 								"stride": 4
 							}
 						]
@@ -1328,7 +1328,7 @@
 			"viewsPreserved": true,
 			"oldViewStamp": 1,
 			"newViewStamp": 2,
-			"bufferIdentityKept": false,
+			"bufferIdentityKept": true,
 			"dataProbe": [
 				0,
 				1,

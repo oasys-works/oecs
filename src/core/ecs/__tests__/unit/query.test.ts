@@ -45,7 +45,7 @@ describe("ECS query", () => {
 		// Query [Pos] should match both archetypes
 		const matches = world.query(Pos);
 		const allEntities: number[] = [];
-		matches.forEach((a) => {
+		matches.forEachArchetype((a) => {
 			for (let i = 0; i < a.entityCount; i++) allEntities.push(a.entityIds[i]);
 		});
 		expect(allEntities).toContain(e1);
@@ -159,7 +159,7 @@ describe("ECS query", () => {
 
 		// e2 should not appear in any archetype
 		const entityIds: number[] = [];
-		q.forEach((a) => {
+		q.forEachArchetype((a) => {
 			for (let i = 0; i < a.entityCount; i++) entityIds.push(a.entityIds[i]);
 		});
 		expect(entityIds).toContain(e1);
@@ -256,7 +256,7 @@ describe("ECS query", () => {
 		const q = world.query(Pos).or(Vel, Hp);
 
 		const entityIds: number[] = [];
-		q.forEach((a) => {
+		q.forEachArchetype((a) => {
 			for (let i = 0; i < a.entityCount; i++) entityIds.push(a.entityIds[i]);
 		});
 		expect(entityIds).toContain(e1);
@@ -309,7 +309,7 @@ describe("ECS query", () => {
 		// Each matching archetype appears exactly once.
 		const seen = new Set<number>();
 		let visits = 0;
-		q.forEach((a) => {
+		q.forEachArchetype((a) => {
 			visits++;
 			seen.add(a.id);
 		});
@@ -319,11 +319,30 @@ describe("ECS query", () => {
 		// Every entity is counted exactly once (no double-visit inflation).
 		expect(q.entityCount).toBe(4);
 		const ids: number[] = [];
-		q.forEach((a) => {
+		q.forEachArchetype((a) => {
 			for (let i = 0; i < a.entityCount; i++) ids.push(a.entityIds[i]);
 		});
 		expect(ids.length).toBe(4);
 		expect(new Set(ids).size).toBe(4);
 		for (const e of [e1, e2, e3, e4]) expect(ids).toContain(e);
+	});
+
+	// contract: QUERY-12
+	it("two or() calls ask for one of both sets together", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const Vel = world.registerComponent(Velocity);
+		const Hp = world.registerComponent(Health);
+		world.spawnBundle(Pos({ x: 0, y: 0 }));
+		const vel = world.spawnBundle(Pos({ x: 0, y: 0 }), Vel({ vx: 0, vy: 0 }));
+		const hp = world.spawnBundle(Pos({ x: 0, y: 0 }), Hp({ hp: 1 }));
+
+		const seen: number[] = [];
+		world
+			.query(Pos)
+			.or(Vel)
+			.or(Hp)
+			.forEachEntity((e) => void seen.push(e));
+		expect(seen.sort((a, b) => a - b)).toEqual([vel, hp]);
 	});
 });

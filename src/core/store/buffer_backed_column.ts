@@ -1,30 +1,15 @@
 /**
- * BufferBackedColumn, `GrowableTypedArray<T>` API over a fixed SAB view.
+ * Buffer-backed column. One column of an archetype, as a list over a view of the
+ * shared store.
  *
- * Archetype's per-column storage comes from a single
- * SharedArrayBuffer instead of a per-archetype `new TypedArrayFor[tag](cap)`.
- * The challenge is that `Archetype._flatColumns` calls `push`, `pop`,
- * `swapRemove`, `bulkAppend`, `bulkAppendZeroes` and `clear`, and a
- * fixed-length TypedArray view doesn't expose any of those.
- *
- * BufferBackedColumn wraps a view at a known `(byte_off, row_capacity)` inside
- * a SAB and tracks a logical length on top of it. Capacity is the view's
- * length, and an overrun throws. The column never grows itself. Growth is the
- * store's job: `growColumnStore` relocates the column, bumps `view_stamp`, and
- * the owner then calls `refreshView` with the wider view.
- *
- * Surface intentionally mirrors `GrowableTypedArray<T>` so the same archetype
- * code paths work against either backing without per-call branching.
+ * `../ecs/archetype.ts` owns the columns and gives each a new view after a growth.
+ * `column_store.ts` makes the views.
  */
 
 import type { ColumnBacking } from "../../type_primitives";
 
 import type { AnyTypedArray } from "./column_store";
 
-/** Thrown when an operation would grow a fixed-capacity SAB column. The column
- * does not own its buffer, so it cannot grow. The store's grow path
- * (`growColumnStore`, then `refreshView`) is the only way capacity rises, and
- * this throw makes a missed grow surface at once rather than corrupt state. */
 export class StoreColumnOverflowError extends Error {
 	public readonly capacity: number;
 	public readonly requested: number;
@@ -44,23 +29,11 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 	private _capacity: number;
 	private _len = 0;
 
-	/** `view` must be a TypedArray constructed over a SAB at the correct
-	 * stride alignment (see `createColumnStore`). The column treats
-	 * `view.length` as the immutable capacity for the lifetime of this view,
-	 * call `refreshView` after a SAB realloc to point at the new view. */
 	constructor(view: T) {
 		this._buf = view;
 		this._capacity = view.length;
 	}
 
-	/** Swap the backing view to one over a freshly-grown SAB. The caller is
-	 * responsible for having copied the first `length` elements into
-	 * `newView` already (`growColumnStore` does this). The logical length is
-	 * preserved across the swap. Capacity becomes `newView.length`.
-	 *
-	 * Used to honour the `view_stamp` invariant after a host-side SAB realloc:
-	 * every cached column view must be rebuilt before
-	 * the next read or write. */
 	public refreshView(newView: T): void {
 		if (newView.length < this._len) {
 			throw new StoreColumnOverflowError(newView.length, this._len);
@@ -96,8 +69,6 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		this._buf[i] = value;
 	}
 
-	/** Move the last element into slot `i`, decrement length. Returns the
-	 * value previously at slot `i`. Matches `GrowableTypedArray.swapRemove`. */
 	public swapRemove(i: number): number {
 		const removed = this._buf[i];
 		this._buf[i] = this._buf[--this._len];
@@ -108,12 +79,7 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		this._len = 0;
 	}
 
-	/** Set the logical length directly, declaring that `[0, len)` of the backing
-	 * SAB view already holds valid data. The snapshot-mount path
-	 * (`Archetype.restoreHostRows`) uses this to re-sync the column's
-	 * logical length with the restored `Archetype.length`, the bytes come from
-	 * the restored SAB, but `_len` is host state. Throws on overrun (cannot grow
-	 * a fixed SAB view here, the mount already adopted the restored capacity). */
+	// contract: PRIMITIVE-11
 	public setLength(len: number): void {
 		if (len > this._capacity) {
 			throw new StoreColumnOverflowError(this._capacity, len);
@@ -121,19 +87,11 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		this._len = len;
 	}
 
-	/** Raw backing view. Stable for the lifetime of the SAB. Views over a
-	 * SAB do not invalidate the way a `GrowableTypedArray`'s `buf` does
-	 * after a grow. (`view_stamp` signals "underlying SAB swapped".) */
 	public get buf(): T {
 		return this._buf;
 	}
 
-	/** Zero-copy subarray of valid data (`0..length-1`). */
 	public view(): T {
-		// TypedArray interop: `subarray` returns the same concrete constructor
-		// as `_buf` at runtime, but the lib.dom signature widens to the base
-		// TypedArray. Narrow back to the caller's `T`. Mirrors
-		// `GrowableTypedArray.view()`.
 		return this._buf.subarray(0, this._len) as unknown as T;
 	}
 
@@ -149,35 +107,25 @@ export class BufferBackedColumn<T extends AnyTypedArray> implements ColumnBackin
 		};
 	}
 
-	/** Throw if the view cannot hold `capacity` elements. The column does not own
-	 * its buffer, so it cannot grow: a grow reallocates the store buffer and
-	 * rebuilds the views of every archetype, which is the republish invariant.
-	 * The allocator drives that path, and this method refuses it. */
+	// contract: PRIMITIVE-11
 	public reserve(capacity: number): void {
 		if (capacity > this._capacity) {
 			throw new StoreColumnOverflowError(this._capacity, capacity);
 		}
 	}
 
-	/** Append `count` elements from `src[srcOffset..srcOffset+count]`.
-	 * Throws on overrun. */
 	public bulkAppend(src: T, srcOffset: number, count: number): void {
 		this.reserve(this._len + count);
-		// TypedArray interop: `_buf` and `src` share constructor `T` at runtime
-		// the lib.dom `set()` overloads can't see that, hence the cast.
 		this._buf.set(src.subarray(srcOffset, srcOffset + count) as unknown as T, this._len);
 		this._len += count;
 	}
 
-	/** Append `count` zeroes. Throws on overrun. */
 	public bulkAppendZeroes(count: number): void {
 		this.reserve(this._len + count);
 		this._buf.fill(0, this._len, this._len + count);
 		this._len += count;
 	}
 
-	/** Append `count` copies of `value`. Throws on overrun. Single-pass
-	 * analogue of `bulkAppendZeroes` for a non-zero default. */
 	public bulkAppendValue(value: number, count: number): void {
 		this.reserve(this._len + count);
 		this._buf.fill(value, this._len, this._len + count);

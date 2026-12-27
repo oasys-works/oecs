@@ -10,6 +10,7 @@ import { STORE_DESCRIPTOR_COMPONENT_LIMIT } from "../../../store";
 // registerComponent must reject the overflow loudly instead, and it must point
 // the caller at the escape that costs no mask bit.
 describe("Component-count cap (SAB descriptor mask width)", () => {
+	// contract: COMP-4
 	it("allows exactly STORE_DESCRIPTOR_COMPONENT_LIMIT registrations", () => {
 		const world = new ECS();
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
@@ -17,6 +18,7 @@ describe("Component-count cap (SAB descriptor mask width)", () => {
 		}
 	});
 
+	// contract: COMP-4
 	it("throws COMPONENT_LIMIT_EXCEEDED on the one past the limit", () => {
 		const world = new ECS();
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
@@ -45,7 +47,7 @@ describe("Component-count cap (SAB descriptor mask width)", () => {
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
 			world.registerComponent([`f${i}`] as const);
 		}
-		expect(() => world.registerComponent(["overflow"] as const)).toThrow(/registerSparseComponent/);
+		expect(() => world.registerComponent(["overflow"] as const)).toThrow(/storage: "sparse"/);
 	});
 
 	it("registers a sparse component past a full dense mask", () => {
@@ -55,13 +57,14 @@ describe("Component-count cap (SAB descriptor mask width)", () => {
 		for (let i = 0; i < STORE_DESCRIPTOR_COMPONENT_LIMIT; i++) {
 			world.registerComponent([`f${i}`] as const);
 		}
-		const Extra = world.registerSparseComponent(["v"] as const);
+		const Extra = world.registerComponent(["v"] as const, { storage: "sparse" });
 		const e = world.spawn();
 		world.flush();
-		world.addSparse(e, Extra, { v: 7 });
-		expect(world.getSparseField(e, Extra, "v")).toBe(7);
+		world.addComponent(e, Extra, { v: 7 });
+		expect(world.getField(e, Extra, "v")).toBe(7);
 	});
 
+	// contract: COMP-4
 	it("keeps the last representable component (top mask bit) fully usable end-to-end", () => {
 		const world = new ECS();
 		// Fill every bit but the last, then register the boundary component at

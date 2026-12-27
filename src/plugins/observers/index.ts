@@ -1,20 +1,9 @@
 /***
- * The observers plugin. Callbacks the world runs on a change.
+ * The observers plugin. Callbacks that run on a change.
  *
- * Install it to give a world `ecs.observe`, which registers an `onAdd`,
- * `onRemove`, `onDisable`, `onEnable` or `onSet` callback against a component.
- * A world that does not install it carries none of the registry, the ordering,
- * or the radix sort the entity-grain `onSet` drain uses.
- *
- * The store's structural flush is gated on its own observer counts, which stay
- * zero when nothing registers, so a world without the plugin runs the same
- * flush loops it ran before. The registry rides the world's settle hooks and
- * its prewarm hooks, both generic, and neither is in a loop.
- *
- * The registry needs the store and the world's shared system context. An
- * observer callback receives the same context a system does, so it sees the
- * same access span. That is why this plugin reads `host.context`, and why
- * it cannot be installed on a bare store.
+ * It builds one ObserverRegistry (observer_registry.ts) for a world, connects
+ * it to the store and to the end of each update, and gives the world
+ * ecs.observe. The callbacks get the system context of the world.
  ***/
 
 import { ObserverRegistry } from "./observer_registry";
@@ -26,8 +15,7 @@ import type {
 	ObserverHandle,
 	StructuralObserverConfig
 } from "../../core/ecs/observer";
-import type { ComponentHandle } from "../../core/ecs/component";
-import type { SparseComponentDef } from "../../core/ecs/sparse_store";
+import type { ComponentHandle, DenseOnly } from "../../core/ecs/component";
 
 export { ObserverRegistry } from "./observer_registry";
 
@@ -41,10 +29,15 @@ export { ObserverRegistry } from "./observer_registry";
  * so a cascade settles. `onSet` fires at the settle of `update()`. Register
  * before `startup()`. The handle's `dispose()` unregisters. Cold path. */
 export interface ObserversPlugin {
-	observe(def: ComponentHandle, config: StructuralObserverConfig): ObserverHandle;
+	observe<D extends ComponentHandle>(
+		def: D & DenseOnly<D>,
+		config: StructuralObserverConfig
+	): ObserverHandle;
 	observe(def: ComponentHandle, config: EntitySetObserverConfig): ObserverHandle;
-	observe(def: ComponentHandle, config: ArchetypeSetObserverConfig): ObserverHandle;
-	observe(def: SparseComponentDef, config: EntitySetObserverConfig): ObserverHandle;
+	observe<D extends ComponentHandle>(
+		def: D & DenseOnly<D>,
+		config: ArchetypeSetObserverConfig
+	): ObserverHandle;
 }
 
 /** The observers plugin, for `ECS.create({ plugins: [observers()] })`. */
@@ -53,16 +46,18 @@ export function observers(): Plugin<ObserversPlugin> {
 		name: "observers",
 		install(host: PluginHost): ObserversPlugin {
 			const registry = new ObserverRegistry(host.store, host.context);
-			// The registry is one settle consumer among others, and it takes its
-			// place in install order like any other.
 			host.onSettle((run) => registry.dispatchSet(run));
-			// An observer that spawns or transitions carries the same access
-			// shape a system does, so its target archetype is planted at startup
-			// rather than first-touched mid-tick.
+			// contract: ARCH-9
 			host.onPrewarm(() => registry.descriptors());
 			host.changes.addStructuralHook((ev) => registry.dispatchStructural(ev));
+			// contract: CHANGE-5, OBSERVER-6
+			host.store.onTransact(() => registry.save());
+			// contract: OBSERVER-15
+			host.store.eventReaders.observers = () => registry.eventPositions();
+			// contract: CHANGE-4
+			host.store.onRestore(() => registry.skipTo(host.store.changeTick - 1));
 			return {
-				observe(def: ComponentHandle | SparseComponentDef, config: ObserverConfig): ObserverHandle {
+				observe(def: ComponentHandle, config: ObserverConfig): ObserverHandle {
 					return registry.register(def, config);
 				}
 			} as ObserversPlugin;

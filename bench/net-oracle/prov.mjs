@@ -11,7 +11,7 @@
  *     source made a change
  *   - **the `"delete"` cascade**, the destruction of one entity destroys other
  *     entities indirectly, and the ECS must also call `onRemove` for each of them
- *   - **`"orphan"` with `relations.compact()`**, the documented growth of the
+ *   - **`"keep"` with `relations.compact()`**, the documented growth of the
  *     reverse index, its reclaim count, and the guarantee that the compaction
  *     changes nothing else
  *   - **the helpers that do a traversal**, `ancestorsOf`, `rootOf`, `cascadeOf` and
@@ -21,14 +21,14 @@
  * **record** for each rewrite. Each record has an `InEpoch` relation to an **epoch**
  * (exclusive, `"delete"`), and it holds the agents that it `Produced` (multi,
  * `"clear"`). Each epoch has an `EpochAncestors` relation to the earlier epochs
- * (multi, `"orphan"`). The model keeps a fixed window of epochs, and it despawns the
+ * (multi, `"keep"`). The model keeps a fixed window of epochs, and it despawns the
  * others. Therefore we know exactly which entities the cascade destroys, we know
  * exactly the reclaim count of the reverse index, and the live population has a
  * limit.
  *
  * The key of an epoch is an **index that only increases**, and it is not an entity
  * id. The key of a record is a serial number that only increases. These keys make a
- * model of the orphan policy possible. The orphan policy is *about* dead handles. A
+ * model of the keep policy possible. The keep policy is *about* dead handles. A
  * model that recycled ids, as the ECS does, cannot find the difference between a dead
  * handle and a handle that it used again.
  *
@@ -217,7 +217,7 @@ export class RefProv {
 	 * reclaim: a dead epoch that at least one **live** epoch still lists as an
 	 * ancestor, minus those already reclaimed.
 	 *
-	 * Only the orphan relation can contribute. Under `"clear"` a dying target
+	 * Only the `"keep"` relation can contribute. Under `"clear"` a dying target
 	 * unlinks every source, which empties and deletes its reverse key. Under
 	 * `"delete"` the sources die with it, and a dying *source* is purged from every
 	 * reverse set, so a live target never holds a dead source.
@@ -245,7 +245,7 @@ export class RefProv {
 	 * This is documented behaviour rather than a leak, and it is worth stating
 	 * because it is genuinely surprising: the reverse index is *derived*, so
 	 * `restore` rebuilds it from the surviving **forward** links, and under
-	 * `"orphan"` those still carry the dangling dead handles by design. A
+	 * `"keep"` those still carry the dangling dead handles by design. A
 	 * `compact()` therefore does not survive a snapshot round-trip. The oracle only
 	 * found this because it asserted the reclaim count exactly. A `>= 0` check would
 	 * have sailed past it.

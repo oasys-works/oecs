@@ -14,6 +14,7 @@ import {
 	createEntityIndexViews,
 	entityIndexCapacity,
 	entityIndexLength,
+	entityIndexLimit,
 	entityIndexRegionBytes,
 	ENTITY_INDEX_BYTES_PER_SLOT,
 	ENTITY_INDEX_DEFAULT_CAPACITY,
@@ -37,6 +38,7 @@ describe("entity_index, constants", () => {
 		expect(ENTITY_INDEX_DEFAULT_CAPACITY).toBe(1 << 20);
 	});
 
+	// contract: STORE-2
 	it("header field offsets are locked", () => {
 		expect(ENTITY_INDEX_HEADER_OFFSETS.length).toBe(0);
 		expect(ENTITY_INDEX_HEADER_OFFSETS.capacity).toBe(4);
@@ -84,6 +86,17 @@ describe("entity_index, init + readers", () => {
 		const view = new DataView(buffer);
 		expect(() => initEntityIndexRegion(view, 0, 1.5)).toThrow(EntityIndexError);
 		expect(() => initEntityIndexRegion(view, 0, -1)).toThrow(EntityIndexError);
+	});
+
+	// contract: ENTITY-8
+	it("a limit of 0 reads as the capacity, and any other limit reads as itself", () => {
+		const buffer = new ArrayBuffer(entityIndexRegionBytes(8));
+		const view = new DataView(buffer);
+		initEntityIndexRegion(view, 0, 8);
+		view.setUint32(ENTITY_INDEX_HEADER_OFFSETS.limit, 0, true);
+		expect(entityIndexLimit(view, 0)).toBe(8);
+		view.setUint32(ENTITY_INDEX_HEADER_OFFSETS.limit, 20, true);
+		expect(entityIndexLimit(view, 0)).toBe(20);
 	});
 
 	it("init accepts capacity = 0 (empty region, header only)", () => {

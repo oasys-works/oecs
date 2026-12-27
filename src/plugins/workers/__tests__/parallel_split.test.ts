@@ -54,7 +54,7 @@ function integrateWorld(backing: Backing, deterministic: boolean, exportName: st
 			query
 		},
 		fn: (_ctx: SystemContext, dt: number) => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const p = cols.mut(Pos);
 				const v = cols.read(Vel);
 				body(p.x, p.y, v.vx, v.vy, 0, count, dt);
@@ -72,6 +72,7 @@ async function attach(world: ReturnType<typeof integrateWorld>, count: number) {
 }
 
 describe.each(BACKINGS)("a parallel system on the %s backing", (backing) => {
+	// contract: STORE-1, STORE-13, WORKER-9, WORKER-10
 	it.each([1, 2, 4])("leaves the sequential state hash across %i worker(s)", async (count) => {
 		const sequential = integrateWorld(backing, true, "integrateI32");
 		for (let frame = 0; frame < 4; frame++) sequential.ecs.update(DT);
@@ -106,7 +107,7 @@ describe.each(BACKINGS)("a parallel system on the %s backing", (backing) => {
 		const before = readColumns(world.ecs, world.Pos, world.Vel);
 		const frozen = world.ecs.query(world.Pos, world.Vel, world.Frozen);
 		const frozenBefore: number[] = [];
-		frozen.forEachChunk((cols, count) => {
+		frozen.forEachColumns((cols, count) => {
 			const p = cols.read(world.Pos);
 			for (let i = 0; i < count; i++) frozenBefore.push(p.x[i], p.y[i]);
 		});
@@ -116,7 +117,7 @@ describe.each(BACKINGS)("a parallel system on the %s backing", (backing) => {
 		world.ecs.update(DT);
 
 		const frozenAfter: number[] = [];
-		frozen.forEachChunk((cols, count) => {
+		frozen.forEachColumns((cols, count) => {
 			const p = cols.read(world.Pos);
 			for (let i = 0; i < count; i++) frozenAfter.push(p.x[i], p.y[i]);
 		});

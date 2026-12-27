@@ -16,7 +16,7 @@
  *  - exclusive-only guard (`RELATION_MODE_MISMATCH`) + cycle guard (`RELATION_CYCLE`)
  *  - intersection and composition with dense + sparse terms
  *  - `relationReads: [R]` access declaration (in-system)
- *  - `forEach` and `count` reject a hierarchy query (no per-archetype span)
+ *  - `forEachArchetype` and `count` reject a hierarchy query (no per-archetype span)
  *  - cached, stable instances + single-ordering guard.
  *
  * Entity index == creation order for a fresh world (generation 0), so the
@@ -25,13 +25,14 @@
  * by no query, a pre-existing ECS property, not specific to this term).
  */
 
+import { DEV } from "../../../dev_flag";
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../../core/ecs/ecs";
 import type { RelationDef } from "../../../core/ecs/relation";
 import { registerChildOf } from "../builtin_relations";
 import { HIERARCHY_UNBOUNDED } from "../../../core/ecs/query_terms";
 import { SCHEDULE } from "../../../core/ecs/phase";
-import type { EntityID } from "../../../core/ecs/entity";
+import { getEntityIndex, type EntityID } from "../../../core/ecs/entity";
 import type { SystemContext } from "../../../core/ecs/system_context";
 import type { SystemConfig } from "../../../core/ecs/system";
 import { relations } from "../../relations";
@@ -45,6 +46,7 @@ function order(q: { forEachEntity(cb: (e: EntityID) => void): void }): number[] 
 }
 
 describe(".hierarchy(R), canonical depth ordering", () => {
+	// contract: RELATION-16
 	it("yields parents before children: depth ascending, then eid ascending in band", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
@@ -69,6 +71,23 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([r, p, q, x, y].map(Number));
 	});
 
+	it("forEachIds gives the depth order of forEachEntity", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = registerChildOf(world);
+		const ids = Array.from({ length: 6 }, () => world.spawn());
+		for (const e of ids) world.addComponent(e, Node);
+		world.relations.add(ids[0], ChildOf, ids[3]);
+		world.relations.add(ids[1], ChildOf, ids[0]);
+		world.relations.add(ids[5], ChildOf, ids[3]);
+		const q = world.query(Node).hierarchy(ChildOf);
+		const got: number[] = [];
+		q.forEachIds((batch, count) => {
+			for (let i = 0; i < count; i++) got.push(batch[i] as number);
+		});
+		expect(got).toEqual(order(q));
+	});
+
 	it("a lone matched entity with no relation is a root (depth 0)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
@@ -78,6 +97,7 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([solo as number]);
 	});
 
+	// contract: RELATION-16
 	it("orders a forest globally by eid within a band, not parent-grouped (vs bfs)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
@@ -121,7 +141,7 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 	it("a dangling (dead) parent makes the orphaned child a root (depth 0)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const ChildOf = registerChildOf(world, { onDeleteTarget: "orphan" });
+		const ChildOf = registerChildOf(world, { onDeleteTarget: "keep" });
 		const root = world.spawn();
 		const child = world.spawn();
 		const grand = world.spawn();
@@ -130,11 +150,44 @@ describe(".hierarchy(R), canonical depth ordering", () => {
 		world.relations.add(grand, ChildOf, child);
 
 		world.despawn(root);
-		world.flush(); // child now dangles at a dead handle (orphan policy)
+		world.flush(); // child now dangles at a dead handle (keep policy)
 		expect(world.isAlive(root)).toBe(false);
 
 		// child is now a root (dead parent → depth 0), grand is its child (depth 1).
 		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([child, grand].map(Number));
+	});
+});
+
+describe(".hierarchy(R), what the depth counts", () => {
+	// contract: RELATION-14
+	it("a dead parent whose slot has a new entity still makes a root", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = registerChildOf(world, { onDeleteTarget: "keep" });
+		const top = world.spawn();
+		const parent = world.spawn();
+		const child = world.spawn();
+		world.addComponent(child, Node);
+		world.relations.add(child, ChildOf, parent);
+		world.despawn(parent);
+		world.flush();
+		const next = world.spawn();
+		expect(getEntityIndex(next)).toBe(getEntityIndex(parent));
+		world.relations.add(next, ChildOf, top);
+		expect(order(world.query(Node).hierarchy(ChildOf, 0))).toEqual([child as number]);
+	});
+
+	// contract: RELATION-16
+	it("a parent that the query does not match", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Node = world.registerTag();
+		const ChildOf = registerChildOf(world);
+		const parent = world.spawn();
+		const child = world.spawn();
+		const root = world.spawn();
+		for (const e of [child, root]) world.addComponent(e, Node);
+		world.relations.add(child, ChildOf, parent);
+		expect(order(world.query(Node).hierarchy(ChildOf))).toEqual([root, child].map(Number));
 	});
 });
 
@@ -180,7 +233,7 @@ describe(".hierarchy(R), intersection and composition", () => {
 	it("composes with andSparse (both must hold), preserving depth order", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const ChildOf = registerChildOf(world);
 		const r = world.spawn();
 		const a = world.spawn();
@@ -188,13 +241,11 @@ describe(".hierarchy(R), intersection and composition", () => {
 		for (const e of [r, a, b]) world.addComponent(e, Node);
 		world.relations.add(a, ChildOf, r);
 		world.relations.add(b, ChildOf, a);
-		world.addSparse(r, Marked);
-		world.addSparse(b, Marked); // a is NOT marked
+		world.addComponent(r, Marked);
+		world.addComponent(b, Marked); // a is NOT marked
 
 		// Only marked nodes, still depth ordered: r(0) then b(2).
-		expect(order(world.query(Node).andSparse(Marked).hierarchy(ChildOf))).toEqual(
-			[r, b].map(Number)
-		);
+		expect(order(world.query(Node).and(Marked).hierarchy(ChildOf))).toEqual([r, b].map(Number));
 	});
 
 	it("is carried through dense composition regardless of order", () => {
@@ -217,7 +268,7 @@ describe(".hierarchy(R), intersection and composition", () => {
 		// hierarchy-last sparse test and assert both orders agree with the spec.
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const ChildOf = registerChildOf(world);
 		const r = world.spawn(); // depth 0, marked
 		const a = world.spawn(); // depth 1, NOT marked
@@ -225,14 +276,14 @@ describe(".hierarchy(R), intersection and composition", () => {
 		for (const e of [r, a, b]) world.addComponent(e, Node);
 		world.relations.add(a, ChildOf, r);
 		world.relations.add(b, ChildOf, a);
-		world.addSparse(r, Marked);
-		world.addSparse(b, Marked);
+		world.addComponent(r, Marked);
+		world.addComponent(b, Marked);
 
 		// Spec: marked ∩ Node, depth-ordered → r(0) before b(2).
 		const expected = [r, b].map(Number);
-		expect(order(world.query(Node).hierarchy(ChildOf).andSparse(Marked))).toEqual(expected);
+		expect(order(world.query(Node).hierarchy(ChildOf).and(Marked))).toEqual(expected);
 		// Hierarchy-last form must agree (the term is symmetric under composition).
-		expect(order(world.query(Node).andSparse(Marked).hierarchy(ChildOf))).toEqual(expected);
+		expect(order(world.query(Node).and(Marked).hierarchy(ChildOf))).toEqual(expected);
 	});
 
 	it("survives an andRelation term composed after hierarchy (routes through _deriveRelation)", () => {
@@ -293,7 +344,8 @@ describe(".hierarchy(R), guards", () => {
 		).toThrow(/multi-target/);
 	});
 
-	it("throws RELATION_CYCLE on a cyclic chain in __DEV__", () => {
+	// contract: RELATION-15
+	it.runIf(DEV)("throws RELATION_CYCLE on a cyclic chain in __DEV__", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
 		const ChildOf = world.relations.register(); // exclusive; bypass child_of for a raw cycle
@@ -310,12 +362,13 @@ describe(".hierarchy(R), guards", () => {
 		).toThrow(/cycle/i);
 	});
 
-	it("forEach, count and archetypeCount reject a hierarchy query (no per-archetype span)", () => {
+	// contract: QUERY-6
+	it("forEachArchetype, count and archetypeCount reject a hierarchy query (no per-archetype span)", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Node = world.registerTag();
 		const ChildOf = registerChildOf(world);
 		const q = world.query(Node).hierarchy(ChildOf);
-		expect(() => q.forEach(() => {})).toThrow(/forEachEntity/);
+		expect(() => q.forEachArchetype(() => {})).toThrow(/forEachEntity/);
 		expect(() => q.entityCount).toThrow(/forEachEntity/);
 		expect(() => q.archetypeCount).toThrow(/forEachEntity/);
 	});
@@ -348,11 +401,12 @@ describe(".hierarchy(R), cached, stable instances", () => {
 		expect(base.hierarchy(R)).toBe(base.hierarchy(R));
 	});
 
-	it("a maxDepth-limited hierarchy mints fresh (not cached)", () => {
+	it("a maxDepth-limited hierarchy is one stable instance for each depth", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const R = world.relations.register();
 		const base = world.query();
-		expect(base.hierarchy(R, 2)).not.toBe(base.hierarchy(R, 2));
+		expect(base.hierarchy(R, 2) === base.hierarchy(R, 2)).toBe(true);
+		expect(base.hierarchy(R, 2) === base.hierarchy(R, 3)).toBe(false);
 	});
 });
 
@@ -362,7 +416,6 @@ describe(".hierarchy(R), access declaration (relationReads)", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

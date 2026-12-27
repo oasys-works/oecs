@@ -23,6 +23,8 @@ import { observers } from "../../../plugins/observers";
 import { openAccess } from "../../../core/ecs/__tests__/test_helpers";
 import { solid } from "../index";
 import type { ComponentDef, EntityID, Query, SystemContext } from "../../../core/ecs";
+import { createEntityId } from "../../../core/ecs/entity";
+import { INITIAL_GENERATION } from "../../../core/ecs/utils/constants";
 
 // `batch` is the one call the plugin makes once per tick, whatever the
 // number of views. Counting it needs the real implementation behind a spy, so
@@ -127,14 +129,16 @@ describe("the set half", () => {
 });
 
 describe("a cell", () => {
+	// contract: SOLID-2
 	it("is one signal per row, made once and kept across a delete", () => {
 		const { world, Pos, run } = makeWorld();
 		world.startup();
 		const view = world.solid.component(Pos, (row) => row.field("x"));
 
 		// Asked for before the row exists, so it starts absent.
+		const first = createEntityId(0, INITIAL_GENERATION);
 		let born = 0 as EntityID;
-		const held = view.cell(0 as EntityID);
+		const held = view.cell(first);
 		expect(held()).toBeUndefined();
 
 		run((ctx) => {
@@ -143,7 +147,7 @@ describe("a cell", () => {
 		});
 		// The spawn reuses index 0, so the accessor asked for above is this
 		// row's accessor, and `cell` hands back the same one.
-		expect(born as number).toBe(0);
+		expect(born).toBe(first);
 		expect(view.cell(born)).toBe(held);
 		expect(held()).toBe(4);
 
@@ -152,6 +156,16 @@ describe("a cell", () => {
 		expect(view.cell(born)).toBe(held);
 	});
 
+	// contract: SOLID-12
+	it("refuses a value that is no id", () => {
+		const { world, Pos } = makeWorld();
+		const view = world.solid.component(Pos, (row) => row.field("x"));
+		expect(() => view.cell(undefined as unknown as EntityID)).toThrow(
+			"undefined is not an entity id"
+		);
+	});
+
+	// contract: SOLID-3
 	it("hands its eq to the signal, and keeps an absent row away from it", () => {
 		const { world, Pos } = makeWorld();
 		const a = world.spawn();
@@ -202,6 +216,7 @@ describe("a cell", () => {
 });
 
 describe("the structural half", () => {
+	// contract: SOLID-1
 	it("adds a deferred spawn, drops a despawn, and skips an entity that did both", () => {
 		const { world, Pos, run } = makeWorld();
 		world.startup();
@@ -257,7 +272,7 @@ describe("the structural half", () => {
 	});
 });
 
-describe("the column grain", () => {
+describe("archetype granularity", () => {
 	it("publishes every enabled row a chunk loop wrote, and nothing on a quiet tick", () => {
 		const { world, Pos, query, run, tick } = makeWorld();
 		const ids: EntityID[] = [];
@@ -270,12 +285,12 @@ describe("the column grain", () => {
 		world.startup();
 
 		const project = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
-		const view = world.solid.component(Pos, project, { grain: "column" });
+		const view = world.solid.component(Pos, project, { granularity: "archetype" });
 		expect(project).toHaveBeenCalledTimes(3);
 		project.mockClear();
 
 		run(() => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const { x } = cols.mut(Pos);
 				for (let i = 0; i < count; i++) x[i] += 100;
 			});
@@ -289,6 +304,7 @@ describe("the column grain", () => {
 		expect(project).toHaveBeenCalledTimes(3);
 	});
 
+	// contract: SOLID-4
 	it("projects nobody on the first quiet tick, whatever the plane already holds", () => {
 		// The seed publishes every member, so the baseline of a new view sits
 		// above every stamp the plane carries. A baseline of zero would project
@@ -302,7 +318,7 @@ describe("the column grain", () => {
 		tick();
 
 		const project = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
-		world.solid.component(Pos, project, { grain: "column" });
+		world.solid.component(Pos, project, { granularity: "archetype" });
 		expect(project).toHaveBeenCalledTimes(4);
 		project.mockClear();
 
@@ -312,6 +328,7 @@ describe("the column grain", () => {
 });
 
 describe("the Solid flush", () => {
+	// contract: SOLID-1
 	it("batches once per update whatever the number of views, and never without one", () => {
 		const { world, Pos, run } = makeWorld();
 		const Vel = world.registerComponent({ v: "f64" }, { name: "Vel" });
@@ -335,6 +352,7 @@ describe("the Solid flush", () => {
 });
 
 describe("two views on one component", () => {
+	// contract: SOLID-11
 	it("keeps the survivor publishing, and leaves no record behind once both are gone", () => {
 		const { world, Pos, query, run, tick } = makeWorld();
 		const a = world.spawn();
@@ -346,7 +364,7 @@ describe("two views on one component", () => {
 		const byEntity = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
 		const byColumn = vi.fn((row: { field(name: "x"): number }) => row.field("x"));
 		const entityView = world.solid.component(Pos, byEntity);
-		const columnView = world.solid.component(Pos, byColumn, { grain: "column" });
+		const columnView = world.solid.component(Pos, byColumn, { granularity: "archetype" });
 		byEntity.mockClear();
 		byColumn.mockClear();
 
@@ -355,12 +373,12 @@ describe("two views on one component", () => {
 		expect(columnView.cell(a)()).toBe(10);
 		expect(byEntity).toHaveBeenCalledTimes(1);
 
-		// One leaves. The other keeps its own grain.
+		// One leaves. The other keeps its own granularity.
 		entityView.dispose();
 		byEntity.mockClear();
 		byColumn.mockClear();
 		run(() => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const { x } = cols.mut(Pos);
 				for (let i = 0; i < count; i++) x[i] = 50;
 			});
@@ -424,6 +442,7 @@ describe("coexistence with observers", () => {
 });
 
 describe("the singleton view", () => {
+	// contract: SOLID-9
 	it("follows its target, ignores another member, and resets when the target dies", () => {
 		const { world, Pos, run } = makeWorld();
 		const target = world.spawn();
@@ -452,9 +471,10 @@ describe("the singleton view", () => {
 });
 
 describe("a sparse definition", () => {
+	// contract: SOLID-10
 	it("is refused by name, because a cursor and the dense feed need a dense shape", () => {
 		const { world } = makeWorld();
-		const Cool = world.registerSparseComponent({ v: "f64" });
+		const Cool = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		expect(() =>
 			(world.solid as unknown as { component(def: unknown, p: unknown): void }).component(
 				Cool,

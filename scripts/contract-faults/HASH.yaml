@@ -1,0 +1,139 @@
+HASH-1:
+  - file: src/core/store/state_hash.ts
+    from: if (LITTLE_ENDIAN && (column.byteOffset & 3) === 0 && (bytes & 3) === 0) {
+    to: if (LITTLE_ENDIAN && (column.byteOffset & 3) === 0) {
+  - file: src/core/store/state_hash.ts
+    from: const n = Math.min(BLOCK_WORDS, count - start);
+    to: const n = Math.min(BLOCK_WORDS, count - start) & ~1;
+HASH-2:
+  - file: src/core/store/state_hash.ts
+    from: return Math.imul((h << 13) | (h >>> 19), PRIME_1);
+    to: return Math.imul(h, PRIME_1);
+HASH-3:
+  - file: src/core/store/state_hash.ts
+    from: return fnv1a32(columnStoreBytesView(store));
+    to: return fnv1a32(columnStoreBytesView(store).subarray(52));
+HASH-4:
+  - file: src/core/store/state_hash.ts
+    from: export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+    to: export const FNV1A_OFFSET_BASIS = 0x811c9dc4;
+  - file: src/core/store/state_hash.ts
+    from: return Math.imul(hash, FNV1A_PRIME) >>> 0;
+    to: return (Math.imul(hash, FNV1A_PRIME) ^ (hash >>> 16)) >>> 0;
+HASH-5:
+  - file: src/core/ecs/state_digest.ts
+    from: if (arch.length === 0) continue;
+    to: ""
+HASH-6:
+  - file: src/core/ecs/state_digest.ts
+    from: for (let i = 0; i < highWater; i++) h = mixWord(h, generations[i]);
+    to: ""
+  - file: src/core/ecs/state_digest.ts
+    from: for (let i = 0; i < freeIndices.length; i++) h = mixWord(h, freeIndices[i]);
+    to: ""
+  - file: src/core/ecs/state_digest.ts
+    from: for (let i = 0; i < wornIndices.length; i++) h = mixWord(h, wornIndices[i]);
+    to: ""
+HASH-7:
+  - file: src/core/ecs/state_digest.ts
+    from: h = mixWord(h, arch.enabledCount);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: h = mixWord(h, i);
+    to: ""
+HASH-8:
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: HASH-8
+      			h = mixWord(h, s);
+    to: "\t\t\t// contract: HASH-8\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: HASH-8
+      			h = mixWord(h, s);
+    to: |-
+      			// contract: HASH-8
+      			h = mixWord(h, 0);
+HASH-9:
+  - file: src/core/ecs/store.ts
+    from: if (!this._deterministic) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    build: production
+    from: if (!this._deterministic) {
+    to: if (DEV && !this._deterministic) {
+HASH-10:
+  - file: src/core/ecs/archetype.ts
+    from: "this.rowsTick = this.#clock.changeTick;"
+    to: ""
+  - file: src/core/ecs/state_digest.ts
+    from: "this.stamp = stamp < before ? stamp : NO_TICK;"
+    to: this.stamp = stamp;
+  - file: src/core/ecs/sparse_store.ts
+    from: "this.stateTick = this.#clock.changeTick;"
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: return this._store.stateTick;
+    to: return 0;
+  - file: src/plugins/snapshots/transaction.ts
+    from: this._host.advanceChangeTick();
+    to: ""
+    build: production
+  - file: src/core/ecs/state_digest.ts
+    from: "private readonly _archetypes: KeptArchetype[] = [];"
+    to: "private readonly _archetypes: KeptArchetype[] = ((globalThis as any).sharedDigest ??= []);"
+HASH-11:
+  - file: src/core/ecs/state_digest.ts
+    from: return mixWord(digest, kept.hash);
+    to: return mixWord(mixWord(digest, kept.hash), slots.version);
+  - file: src/core/ecs/state_digest.ts
+    from: h = mixWord(h, arch.length);
+    to: h = mixWord(mixWord(h, arch.length), arch.rowsTick);
+HASH-12:
+  - file: src/core/ecs/state_digest.ts
+    build: production
+    from: if (DEV || kept.stamp !== slots.version) {
+    to: if (slots.highWater >= 0) {
+  - file: src/core/ecs/state_digest.ts
+    from: const reported = this.stamp !== stamp || this.hash === hash;
+    to: const reported = true;
+  - file: src/core/ecs/state_digest.ts
+    from: |
+      this.hash = hash;
+    to: |
+      if (!reported) return false;
+      		this.hash = hash;
+  - file: src/core/ecs/archetype.ts
+    from: if (!samePrefix(save.bufs[b], this._widthBufs[b], save.length)) return cid;
+    to: ""
+  - file: src/core/ecs/saved_state.ts
+    from: for (; at < bytes; at++) if (a[at] !== b[at]) return false;
+    to: ""
+  - file: src/core/ecs/saved_state.ts
+    from: if (((kept.byteOffset | live.byteOffset) & 3) === 0) {
+    to: |
+      {
+  - file: src/core/ecs/saved_state.ts
+    from: const words = bytes >> 2;
+    to: const words = (bytes + 3) >> 2;
+  - file: src/core/ecs/sparse_store.ts
+    from: if (!Object.is(readElemOf(save.cols[f], at), readElemOf(this._cols[f], at))) return true;
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: |
+      			this._rows[i] = undefined;
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: |
+      			this._members[i] = undefined;
+    to: ""
+  - file: src/core/ecs/ref.ts
+    from: plane.stateTick = now;
+    to: ""
+  - file: src/core/ecs/state_digest.ts
+    from: if (DEV || kept.stamp !== arch.changedTick[cid]) {
+    to: if (kept.stamp !== arch.changedTick[cid]) {
+  - file: src/core/ecs/state_digest.ts
+    from: if (DEV || kept.stamp !== arch.changedTick[cid]) {
+    to: if (arch.length > 0) {
+    build: production

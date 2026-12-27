@@ -1,34 +1,10 @@
 /**
- * ComputeBackend, the engine's generic, opt-in compute-backend seam.
+ * Compute backend. The interface of code outside TypeScript that runs systems,
+ * such as a compiled module.
  *
- * A `ComputeBackend` is a pluggable implementation that can execute a
- * registered system's body *instead of* its TypeScript closure. The engine
- * stays totally ignorant of what the backend is or computes: it only ever
- * (a) republishes the SAB layout to it (via the inherited `StoreLayoutListener`)
- * and (b) asks it to run a system identified by an **opaque** handle the
- * backend itself minted. There is **no** game vocabulary on this surface, no
- * `tick_*`, no component names, no opcodes.
- *
- * "No backend attached" is the default, first-class state: a bare `ECS` runs
- * pure-TS systems and pays nothing for this seam. A backend is attached opt-in
- * via `ECS.attachBackend(...)`, and a system opts a *single* system into
- * backend execution by carrying a `backendHandle` on its `SystemConfig`
- * (see `system.ts`). When a backend is attached and a
- * scheduled system carries a handle, the `Schedule` dispatches
- * `backend.run(handle, deltaTime, tick)`. Otherwise it runs the system's `fn`
- * closure (the default and fallback path).
- *
- * Prior art. This is descriptor-level routing with a default fallback, the
- * shape every mature system in this space converges on:
- *   - flecs `ecs_system_desc_t.run` (`NULL` ⇒ the default runner is used), the
- *     near-exact analog: an optional override on the system descriptor.
- *   - Unity dots `ISystem` (Burst-native) vs `SystemBase` (managed), the
- *     backend is a property of the system. The scheduler routes.
- *   - ONNX Runtime execution providers and PyTorch's dispatcher boxed fallback,
- *     the framework owns routing and a default guarantees completeness.
- * The dispatch keeps an explicit `backend === null` fast-path branch, and not a
- * Null-Object default. A Null-Object default makes the no-backend common case
- * slower, and that case gains nothing in return.
+ * `ECS.attachBackend` attaches one, a system names its part of it with
+ * `backendHandle`, and `schedule.ts` calls it. The backend hears of the layout of
+ * the shared store through `store_layout_listener.ts`.
  */
 
 import { Brand } from "../../type_primitives";

@@ -160,6 +160,7 @@ describe("store base, layout", () => {
 	// A ring payload is copied through a `Uint8Array` over the backing, not
 	// through the based `DataView`, so it is the one place a relative offset
 	// meets a buffer offset by hand.
+	// contract: STORE-1
 	it("a ring round-trips a payload at a nonzero base", () => {
 		const storeBase = 65536;
 		const store = makeStore(storeBase);
@@ -176,6 +177,7 @@ describe("store base, layout", () => {
 		expect([...out]).toEqual([...payload]);
 	});
 
+	// contract: STORE-10
 	it("rejects a base that is negative, fractional or misaligned", () => {
 		expect(() => assertStoreBase(-16)).toThrow(RangeError);
 		expect(() => assertStoreBase(1.5)).toThrow(RangeError);
@@ -189,6 +191,7 @@ describe("store base, the bytes below it", () => {
 	// A module's data segment, its shadow stack and its heap base sit at the low
 	// addresses of the same memory. The store must never write there, through
 	// create, through grow, or through extend.
+	// contract: STORE-1, STORE-11
 	it("a create, a grow and an extend leave every byte below the base untouched", () => {
 		const storeBase = 65536;
 		const allocator = heapArrayBufferAllocator(4 * 1024 * 1024);
@@ -243,6 +246,7 @@ describe("store base, grow", () => {
 	// The growable SAB sizes its buffer to the live extent, so it is the arm
 	// that pins the tail cursor: `byteLength` measures the backing and the
 	// cursor measures the span, and the two differ by the base.
+	// contract: STORE-1
 	it("a grow over a growable SAB sizes the backing to the base plus the span", () => {
 		const storeBase = 4096;
 		const allocator = growableSabAllocator(4 * 1024 * 1024);
@@ -286,6 +290,7 @@ describe("store base, grow", () => {
 
 	// The realloc path is the one that copies each region's live bytes across a
 	// fresh backing. It runs when the caller's allocator is not the store's own.
+	// contract: STORE-1
 	it("a realloc grow carries every region's live bytes across at a nonzero base", () => {
 		const storeBase = 65536;
 		const store = makeStore(storeBase);
@@ -338,6 +343,7 @@ describe("store base, grow", () => {
 });
 
 describe("store base, snapshot and restore", () => {
+	// contract: STORE-1, SAVE-1
 	it("a snapshot taken at one base restores at another with the same bytes and digest", () => {
 		const a = makeStore(65536);
 		let seed = 1;

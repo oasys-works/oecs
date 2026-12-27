@@ -7,7 +7,7 @@
  *  - `ObserverHandle[Symbol.dispose]` (`using` support).
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ECS } from "../../ecs";
 import { ECS_ERROR, isEcsError } from "../../utils/error";
 import {
@@ -30,11 +30,11 @@ describe("total has* + tryGetField", () => {
 	it("hasComponent, hasSparse and hasRelation return false for a dead entity", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Tag = world.registerSparseComponent({ v: "f64" });
+		const Tag = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		const R = world.relations.register();
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: 1 });
-		world.addSparse(e, Tag, { v: 2 });
+		world.addComponent(e, Tag, { v: 2 });
 		const stale = staleOf(e as number);
 		expect(world.hasComponent(stale, Pos)).toBe(false);
 		expect(world.hasSparse(stale, Tag)).toBe(false);
@@ -88,7 +88,7 @@ describe("Query.firstEntity and singleEntity", () => {
 		expect(q.firstEntity()).toBe(e);
 	});
 
-	it("singleEntity: returns the singleton, dev-throws on 0 and on >1", () => {
+	it("singleEntity: returns the singleton, throws on 0 and on >1", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
 		const q = world.query(Pos);
@@ -114,13 +114,13 @@ describe("Query.firstEntity and singleEntity", () => {
 	it("firstEntity honors sparse terms via the walk fallback", () => {
 		const world = ECS.create({ plugins: [relations(), observers()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Mark = world.registerSparseComponent({ v: "f64" });
+		const Mark = world.registerComponent({ v: "f64" }, { storage: "sparse" });
 		const a = world.spawn();
 		world.addComponent(a, Pos, { x: 1 });
 		const b = world.spawn();
 		world.addComponent(b, Pos, { x: 2 });
-		world.addSparse(b, Mark, { v: 1 });
-		expect(world.query(Pos).andSparse(Mark).firstEntity()).toBe(b);
+		world.addComponent(b, Mark, { v: 1 });
+		expect(world.query(Pos).and(Mark).firstEntity()).toBe(b);
 	});
 });
 
@@ -137,7 +137,7 @@ describe("host refRead", () => {
 });
 
 describe("run-condition combinators", () => {
-	const ctx = { ecsTick: 4 } as unknown as ConditionContext;
+	const ctx = { ecsTick: 4, loopTick: 4 } as unknown as ConditionContext;
 	it("runIfNot, runIfAll and runIfAny evaluate and merge declares", () => {
 		const every2 = runEveryNTicks(2); // true at tick 4
 		const every3 = runEveryNTicks(3); // false at tick 4
@@ -150,6 +150,7 @@ describe("run-condition combinators", () => {
 });
 
 describe("ObserverHandle Symbol.dispose", () => {
+	// contract: OBSERVER-16
 	it("using-disposal unregisters the observer (parity with dispose())", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -178,5 +179,41 @@ describe("ObserverHandle Symbol.dispose", () => {
 		world.update(1 / 60);
 		expect(fires).toBe(1);
 		expect(world.hasComponent(e2, Tag)).toBe(true);
+	});
+
+	// contract: OBSERVER-16
+	it("answers to Symbol.for in an engine without Symbol.dispose", async () => {
+		const real = Symbol;
+		const Old = (name?: string) => real(name);
+		for (const key of Object.getOwnPropertyNames(Symbol)) {
+			if (key === "dispose" || key in Old) continue;
+			Object.defineProperty(Old, key, Object.getOwnPropertyDescriptor(Symbol, key)!);
+		}
+		vi.resetModules();
+		vi.stubGlobal("Symbol", Old);
+		try {
+			const older = await import("../../../../plugins/observers");
+			const world = ECS.create({ plugins: [older.observers()] });
+			const Tag = world.registerTag();
+			let fires = 0;
+			const handle = world.observe(Tag, { onAdd: () => fires++ });
+			const dispose = Reflect.get(handle, Symbol.for("Symbol.dispose")) as () => void;
+			dispose();
+			world.addSystems(
+				SCHEDULE.UPDATE,
+				world.registerSystem({
+					...openAccess([]),
+					spawns: [[Tag]],
+					fn: (ctx) => void ctx.commands.spawn(Tag)
+				})
+			);
+			world.startup();
+			world.update(0);
+			expect(world.query(Tag).entityCount).toBe(1);
+			expect(fires).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.resetModules();
+		}
 	});
 });

@@ -9,7 +9,7 @@
  * below drives one through the real SAB ring and reads the effect on the world,
  * which is the property a consumer depends on.
  *
- * `off`, `clear` and `uninstallHostCommandSeam` are the undo half of the seam.
+ * `off`, `clear` and `uninstallHostCommands` are the undo half of the seam.
  * Nothing exercised them either.
  */
 
@@ -19,15 +19,17 @@ import { ECS } from "../../ecs";
 import { createEntityId } from "../../entity";
 import {
 	HostCommandDispatcher,
-	installHostCommandSeam,
+	installHostCommands,
 	ringDespawnCodec,
 	ringDisableCodec,
 	ringEnableCodec,
 	ringRemoveComponentCodec,
-	uninstallHostCommandSeam
+	uninstallHostCommands
 } from "../../host_commands";
 import { SCHEDULE } from "../../phase";
-import { pushCommand } from "../../../store";
+import { CommandRingError, pushCommand } from "../../../store";
+import { snapshots } from "../../../../plugins/snapshots";
+import { DEV } from "../../../../dev_flag";
 
 type CellDef = ComponentDef<{ x: "i32" }>;
 
@@ -52,7 +54,7 @@ describe("the entity-id ring codecs", () => {
 		const ring = new HostCommandDispatcher()
 			.onCommand(OP_DISABLE, ringDisableCodec())
 			.onCommand(OP_ENABLE, ringEnableCodec());
-		installHostCommandSeam(world, { ring });
+		installHostCommands(world, { ring });
 		const e = world.spawn();
 		world.addComponent(e, Cell, { x: 1 });
 		world.startup();
@@ -73,7 +75,7 @@ describe("the entity-id ring codecs", () => {
 		// The codec binds `Cell`. The 15 bytes carry the entity id alone, so the
 		// component a slot removes is fixed at bind time.
 		const ring = new HostCommandDispatcher().onCommand(OP_REMOVE, ringRemoveComponentCodec(Cell));
-		installHostCommandSeam(world, { ring });
+		installHostCommands(world, { ring });
 		const e = world.spawn();
 		world.addComponent(e, Cell, { x: 1 });
 		world.addComponent(e, Other, { y: 2 });
@@ -85,6 +87,7 @@ describe("the entity-id ring codecs", () => {
 		expect(world.hasComponent(e, Other)).toBe(true);
 	});
 
+	// contract: COMMAND-14
 	it("packs the entity id as a u32 LE at offset zero, and zeroes the rest", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32" }) as CellDef;
@@ -126,12 +129,45 @@ describe("the entity-id ring codecs", () => {
 	});
 });
 
+describe("a command ring that lost commands", () => {
+	const CAPACITY = 256;
+	const lossy = () => {
+		const world = ECS.create({ deterministic: true, plugins: [snapshots()] });
+		const ring = new HostCommandDispatcher().onCommand(OP_DESPAWN, ringDespawnCodec());
+		installHostCommands(world, { ring });
+		const es = Array.from({ length: CAPACITY + 10 }, () => world.spawn());
+		world.startup();
+		for (const e of es) pushEid(world, OP_DESPAWN, Number(e));
+		const alive = () => es.filter((e) => world.isAlive(e)).length;
+		return { world, es, alive };
+	};
+
+	// contract: RING-2
+	it.runIf(DEV)("fails one update, which still applies the commands that arrived", () => {
+		const { world, es, alive } = lossy();
+		expect(() => world.update(1 / 60)).toThrow(CommandRingError);
+		expect(alive()).toBe(10);
+		for (const e of es.slice(CAPACITY)) pushEid(world, OP_DESPAWN, Number(e));
+		world.update(1 / 60);
+		expect(alive()).toBe(0);
+	});
+
+	// contract: RING-2
+	it.runIf(DEV)("fails each transact, because a rollback brings the flag back", () => {
+		const { world, es, alive } = lossy();
+		for (let i = 0; i < 2; i++) {
+			expect(() => world.transact(1 / 60)).toThrow(CommandRingError);
+			expect(alive()).toBe(es.length);
+		}
+	});
+});
+
 describe("HostCommandDispatcher.off", () => {
 	it("unbinds an opcode, and reports whether a binding was there", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32" }) as CellDef;
 		const ring = new HostCommandDispatcher().onCommand(OP_DESPAWN, ringDespawnCodec());
-		installHostCommandSeam(world, { ring });
+		installHostCommands(world, { ring });
 		const kept = world.spawn();
 		world.addComponent(kept, Cell, { x: 1 });
 		world.startup();
@@ -153,11 +189,11 @@ describe("HostCommandDispatcher.off", () => {
 	});
 });
 
-describe("HostCommandQueue.clear and uninstallHostCommandSeam", () => {
+describe("HostCommandQueue.clear and uninstallHostCommands", () => {
 	it("clear drops the buffered commands and reports the count", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32" }) as CellDef;
-		const commands = installHostCommandSeam(world);
+		const commands = installHostCommands(world);
 		const e = world.spawn();
 		world.addComponent(e, Cell, { x: 1 });
 		world.startup();
@@ -176,7 +212,7 @@ describe("HostCommandQueue.clear and uninstallHostCommandSeam", () => {
 	it("uninstall removes the apply systems, and refuses a queue it did not make", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32" }) as CellDef;
-		const commands = installHostCommandSeam(world, { schedules: [SCHEDULE.PRE_UPDATE] });
+		const commands = installHostCommands(world, { schedules: [SCHEDULE.PRE_UPDATE] });
 		const e = world.spawn();
 		world.addComponent(e, Cell, { x: 1 });
 		world.startup();
@@ -187,7 +223,7 @@ describe("HostCommandQueue.clear and uninstallHostCommandSeam", () => {
 
 		// Uninstall drops the still-buffered command as well as the systems.
 		commands.setField(e, Cell, "x", 7);
-		expect(uninstallHostCommandSeam(world, commands)).toBe(true);
+		expect(uninstallHostCommands(world, commands)).toBe(true);
 		expect(commands.pendingCount).toBe(0);
 
 		// The queue still buffers, but nothing drains it any more.
@@ -197,6 +233,6 @@ describe("HostCommandQueue.clear and uninstallHostCommandSeam", () => {
 		expect(commands.pendingCount).toBe(1);
 
 		// A second uninstall, and a queue from no seam at all, both report false.
-		expect(uninstallHostCommandSeam(world, commands)).toBe(false);
+		expect(uninstallHostCommands(world, commands)).toBe(false);
 	});
 });

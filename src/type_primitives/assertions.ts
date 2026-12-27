@@ -1,11 +1,7 @@
 /***
- * Assertions. Dev-only runtime validation and branded casting.
+ * Assertions and casts for branded values.
  *
- * Every check but `assertNever` is guarded by DEV and tree-shaken in a
- * production build. `validateAndCast` is the primary tool for creating branded
- * ids: it validates the input in dev and returns the value as the branded type.
- * `unsafeCast` bypasses every check, for a caller that guarantees validity.
- *
+ * They throw the `AssertionError` of `error.ts`. The brands are in `brand.ts`.
  ***/
 
 import { TYPE_ERROR, AssertionError } from "./error";
@@ -16,8 +12,6 @@ export const isNonNegativeInteger = (v: number): boolean => Number.isInteger(v) 
 export const isNotNull = (v: unknown): boolean => v !== null;
 
 export function assertNonNull<T>(value: T): asserts value is NonNullable<T> {
-	// Loose `==` on purpose. It is true for null and for undefined, and one
-	// comparison covers both.
 	if (DEV && value == null)
 		throw new AssertionError(
 			TYPE_ERROR.ASSERTION_FAIL_NON_NULLABLE,
@@ -56,17 +50,7 @@ export function unsafeCast<T>(value: unknown): T {
 	return value as T;
 }
 
-/**
- * Exhaustiveness backstop for tagged-union dispatches. Put it in the
- * `default` arm (or after the final `case`) of a switch over a closed union.
- * The `never` parameter makes "a union gained a variant but this dispatch
- * did not" a compile error at the call site. The throw catches runtime values
- * that bypassed the type layer, such as deserialized and foreign data.
- *
- * Deliberately not `DEV`-gated, unlike the rest of this file: it marks a
- * can't-happen branch, so it costs nothing until the day it fires, and that
- * day it must fire in production too, not silently fall through.
- */
+// contract: ERROR-5
 export function assertNever(value: never, label: string): never {
 	throw new AssertionError(
 		TYPE_ERROR.ASSERTION_FAIL_UNREACHABLE,

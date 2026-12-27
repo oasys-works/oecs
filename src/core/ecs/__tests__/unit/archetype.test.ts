@@ -449,6 +449,7 @@ describe("Archetype", () => {
 		expect(dst.readField(dstRow, compId(1), "x")).toBe(42);
 	});
 
+	// contract: ROW-9
 	it("columns grow when capacity is exceeded", () => {
 		const layout = makeLayout(1, ["v"]);
 		// `makeHeapFactory(16)` produces GrowableTypedArrays that double
@@ -467,5 +468,15 @@ describe("Archetype", () => {
 		for (let i = 0; i < 50; i++) {
 			expect(a.readField(i, compId(1), "v")).toBe(i * 10);
 		}
+	});
+});
+
+describe("restoreHostRows", () => {
+	// contract: ROW-6
+	it("a restore of more rows than the capacity keeps every entity id", () => {
+		const a = new Archetype(archId(0), makeMask(1), [], 4);
+		const ids = Array.from({ length: 50 }, (_, i) => entity(i) as number);
+		a.restoreHostRows(ids, 50);
+		expect(Array.from(ids, (_, i) => a.entityIds[i])).toEqual(ids);
 	});
 });

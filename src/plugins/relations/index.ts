@@ -1,21 +1,10 @@
 /***
- * The relations plugin. Typed `(relation, target)` pairs between entities.
+ * The relations plugin. Links between two entities.
  *
- * Install it to give a world `ecs.relations`, the relation terms on a query
- * (`andRelation`, `hierarchy`, `forEachRelatedTo`), and the relation methods
- * on a system context. A world that does not install it carries neither the
- * service nor the relation store, and its destroy paths keep the branch they
- * already took when no relation was registered.
- *
- * Relations ride the sparse storage, which is core: a relation's membership and
- * its exclusive target field are a sparse component the service owns. That is
- * why installing this plugin needs no sparse plugin, and why a relation
- * add or remove still causes no archetype transition.
- *
- * The destroy paths are the one hot coupling. A dying entity must lose its
- * source role, and the target-death policy may cascade. Both are reached
- * through a null test the store hoists out of the batch loop, so a world
- * without relations runs the loop it ran before.
+ * It builds the RelationService, installs it in the store, and gives the world
+ * ecs.relations (facade.ts). The relation methods of a query and of a system
+ * context reach the service through the store. The members and the exclusive
+ * targets are in sparse components, which the core owns.
  ***/
 
 import { RelationService } from "./relation_service";

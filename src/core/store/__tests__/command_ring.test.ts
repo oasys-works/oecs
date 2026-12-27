@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { DEV } from "../../../dev_flag";
 import {
 	COMMAND_OP_EMPTY,
 	COMMAND_RING_DEFAULT_CAPACITY_SLOTS,
@@ -63,6 +64,7 @@ describe("command_ring, constants and sizing", () => {
 		expect(COMMAND_OP_EMPTY).toBe(0);
 	});
 
+	// contract: STORE-2
 	it("header field byte offsets are locked", () => {
 		expect(COMMAND_RING_HEADER_OFFSETS.write_head).toBe(0);
 		expect(COMMAND_RING_HEADER_OFFSETS.read_head).toBe(4);
@@ -159,6 +161,7 @@ describe("command_ring. SPSC happy path", () => {
 });
 
 describe("command_ring, overflow", () => {
+	// contract: RING-2
 	it("push beyond capacity returns false and sets overflow flag", () => {
 		const { view, ringOff } = freshRing(4);
 		for (let i = 0; i < 4; i++) {
@@ -213,6 +216,7 @@ describe("command_ring, wrap-around", () => {
 		expect(pendingCommandCount(view, ringOff)).toBe(0);
 	});
 
+	// contract: RING-3
 	it("u32 write_head and read_head wrap at 2^32 keeps FIFO order + pending count exact", () => {
 		// The `(write_head - read_head) >>> 0` slot and count math and the slot
 		// index `head & (capacity - 1)` are only correct across the 2^32
@@ -287,6 +291,7 @@ describe("command_ring, drain", () => {
 		expect(calls).toBe(0);
 	});
 
+	// contract: RING-4
 	it("drain hands the handler an independent payload copy each iteration", () => {
 		const { view, ringOff } = freshRing(4);
 		pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), 1));
@@ -304,12 +309,48 @@ describe("command_ring, drain", () => {
 	});
 });
 
+describe("command_ring, a drain after commands were lost", () => {
+	const overfull = (pushes: number) => {
+		const { view, ringOff } = freshRing(4);
+		for (let i = 0; i < pushes; i++) pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), i));
+		const seen: number[] = [];
+		const drain = () => drainCommandRing(view, ringOff, (_op, payload) => seen.push(payload[0]));
+		return { view, ringOff, seen, drain };
+	};
+
+	// contract: RING-2
+	it.runIf(DEV)("gives the ones that fitted, then throws one time in a dev build", () => {
+		const { view, ringOff, seen, drain } = overfull(6);
+		expect(drain).toThrow(CommandRingError);
+		expect(seen).toEqual([0, 1, 2, 3]);
+		expect(commandRingOverflow(view, ringOff)).toBe(false);
+		pushCommand(view, ringOff, OP_A, fill(new Uint8Array(15), 9));
+		expect(drain()).toBe(1);
+		expect(seen).toEqual([0, 1, 2, 3, 9]);
+	});
+
+	// contract: RING-2
+	it.runIf(!DEV)("leaves the flag for the host in a production build", () => {
+		const { view, ringOff, seen, drain } = overfull(6);
+		expect(drain()).toBe(4);
+		expect(seen).toEqual([0, 1, 2, 3]);
+		expect(commandRingOverflow(view, ringOff)).toBe(true);
+	});
+
+	it("control: a ring that is just full lost nothing", () => {
+		const { seen, drain } = overfull(4);
+		expect(drain()).toBe(4);
+		expect(seen).toEqual([0, 1, 2, 3]);
+	});
+});
+
 describe("command_ring, validation", () => {
 	// Mirror of event_ring's opCode guard: the command ring's slot
 	// prefix is a u8 and opCode 0 is the reserved empty-slot marker, so the TS
 	// host producer must reject 0, out-of-u8-range, and non-integer codes, a
 	// corrupt op byte would otherwise be indistinguishable from an empty slot or
 	// would silently truncate via `setUint8`.
+	// contract: RING-1
 	it("push rejects opCode === 0 (reserved as empty-slot marker)", () => {
 		const { view, ringOff } = freshRing(4);
 		expect(() => pushCommand(view, ringOff, COMMAND_OP_EMPTY, new Uint8Array(15))).toThrow(

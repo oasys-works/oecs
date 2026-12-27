@@ -52,7 +52,7 @@ function integrateWorld(entities: number, minRows: number, exportName = "integra
 			query
 		},
 		fn: (_ctx: SystemContext, dt: number) => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const p = cols.mut(Pos);
 				const v = cols.read(Vel);
 				if (exportName === "markKernel") {
@@ -79,6 +79,7 @@ async function attach(ecs: WorkersPlugin, count: number) {
 }
 
 describe("the row threshold", () => {
+	// contract: BACKEND-1
 	it("runs fn below it and the kernel above it", async () => {
 		const below = integrateWorld(512, 1_000_000, "markKernel");
 		await attach(below.ecs, 2);
@@ -111,6 +112,7 @@ describe("the row threshold", () => {
 });
 
 describe("a system registered after the attach", () => {
+	// contract: WORKER-6
 	it("runs fn until the workers hold its kernel, then runs the kernel", async () => {
 		const world = buildWorld({ entities: 512, backing: "shared" });
 		const { ecs, Pos, Vel, Frozen } = world;
@@ -132,7 +134,7 @@ describe("a system registered after the attach", () => {
 				query
 			},
 			fn: () => {
-				query.forEachChunk((cols, count) => {
+				query.forEachColumns((cols, count) => {
 					const p = cols.mut(Pos);
 					for (let i = 0; i < count; i++) {
 						p.x[i] = SEQUENTIAL_MARK;
@@ -169,7 +171,7 @@ describe("the join stamp", () => {
 			name: "reader",
 			fn: () => {
 				seen = 0;
-				changed.forEachChunk(() => {
+				changed.forEachColumns(() => {
 					seen++;
 				});
 			}
@@ -180,6 +182,7 @@ describe("the join stamp", () => {
 		expect(seen).toBe(matched);
 	});
 
+	// contract: CHANGE-10, WORKER-24
 	it("fires an entity-level onSet for the rows the kernel wrote", async () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -196,12 +199,9 @@ describe("the join stamp", () => {
 				reads: [Pos],
 				writes: [Pos],
 				spawns: [],
-				despawns: [],
 				transitions: [],
 				resourceReads: [],
 				resourceWrites: [],
-				sparseReads: [],
-				sparseWrites: [],
 				relationReads: [],
 				relationWrites: []
 			}
@@ -229,7 +229,7 @@ describe("the join stamp", () => {
 				query
 			},
 			fn: (_ctx: SystemContext, dt: number) => {
-				query.forEachChunk((cols, count) => {
+				query.forEachColumns((cols, count) => {
 					const p = cols.mut(Pos);
 					const v = cols.read(Vel);
 					integrateI32(p.x, p.y, v.vx, v.vy, 0, count, dt);

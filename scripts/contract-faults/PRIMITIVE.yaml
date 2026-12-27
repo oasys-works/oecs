@@ -1,0 +1,1065 @@
+PRIMITIVE-1:
+  - file: src/type_primitives/bitset/bitset.ts
+    from: if ((o & ~thisWords[i]) !== 0) return false;
+    to: if ((o & thisWords[i]) !== o) return false;
+  - file: src/type_primitives/bitset/bitset.ts
+    from: if (va !== vb && (va ^ vb) !== 0) return false;
+    to: if (va !== vb) return false;
+  - file: src/type_primitives/bitset/bitset.ts
+    from: |
+      /***
+       * BitSet. A set of small whole numbers, one bit for each.
+       *
+       * The archetypes and the queries of the core use it as a component mask, with one
+       * bit for each component id.
+       *
+       *   words: 32 bits each | word of a bit: bit >>> 5 | place in it: bit & 31
+       ***/
+
+      import { DEV } from "../../dev_flag";
+      import { assertWholeNumber } from "../argument";
+
+      export const BITS_PER_WORD = 32;
+      export const BITS_PER_WORD_SHIFT = 5;
+      export const BITS_PER_WORD_MASK = 31;
+
+      export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+      export const FNV1A_PRIME = 0x01000193;
+
+      const INITIAL_WORD_COUNT = 4;
+
+      const MAX_BIT = 0xffffffff;
+
+      function assertBit(bit: number, call: string): void {
+      	assertWholeNumber(
+      		bit,
+      		call,
+      		"bit",
+      		MAX_BIT,
+      		"the shift that finds its word reads a 32-bit number"
+      	);
+      }
+
+      export class BitSet {
+      	public words: number[];
+
+      	constructor(words?: number[]) {
+      		this.words = words ?? new Array(INITIAL_WORD_COUNT).fill(0);
+      	}
+
+      	public has(bit: number): boolean {
+      		if (DEV) assertBit(bit, "BitSet.has");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return false;
+      		return (this.words[wordIndex] & (1 << (bit & BITS_PER_WORD_MASK))) !== 0;
+      	}
+
+      	public set(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.set");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) this._grow(wordIndex + 1);
+      		this.words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      	}
+
+      	public clear(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.clear");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return;
+      		this.words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      	}
+
+      	/** True if no bit is set. */
+      	public isEmpty(): boolean {
+      		const w = this.words;
+      		for (let i = 0; i < w.length; i++) {
+      			if (w[i] !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	/** True if any bit is set in both this and other (non-empty intersection). */
+      	public overlaps(other: BitSet): boolean {
+      		const a = this.words,
+      			b = other.words;
+      		const len = a.length < b.length ? a.length : b.length;
+      		for (let i = 0; i < len; i++) {
+      			if ((a[i] & b[i]) !== 0) return true;
+      		}
+      		return false;
+      	}
+
+      	/** True if this is a superset of other (all bits in other are set in this). */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public contains(other: BitSet): boolean {
+      		const otherWords = other.words;
+      		const thisWords = this.words;
+      		const thisLen = thisWords.length;
+
+      		for (let i = 0; i < otherWords.length; i++) {
+      			const o = otherWords[i];
+      			if (o === 0) continue;
+      			if (i >= thisLen) return false;
+      			if ((o & ~thisWords[i]) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public equals(other: BitSet): boolean {
+      		const a = this.words;
+      		const b = other.words;
+      		const max = a.length > b.length ? a.length : b.length;
+
+      		for (let i = 0; i < max; i++) {
+      			const va = i < a.length ? a[i] : 0;
+      			const vb = i < b.length ? b[i] : 0;
+      			if (va !== vb && (va ^ vb) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	public copy(): BitSet {
+      		return new BitSet(this.words.slice());
+      	}
+
+      	/** Mutate `target` so it has the same set bits as `this`. Reuses
+      	 * `target.words` storage when capacity allows (no allocation) and
+      	 * grows it only when `this` is wider. Designed for hot-path scratch
+      	 * BitSets where callers want `.copy()` semantics without the
+      	 * per-call allocation. Returns `target` for chaining. */
+      	public copyInto(target: BitSet): BitSet {
+      		const src = this.words;
+      		const dst = target.words;
+      		const srcLen = src.length;
+      		const dstLen = dst.length;
+      		if (dstLen >= srcLen) {
+      			for (let i = 0; i < srcLen; i++) dst[i] = src[i];
+      			for (let i = srcLen; i < dstLen; i++) dst[i] = 0;
+      		} else {
+      			// contract: PRIMITIVE-8
+      			let cap = dstLen > 0 ? dstLen : 1;
+      			while (cap < srcLen) cap *= 2;
+      			const next = new Array(cap).fill(0);
+      			for (let i = 0; i < srcLen; i++) next[i] = src[i];
+      			target.words = next;
+      		}
+      		return target;
+      	}
+
+      	public copyWithSet(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithSet");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		const minLen = wordIndex + 1;
+      		const len = this.words.length > minLen ? this.words.length : minLen;
+      		const words = new Array(len).fill(0);
+      		for (let i = 0; i < this.words.length; i++) words[i] = this.words[i];
+      		words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      		return new BitSet(words);
+      	}
+
+      	public copyWithClear(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithClear");
+      		const words = this.words.slice();
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex < words.length) {
+      			words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      		}
+      		return new BitSet(words);
+      	}
+
+      	/** FNV-1a hash. Skips trailing zero words so differently-sized arrays with the same bits hash equally. */
+      	// contract: PRIMITIVE-2
+      	public hash(): number {
+      		let h = FNV1A_OFFSET_BASIS;
+      		const words = this.words;
+      		let last = words.length - 1;
+      		while (last >= 0 && words[last] === 0) last--;
+
+      		for (let i = 0; i <= last; i++) {
+      			h ^= words[i];
+      			h = Math.imul(h, FNV1A_PRIME);
+      		}
+      		return h;
+      	}
+
+      	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public compare(other: BitSet): number {
+      		const a = this.words;
+      		const b = other.words;
+      		for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+      			const x = (a[i] ?? 0) >>> 0;
+      			const y = (b[i] ?? 0) >>> 0;
+      			if (x !== y) return x < y ? -1 : 1;
+      		}
+      		return 0;
+      	}
+
+      	/** Iterate all set bits via lowest-set-bit extraction. */
+      	public forEach(fn: (bit: number) => void): void {
+      		const words = this.words;
+      		for (let i = 0; i < words.length; i++) {
+      			let word = words[i];
+      			if (word === 0) continue;
+      			const base = i << BITS_PER_WORD_SHIFT;
+      			while (word !== 0) {
+      				const t = word & (-word >>> 0);
+      				const bitPos = BITS_PER_WORD_MASK - Math.clz32(t);
+      				fn(base + bitPos);
+      				word ^= t;
+      			}
+      		}
+      	}
+
+      	private _grow(minWords: number): void {
+      		// contract: PRIMITIVE-8
+      		let cap = this.words.length || 1;
+      		while (cap < minWords) cap *= 2;
+      		const next = new Array(cap).fill(0);
+      		for (let i = 0; i < this.words.length; i++) next[i] = this.words[i];
+      		this.words = next;
+      	}
+      }
+    to: |
+      /***
+       * BitSet. A set of small whole numbers, one bit for each.
+       *
+       * The archetypes and the queries of the core use it as a component mask, with one
+       * bit for each component id.
+       *
+       *   words: 32 bits each | word of a bit: bit >>> 5 | place in it: bit & 31
+       ***/
+
+      import { DEV } from "../../dev_flag";
+      import { assertWholeNumber } from "../argument";
+
+      export const BITS_PER_WORD = 32;
+      export const BITS_PER_WORD_SHIFT = 5;
+      export const BITS_PER_WORD_MASK = 31;
+
+      export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+      export const FNV1A_PRIME = 0x01000193;
+
+      const INITIAL_WORD_COUNT = 4;
+
+      const MAX_BIT = 0xffffffff;
+
+      function assertBit(bit: number, call: string): void {
+      	assertWholeNumber(
+      		bit,
+      		call,
+      		"bit",
+      		MAX_BIT,
+      		"the shift that finds its word reads a 32-bit number"
+      	);
+      }
+
+      export class BitSet {
+      	public words: number[];
+
+      	constructor(words?: number[]) {
+      		this.words = words ?? new Array(INITIAL_WORD_COUNT).fill(0);
+      	}
+
+      	public has(bit: number): boolean {
+      		if (DEV) assertBit(bit, "BitSet.has");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return false;
+      		return (this.words[wordIndex] & (1 << (bit & BITS_PER_WORD_MASK))) !== 0;
+      	}
+
+      	public set(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.set");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) this._grow(wordIndex + 1);
+      		this.words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      	}
+
+      	public clear(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.clear");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return;
+      		this.words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      	}
+
+      	/** True if no bit is set. */
+      	public isEmpty(): boolean {
+      		const w = this.words;
+      		for (let i = 0; i < w.length; i++) {
+      			if (w[i] !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	/** True if any bit is set in both this and other (non-empty intersection). */
+      	public overlaps(other: BitSet): boolean {
+      		const a = this.words,
+      			b = other.words;
+      		const len = a.length < b.length ? a.length : b.length;
+      		for (let i = 0; i < len; i++) {
+      			if ((a[i] & b[i]) !== 0) return true;
+      		}
+      		return false;
+      	}
+
+      	/** True if this is a superset of other (all bits in other are set in this). */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public contains(other: BitSet): boolean {
+      		const otherWords = other.words;
+      		const thisWords = this.words;
+      		const thisLen = thisWords.length;
+
+      		for (let i = 0; i < otherWords.length; i++) {
+      			const o = otherWords[i];
+      			if (o === 0) continue;
+      			if (i >= thisLen) return false;
+      			if ((o & ~thisWords[i]) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public equals(other: BitSet): boolean {
+      		const a = this.words;
+      		const b = other.words;
+      		const max = a.length > b.length ? a.length : b.length;
+
+      		for (let i = 0; i < max; i++) {
+      			const va = i < a.length ? a[i] : 0;
+      			const vb = i < b.length ? b[i] : 0;
+      			if (va !== vb && (va ^ vb) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	public copy(): BitSet {
+      		return new BitSet(this.words.slice());
+      	}
+
+      	/** Mutate `target` so it has the same set bits as `this`. Reuses
+      	 * `target.words` storage when capacity allows (no allocation) and
+      	 * grows it only when `this` is wider. Designed for hot-path scratch
+      	 * BitSets where callers want `.copy()` semantics without the
+      	 * per-call allocation. Returns `target` for chaining. */
+      	public copyInto(target: BitSet): BitSet {
+      		const src = this.words;
+      		const dst = target.words;
+      		const srcLen = src.length;
+      		const dstLen = dst.length;
+      		if (dstLen >= srcLen) {
+      			for (let i = 0; i < srcLen; i++) dst[i] = src[i];
+      			for (let i = srcLen; i < dstLen; i++) dst[i] = 0;
+      		} else {
+      			// contract: PRIMITIVE-8
+      			let cap = dstLen > 0 ? dstLen : 1;
+      			while (cap < srcLen) cap *= 2;
+      			const next = new Array(cap).fill(0);
+      			for (let i = 0; i < srcLen; i++) next[i] = src[i];
+      			target.words = next;
+      		}
+      		return target;
+      	}
+
+      	public copyWithSet(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithSet");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		const minLen = wordIndex + 1;
+      		const len = this.words.length > minLen ? this.words.length : minLen;
+      		const words = new Array(len).fill(0);
+      		for (let i = 0; i < this.words.length; i++) words[i] = this.words[i];
+      		words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      		return new BitSet(words);
+      	}
+
+      	public copyWithClear(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithClear");
+      		const words = this.words.slice();
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex < words.length) {
+      			words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      		}
+      		return new BitSet(words);
+      	}
+
+      	/** FNV-1a hash. Skips trailing zero words so differently-sized arrays with the same bits hash equally. */
+      	// contract: PRIMITIVE-2
+      	public hash(): number {
+      		let h = FNV1A_OFFSET_BASIS;
+      		const words = this.words;
+      		let last = words.length - 1;
+      		while (last >= 0 && words[last] === 0) last--;
+
+      		for (let i = 0; i <= last; i++) {
+      			h ^= words[i];
+      			h = Math.imul(h, FNV1A_PRIME);
+      		}
+      		return h;
+      	}
+
+      	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public compare(other: BitSet): number {
+      		const a = this.words;
+      		const b = other.words;
+      		for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+      			const x = a[i] ?? 0;
+      			const y = b[i] ?? 0;
+      			if (x !== y) return x < y ? -1 : 1;
+      		}
+      		return 0;
+      	}
+
+      	/** Iterate all set bits via lowest-set-bit extraction. */
+      	public forEach(fn: (bit: number) => void): void {
+      		const words = this.words;
+      		for (let i = 0; i < words.length; i++) {
+      			let word = words[i];
+      			if (word === 0) continue;
+      			const base = i << BITS_PER_WORD_SHIFT;
+      			while (word !== 0) {
+      				const t = word & (-word >>> 0);
+      				const bitPos = BITS_PER_WORD_MASK - Math.clz32(t);
+      				fn(base + bitPos);
+      				word ^= t;
+      			}
+      		}
+      	}
+
+      	private _grow(minWords: number): void {
+      		// contract: PRIMITIVE-8
+      		let cap = this.words.length || 1;
+      		while (cap < minWords) cap *= 2;
+      		const next = new Array(cap).fill(0);
+      		for (let i = 0; i < this.words.length; i++) next[i] = this.words[i];
+      		this.words = next;
+      	}
+      }
+  - file: src/plugins/workers/worker_bind.ts
+    from: (mask & include[w]) >>> 0 !== include[w]
+    to: (mask & include[w]) !== include[w]
+PRIMITIVE-2:
+  - file: src/type_primitives/bitset/bitset.ts
+    from: |
+      /***
+       * BitSet. A set of small whole numbers, one bit for each.
+       *
+       * The archetypes and the queries of the core use it as a component mask, with one
+       * bit for each component id.
+       *
+       *   words: 32 bits each | word of a bit: bit >>> 5 | place in it: bit & 31
+       ***/
+
+      import { DEV } from "../../dev_flag";
+      import { assertWholeNumber } from "../argument";
+
+      export const BITS_PER_WORD = 32;
+      export const BITS_PER_WORD_SHIFT = 5;
+      export const BITS_PER_WORD_MASK = 31;
+
+      export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+      export const FNV1A_PRIME = 0x01000193;
+
+      const INITIAL_WORD_COUNT = 4;
+
+      const MAX_BIT = 0xffffffff;
+
+      function assertBit(bit: number, call: string): void {
+      	assertWholeNumber(
+      		bit,
+      		call,
+      		"bit",
+      		MAX_BIT,
+      		"the shift that finds its word reads a 32-bit number"
+      	);
+      }
+
+      export class BitSet {
+      	public words: number[];
+
+      	constructor(words?: number[]) {
+      		this.words = words ?? new Array(INITIAL_WORD_COUNT).fill(0);
+      	}
+
+      	public has(bit: number): boolean {
+      		if (DEV) assertBit(bit, "BitSet.has");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return false;
+      		return (this.words[wordIndex] & (1 << (bit & BITS_PER_WORD_MASK))) !== 0;
+      	}
+
+      	public set(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.set");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) this._grow(wordIndex + 1);
+      		this.words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      	}
+
+      	public clear(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.clear");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return;
+      		this.words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      	}
+
+      	/** True if no bit is set. */
+      	public isEmpty(): boolean {
+      		const w = this.words;
+      		for (let i = 0; i < w.length; i++) {
+      			if (w[i] !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	/** True if any bit is set in both this and other (non-empty intersection). */
+      	public overlaps(other: BitSet): boolean {
+      		const a = this.words,
+      			b = other.words;
+      		const len = a.length < b.length ? a.length : b.length;
+      		for (let i = 0; i < len; i++) {
+      			if ((a[i] & b[i]) !== 0) return true;
+      		}
+      		return false;
+      	}
+
+      	/** True if this is a superset of other (all bits in other are set in this). */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public contains(other: BitSet): boolean {
+      		const otherWords = other.words;
+      		const thisWords = this.words;
+      		const thisLen = thisWords.length;
+
+      		for (let i = 0; i < otherWords.length; i++) {
+      			const o = otherWords[i];
+      			if (o === 0) continue;
+      			if (i >= thisLen) return false;
+      			if ((o & ~thisWords[i]) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public equals(other: BitSet): boolean {
+      		const a = this.words;
+      		const b = other.words;
+      		const max = a.length > b.length ? a.length : b.length;
+
+      		for (let i = 0; i < max; i++) {
+      			const va = i < a.length ? a[i] : 0;
+      			const vb = i < b.length ? b[i] : 0;
+      			if (va !== vb && (va ^ vb) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	public copy(): BitSet {
+      		return new BitSet(this.words.slice());
+      	}
+
+      	/** Mutate `target` so it has the same set bits as `this`. Reuses
+      	 * `target.words` storage when capacity allows (no allocation) and
+      	 * grows it only when `this` is wider. Designed for hot-path scratch
+      	 * BitSets where callers want `.copy()` semantics without the
+      	 * per-call allocation. Returns `target` for chaining. */
+      	public copyInto(target: BitSet): BitSet {
+      		const src = this.words;
+      		const dst = target.words;
+      		const srcLen = src.length;
+      		const dstLen = dst.length;
+      		if (dstLen >= srcLen) {
+      			for (let i = 0; i < srcLen; i++) dst[i] = src[i];
+      			for (let i = srcLen; i < dstLen; i++) dst[i] = 0;
+      		} else {
+      			// contract: PRIMITIVE-8
+      			let cap = dstLen > 0 ? dstLen : 1;
+      			while (cap < srcLen) cap *= 2;
+      			const next = new Array(cap).fill(0);
+      			for (let i = 0; i < srcLen; i++) next[i] = src[i];
+      			target.words = next;
+      		}
+      		return target;
+      	}
+
+      	public copyWithSet(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithSet");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		const minLen = wordIndex + 1;
+      		const len = this.words.length > minLen ? this.words.length : minLen;
+      		const words = new Array(len).fill(0);
+      		for (let i = 0; i < this.words.length; i++) words[i] = this.words[i];
+      		words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      		return new BitSet(words);
+      	}
+
+      	public copyWithClear(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithClear");
+      		const words = this.words.slice();
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex < words.length) {
+      			words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      		}
+      		return new BitSet(words);
+      	}
+
+      	/** FNV-1a hash. Skips trailing zero words so differently-sized arrays with the same bits hash equally. */
+      	// contract: PRIMITIVE-2
+      	public hash(): number {
+      		let h = FNV1A_OFFSET_BASIS;
+      		const words = this.words;
+      		let last = words.length - 1;
+      		while (last >= 0 && words[last] === 0) last--;
+
+      		for (let i = 0; i <= last; i++) {
+      			h ^= words[i];
+      			h = Math.imul(h, FNV1A_PRIME);
+      		}
+      		return h;
+      	}
+
+      	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public compare(other: BitSet): number {
+      		const a = this.words;
+      		const b = other.words;
+      		for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+      			const x = (a[i] ?? 0) >>> 0;
+      			const y = (b[i] ?? 0) >>> 0;
+      			if (x !== y) return x < y ? -1 : 1;
+      		}
+      		return 0;
+      	}
+
+      	/** Iterate all set bits via lowest-set-bit extraction. */
+      	public forEach(fn: (bit: number) => void): void {
+      		const words = this.words;
+      		for (let i = 0; i < words.length; i++) {
+      			let word = words[i];
+      			if (word === 0) continue;
+      			const base = i << BITS_PER_WORD_SHIFT;
+      			while (word !== 0) {
+      				const t = word & (-word >>> 0);
+      				const bitPos = BITS_PER_WORD_MASK - Math.clz32(t);
+      				fn(base + bitPos);
+      				word ^= t;
+      			}
+      		}
+      	}
+
+      	private _grow(minWords: number): void {
+      		// contract: PRIMITIVE-8
+      		let cap = this.words.length || 1;
+      		while (cap < minWords) cap *= 2;
+      		const next = new Array(cap).fill(0);
+      		for (let i = 0; i < this.words.length; i++) next[i] = this.words[i];
+      		this.words = next;
+      	}
+      }
+    to: |
+      /***
+       * BitSet. A set of small whole numbers, one bit for each.
+       *
+       * The archetypes and the queries of the core use it as a component mask, with one
+       * bit for each component id.
+       *
+       *   words: 32 bits each | word of a bit: bit >>> 5 | place in it: bit & 31
+       ***/
+
+      import { DEV } from "../../dev_flag";
+      import { assertWholeNumber } from "../argument";
+
+      export const BITS_PER_WORD = 32;
+      export const BITS_PER_WORD_SHIFT = 5;
+      export const BITS_PER_WORD_MASK = 31;
+
+      export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+      export const FNV1A_PRIME = 0x01000193;
+
+      const INITIAL_WORD_COUNT = 4;
+
+      const MAX_BIT = 0xffffffff;
+
+      function assertBit(bit: number, call: string): void {
+      	assertWholeNumber(
+      		bit,
+      		call,
+      		"bit",
+      		MAX_BIT,
+      		"the shift that finds its word reads a 32-bit number"
+      	);
+      }
+
+      export class BitSet {
+      	public words: number[];
+
+      	constructor(words?: number[]) {
+      		this.words = words ?? new Array(INITIAL_WORD_COUNT).fill(0);
+      	}
+
+      	public has(bit: number): boolean {
+      		if (DEV) assertBit(bit, "BitSet.has");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return false;
+      		return (this.words[wordIndex] & (1 << (bit & BITS_PER_WORD_MASK))) !== 0;
+      	}
+
+      	public set(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.set");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) this._grow(wordIndex + 1);
+      		this.words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      	}
+
+      	public clear(bit: number): void {
+      		if (DEV) assertBit(bit, "BitSet.clear");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex >= this.words.length) return;
+      		this.words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      	}
+
+      	/** True if no bit is set. */
+      	public isEmpty(): boolean {
+      		const w = this.words;
+      		for (let i = 0; i < w.length; i++) {
+      			if (w[i] !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	/** True if any bit is set in both this and other (non-empty intersection). */
+      	public overlaps(other: BitSet): boolean {
+      		const a = this.words,
+      			b = other.words;
+      		const len = a.length < b.length ? a.length : b.length;
+      		for (let i = 0; i < len; i++) {
+      			if ((a[i] & b[i]) !== 0) return true;
+      		}
+      		return false;
+      	}
+
+      	/** True if this is a superset of other (all bits in other are set in this). */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public contains(other: BitSet): boolean {
+      		const otherWords = other.words;
+      		const thisWords = this.words;
+      		const thisLen = thisWords.length;
+
+      		for (let i = 0; i < otherWords.length; i++) {
+      			const o = otherWords[i];
+      			
+      			if (i >= thisLen) return false;
+      			if ((o & ~thisWords[i]) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public equals(other: BitSet): boolean {
+      		const a = this.words;
+      		const b = other.words;
+      		const max = a.length > b.length ? a.length : b.length;
+
+      		for (let i = 0; i < max; i++) {
+      			const va = i < a.length ? a[i] : 0;
+      			const vb = i < b.length ? b[i] : 0;
+      			if (va !== vb && (va ^ vb) !== 0) return false;
+      		}
+      		return true;
+      	}
+
+      	public copy(): BitSet {
+      		return new BitSet(this.words.slice());
+      	}
+
+      	/** Mutate `target` so it has the same set bits as `this`. Reuses
+      	 * `target.words` storage when capacity allows (no allocation) and
+      	 * grows it only when `this` is wider. Designed for hot-path scratch
+      	 * BitSets where callers want `.copy()` semantics without the
+      	 * per-call allocation. Returns `target` for chaining. */
+      	public copyInto(target: BitSet): BitSet {
+      		const src = this.words;
+      		const dst = target.words;
+      		const srcLen = src.length;
+      		const dstLen = dst.length;
+      		if (dstLen >= srcLen) {
+      			for (let i = 0; i < srcLen; i++) dst[i] = src[i];
+      			for (let i = srcLen; i < dstLen; i++) dst[i] = 0;
+      		} else {
+      			// contract: PRIMITIVE-8
+      			let cap = dstLen > 0 ? dstLen : 1;
+      			while (cap < srcLen) cap *= 2;
+      			const next = new Array(cap).fill(0);
+      			for (let i = 0; i < srcLen; i++) next[i] = src[i];
+      			target.words = next;
+      		}
+      		return target;
+      	}
+
+      	public copyWithSet(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithSet");
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		const minLen = wordIndex + 1;
+      		const len = this.words.length > minLen ? this.words.length : minLen;
+      		const words = new Array(len).fill(0);
+      		for (let i = 0; i < this.words.length; i++) words[i] = this.words[i];
+      		words[wordIndex] |= 1 << (bit & BITS_PER_WORD_MASK);
+      		return new BitSet(words);
+      	}
+
+      	public copyWithClear(bit: number): BitSet {
+      		if (DEV) assertBit(bit, "BitSet.copyWithClear");
+      		const words = this.words.slice();
+      		const wordIndex = bit >>> BITS_PER_WORD_SHIFT;
+      		if (wordIndex < words.length) {
+      			words[wordIndex] &= ~(1 << (bit & BITS_PER_WORD_MASK));
+      		}
+      		return new BitSet(words);
+      	}
+
+      	/** FNV-1a hash. Skips trailing zero words so differently-sized arrays with the same bits hash equally. */
+      	// contract: PRIMITIVE-2
+      	public hash(): number {
+      		let h = FNV1A_OFFSET_BASIS;
+      		const words = this.words;
+      		let last = words.length - 1;
+      		while (last >= 0 && words[last] === 0) last--;
+
+      		for (let i = 0; i <= last; i++) {
+      			h ^= words[i];
+      			h = Math.imul(h, FNV1A_PRIME);
+      		}
+      		return h;
+      	}
+
+      	/** Total order over the bits alone, so arrays of different sizes with the same bits are equal. */
+      	// contract: PRIMITIVE-1, PRIMITIVE-2
+      	public compare(other: BitSet): number {
+      		const a = this.words;
+      		const b = other.words;
+      		for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+      			const x = (a[i] ?? 0) >>> 0;
+      			const y = (b[i] ?? 0) >>> 0;
+      			if (x !== y) return x < y ? -1 : 1;
+      		}
+      		return 0;
+      	}
+
+      	/** Iterate all set bits via lowest-set-bit extraction. */
+      	public forEach(fn: (bit: number) => void): void {
+      		const words = this.words;
+      		for (let i = 0; i < words.length; i++) {
+      			let word = words[i];
+      			if (word === 0) continue;
+      			const base = i << BITS_PER_WORD_SHIFT;
+      			while (word !== 0) {
+      				const t = word & (-word >>> 0);
+      				const bitPos = BITS_PER_WORD_MASK - Math.clz32(t);
+      				fn(base + bitPos);
+      				word ^= t;
+      			}
+      		}
+      	}
+
+      	private _grow(minWords: number): void {
+      		// contract: PRIMITIVE-8
+      		let cap = this.words.length || 1;
+      		while (cap < minWords) cap *= 2;
+      		const next = new Array(cap).fill(0);
+      		for (let i = 0; i < this.words.length; i++) next[i] = this.words[i];
+      		this.words = next;
+      	}
+      }
+  - file: src/type_primitives/bitset/bitset.ts
+    from: "const max = a.length > b.length ? a.length : b.length;"
+    to: |-
+      if (a.length !== b.length) return false;
+      		const max = a.length;
+  - file: src/type_primitives/bitset/bitset.ts
+    from: while (last >= 0 && words[last] === 0) last--;
+    to: ""
+  - file: src/type_primitives/bitset/bitset.ts
+    from: for (let i = Math.max(a.length, b.length) - 1; i >= 0; i--) {
+    to: |-
+      if (a.length !== b.length) return a.length - b.length;
+      		for (let i = a.length - 1; i >= 0; i--) {
+PRIMITIVE-3:
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: return this._dense[this._sparse[key]] === key;
+    to: return this._sparse[key] !== undefined;
+  - file: src/type_primitives/sparse_map/sparse_map.ts
+    from: return this._denseKeys[this._sparse[key]] === key;
+    to: return this._sparse[key] !== undefined;
+PRIMITIVE-4:
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: this._loops.moved(row, this._dense.length);
+    to: ""
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: this._loops.moved(0, 0);
+    to: ""
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: |-
+      let next = row + 1;
+      		if (loop.ahead.next !== null || row >= dense.length) {
+    to: |-
+      let next = row + 1;
+      		if (row >= dense.length) {
+  - file: src/type_primitives/sparse_map/sparse_map.ts
+    from: this._loops.moved(row, this._denseKeys.length);
+    to: ""
+  - file: src/type_primitives/sparse_map/sparse_map.ts
+    from: this._loops.moved(0, 0);
+    to: ""
+  - file: src/type_primitives/sparse_map/sparse_map.ts
+    from: |-
+      let next = row + 1;
+      		if (loop.ahead.next !== null || row >= keys.length) {
+    to: |-
+      let next = row + 1;
+      		if (row >= keys.length) {
+  - file: src/type_primitives/sparse_map/sparse_map.ts
+    from: |-
+      let row = next++;
+      				// contract: PRIMITIVE-4
+      				if (loop.ahead.next !== null || row >= keys.length) {
+    to: |-
+      let row = next++;
+      				if (row >= keys.length) {
+  - file: src/type_primitives/sparse_set/loops.ts
+    from: if (this._ended) return -1;
+    to: ""
+  - file: src/type_primitives/sparse_set/loops.ts
+    from: if (due) late.add(row);
+    to: if (due) late.delete(row);
+  - file: src/type_primitives/sparse_set/loops.ts
+    from: move.last = last;
+    to: move.last = last + 1;
+PRIMITIVE-5:
+  - file: src/type_primitives/sparse_set/loops.ts
+    from: private _end = newMove();
+    to: |-
+      private _end = newMove();
+      	readonly first = this._end;
+PRIMITIVE-6:
+  - file: src/type_primitives/sparse_set/loops.ts
+    from: |-
+      			this.ahead = BUSY;
+      			for (const missed
+    to: "\t\t\tfor (const missed"
+PRIMITIVE-7:
+  - file: src/type_primitives/topological_sort/topological_sort.ts
+    from: if (!inDegree.has(node)) continue;
+    to: ""
+  - file: src/type_primitives/topological_sort/topological_sort.ts
+    from: if (!inDegree.has(s)) continue;
+    to: if (!inDegree.has(s)) { result.push(s); continue; }
+  - file: src/type_primitives/topological_sort/topological_sort.ts
+    from: if (inDegree.has(s)) {
+    to: "{"
+PRIMITIVE-8:
+  - file: src/type_primitives/bitset/bitset.ts
+    from: "let cap = dstLen > 0 ? dstLen : 1;"
+    to: |-
+      let cap = dstLen || 0;
+      			if (cap === 0) throw new Error();
+  - file: src/type_primitives/bitset/bitset.ts
+    from: let cap = this.words.length || 1;
+    to: let cap = this.words.length;
+  - file: src/type_primitives/typed_arrays/typed_arrays.ts
+    from: let newCap = this._buf.length || 1;
+    to: |-
+      let newCap = this._buf.length;
+      		if (newCap === 0) throw new Error();
+  - file: src/type_primitives/typed_arrays/typed_arrays.ts
+    from: this._buf.length * GROWTH_FACTOR || 1
+    to: this._buf.length * GROWTH_FACTOR
+PRIMITIVE-9:
+  - file: src/core/ecs/utils/arrays.ts
+    from: if (array.length > MAX_KEPT_ENTRIES) {
+    to: if (true) {
+  - file: src/core/ecs/utils/arrays.ts
+    from: if (array.length - count > MAX_KEPT_ENTRIES) {
+    to: if (true) {
+  - file: src/core/ecs/utils/arrays.ts
+    from: if (array.length - count > MAX_KEPT_ENTRIES) {
+    to: if (false) {
+  - file: src/core/ecs/utils/arrays.ts
+    from: if (array.length > MAX_KEPT_ENTRIES) {
+    to: if (false) {
+  - file: src/plugins/events/event_rows.ts
+    from: shrinkArray(this.columns[c], count);
+    to: this.columns[c].length = count;
+  - file: src/plugins/events/event_rows.ts
+    from: shrinkArray(this.columns[c], count);
+    to: while (this.columns[c].length > count) this.columns[c].pop();
+  - file: src/plugins/events/event_registry.ts
+    from: while (listed.length > kept) listed.pop();
+    to: listed.length = kept;
+  - file: src/core/ecs/store.ts
+    from: if (size > 2 * MAX_KEPT_ENTRIES) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (addLen > MAX_KEPT_ENTRIES) this._settleDrop = new Uint8Array(0);
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: if (queue.length > MAX_KEPT_ENTRIES) queue.length = 0;
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: if (queue.length > MAX_KEPT_ENTRIES) queue.length = 0;
+    to: queue.length = 0;
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      if (this.addIds.length > MAX_KEPT_ENTRIES || this.values.length > MAX_KEPT_VALUES)
+      			this.values = NO_VALUES;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._heldRun.members = NO_MEMBERS;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (this._settledRows[depth].length > MAX_KEPT_ENTRIES)
+    to: |-
+      if (false)
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (this._settledRows[depth].length > MAX_KEPT_ENTRIES)
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      (this._batchBufs[this._batchDepth++] ??= new Uint32Array(SPARSE_BATCH))
+    to: |-
+      (this._batchBufs[this._batchDepth++] = new Uint32Array(SPARSE_BATCH))
+  - file: src/core/ecs/store.ts
+    from: |-
+      idx) as EntityID);
+      			}
+      		} finally {
+      			this._leaveSettledRows();
+    to: |-
+      idx) as EntityID);
+      			}
+      			this._leaveSettledRows();
+      		} finally {
+      			void 0;
+PRIMITIVE-10:
+  - file: src/core/ecs/utils/arrays.ts
+    from: if (K < 2) return out;
+    to: |-
+      if (K < 2) return out;
+      	if (K > 0) { eids.sort((a, b) => a - b); return out; }
+PRIMITIVE-11:
+  - file: src/core/store/buffer_backed_column.ts
+    from: if (len > this._capacity) {
+    to: if (false) {
+  - file: src/type_primitives/typed_arrays/typed_arrays.ts
+    from: if (capacity <= this._buf.length) return;
+    to: return;
+  - file: src/core/store/buffer_backed_column.ts
+    from: this._capacity, capacity);
+    to: this._capacity, capacity) && undefined;
+  - file: src/type_primitives/typed_arrays/typed_arrays.ts
+    from: this.reserve(len);
+    to: ""
+PRIMITIVE-12:
+  - file: src/type_primitives/sparse_set/sparse_set.ts
+    from: "return { value: done ? undefined : dense[row], done } as IteratorResult<number>;"
+    to: |-
+      if (done) return { value: undefined, done: true };
+      		return { value: dense[row], done: false };

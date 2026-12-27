@@ -18,7 +18,8 @@ function makeSystem(overrides?: Partial<SystemConfig>): SystemDescriptor {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
+		removes: [],
+		despawns: false,
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],
@@ -119,6 +120,7 @@ describe("Schedule", () => {
 		expect(schedule.hasFixedSystems()).toBe(true);
 	});
 
+	// contract: PHASE-5
 	it("hasFixedSystems returns false after removing the only system", () => {
 		const schedule = new Schedule();
 		const sys = makeSystem();
@@ -151,7 +153,7 @@ describe("Schedule", () => {
 		// write would land on the new system's last-run tick and silently shift its
 		// `changed()` window, cross-talk the `Map` this array replaced could not
 		// produce. Reachable from an observer or a teardown helper that removes and
-		// re-adds systems mid-phase (e.g. `uninstallHostCommandSeam`).
+		// re-adds systems mid-phase (e.g. `uninstallHostCommands`).
 		const schedule = new Schedule();
 		const ctx = makeCtx();
 		const seen: number[] = [];
@@ -192,6 +194,24 @@ describe("Schedule", () => {
 		expect(seen[1]).toBeGreaterThan(0);
 	});
 
+	// contract: SYSTEM-5
+	it("does not recycle the slot of a system that removes itself mid-phase", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const late = makeSystem({ fn: () => seen.push(ctx.lastRunTick) });
+		const once: SystemDescriptor = makeSystem({
+			fn: () => {
+				schedule.removeSystem(once);
+				schedule.addSystems(SCHEDULE.UPDATE, late);
+			}
+		});
+		schedule.addSystems(SCHEDULE.UPDATE, once);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
+
 	it("a slot reused outside a phase starts the new system at tick 0", () => {
 		// The guard above is scoped to the running-phase window only. Between phases
 		// reuse proceeds, and a reused slot must be zeroed so the incoming system
@@ -213,6 +233,37 @@ describe("Schedule", () => {
 		schedule.runUpdate(ctx, 0.016);
 		expect(seen).toEqual([0, 3, 0]);
 	});
+
+	// contract: SYSTEM-5
+	it("a system that takes the place of one that removed itself starts at tick 0", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const once: SystemDescriptor = makeSystem({ fn: () => schedule.removeSystem(once) });
+		schedule.addSystems(SCHEDULE.UPDATE, once);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.addSystems(SCHEDULE.UPDATE, makeSystem({ fn: () => seen.push(ctx.lastRunTick) }));
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
+
+	// contract: SYSTEM-5
+	it("a system that is added after clear() in the same phase starts at tick 0", () => {
+		const schedule = new Schedule();
+		const ctx = makeCtx();
+		const seen: number[] = [];
+		const late = makeSystem({ fn: () => seen.push(ctx.lastRunTick) });
+		const reset = makeSystem({
+			fn: () => {
+				schedule.clear();
+				schedule.addSystems(SCHEDULE.UPDATE, late);
+			}
+		});
+		schedule.addSystems(SCHEDULE.UPDATE, reset);
+		schedule.runUpdate(ctx, 0.016);
+		schedule.runUpdate(ctx, 0.016);
+		expect(seen).toEqual([0]);
+	});
 });
 
 describe("Schedule, system sets", () => {
@@ -225,6 +276,7 @@ describe("Schedule, system sets", () => {
 	// Set ordering expands to per-member edges
 	//=========================================================
 
+	// contract: SYSTEM-2
 	it("configureSet before: every member of A runs before every member of B", () => {
 		const schedule = new Schedule();
 		const order: string[] = [];
@@ -295,6 +347,7 @@ describe("Schedule, system sets", () => {
 		expect(idx("anchor")).toBeLessThan(idx("g2"));
 	});
 
+	// contract: SYSTEM-2
 	it("a self-referential single-member set is a no-op, not a cycle", () => {
 		const schedule = new Schedule();
 		const order: string[] = [];
@@ -308,6 +361,7 @@ describe("Schedule, system sets", () => {
 		expect(order).toEqual(["solo"]);
 	});
 
+	// contract: SYSTEM-9
 	it("configureSet after addSystems invalidates the sort cache", () => {
 		const schedule = new Schedule();
 		const A = systemSet("A");

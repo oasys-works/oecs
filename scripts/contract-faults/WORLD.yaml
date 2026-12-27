@@ -1,0 +1,83 @@
+WORLD-1:
+  - file: src/core/ecs/ecs.ts
+    from: if (this._updating && accessCheck.current() !== null) {
+    to: if (accessCheck.current() !== null) {
+  - file: src/core/ecs/ecs.ts
+    from: if (this._updating && accessCheck.current() !== null) {
+    to: if (false) {
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			this._assertOutsideSystem("spawnMany", "ctx.commands.spawn (deferred to the phase flush)");
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: '			this._assertOutsideSystem("disable", "ctx.commands.disable (deferred to the phase flush)");'
+    to: void 0;
+WORLD-2:
+  - file: src/core/ecs/ecs_options.ts
+    from: if (!(value > 0) || !Number.isFinite(value)) {
+    to: if (value < 0) {
+  - file: src/core/ecs/ecs_options.ts
+    from: if (!(value >= 0) || value === Infinity) {
+    to: if (value < 0) {
+  - file: src/core/ecs/ecs_options.ts
+    from: if (!Number.isInteger(value) || value < 1) {
+    to: if (value < 1) {
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		validateDeltaTime(dt);
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: const step = validateFixedTimestep(value);
+    to: const step = value;
+WORLD-3:
+  - file: src/core/ecs/ecs.ts
+    from: if (clock.accumulator > maxAcc) {
+    to: if (clock.accumulator > maxAcc * 100) {
+WORLD-4:
+  - file: src/core/ecs/ecs.ts
+    from: if (oneStep && clock.accumulator >= dt)
+    to: if (oneStep && dt < 0)
+WORLD-5:
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		this._systems.delete(system);
+      		this._schedule.removeSystem(system);
+    to: |
+      		this._schedule.removeSystem(system);
+      		queueMicrotask(() => this._systems.delete(system));
+WORLD-6:
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			} catch (error) {
+      				faults.push(error);
+    to: |-
+      			} catch (error) {
+      				faults.unshift(error);
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      			} catch (error) {
+      				faults.push(error);
+      			}
+    to: |-
+      			} finally {
+      			}
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			this._systems.delete(descriptor);
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: |
+      		if (this._disposed) return;
+    to: ""
+WORLD-7:
+  - file: src/core/ecs/ecs_options.ts
+    from: |
+      	"deterministic",
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: if (!ECS_OPTION_KEYS.has(key)) {
+    to: if (false) {
+WORLD-8:
+  - file: src/core/ecs/ecs.ts
+    from: clock.accumulator = (clock.accumulator / this._fixedTimestep) * step;
+    to: ""

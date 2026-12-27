@@ -1,0 +1,42 @@
+ERROR-1:
+  - file: src/core/ecs/utils/error.ts
+    from: this.name = "ECSError";
+    to: ""
+  - file: src/core/ecs/utils/error.ts
+    from: this.name = "ECSRestoreError";
+    to: ""
+  - file: src/core/restore_errors.ts
+    from: this.name = "StoreRestoreError";
+    to: ""
+  - file: src/core/restore_errors.ts
+    from: this.name = "SparseRestoreError";
+    to: ""
+  - file: src/type_primitives/error.ts
+    from: this.name = "AssertionError";
+    to: ""
+  - file: src/core/store/allocator.ts
+    from: this.name = "SabUnavailableError";
+    to: ""
+ERROR-2:
+  - file: src/utils/error.ts
+    from: if (typeof Error.captureStackTrace === "function") {
+    to: "{"
+ERROR-3:
+  - file: src/core/ecs/event.ts
+    from: |-
+      throw new ECSError(
+      			ECS_ERROR.INVALID_EVENT_ID,
+    to: |-
+      throw Object.assign(new Error(), { name: "AssertionError" }) ?? new ECSError(
+      			ECS_ERROR.INVALID_EVENT_ID,
+ERROR-5:
+  - file: src/type_primitives/assertions.ts
+    from: |-
+      throw new AssertionError(
+      		TYPE_ERROR.ASSERTION_FAIL_UNREACHABLE
+    to: |-
+      if (DEV) throw new AssertionError(
+      		TYPE_ERROR.ASSERTION_FAIL_UNREACHABLE
+  - file: src/core/ecs/host_commands.ts
+    from: return assertNever(cmd, "HostCommand kind");
+    to: return undefined;

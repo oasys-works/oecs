@@ -1,14 +1,12 @@
 /***
- * ResourceRegistry, the world's symbol-keyed resource dictionary.
- *
- * Extracted from `Store`, which keeps one-line delegations. Fully
- * self-contained (no Store reach-back). Resources stay out of `stateHash` and
- * out of snapshot and resume. This is host-side state, not simulation state.
+ * The resources of a world, by key. `Store` owns one, and `ecs.resources` and
+ * `SystemContext` reach it there.
  ***/
 
 import { ECS_ERROR, ECSError } from "./utils/error";
 
 export class ResourceRegistry {
+	// contract: RESOURCE-1
 	private readonly _values: Map<symbol, unknown> = new Map();
 
 	public register(key: symbol, value: unknown): void {
@@ -44,10 +42,6 @@ export class ResourceRegistry {
 		this._values.set(key, value);
 	}
 
-	/** Drop a resource from the world. Fails closed on a missing key (mirrors
-	 * `get` and `set`). Afterwards the key is free to `register` again, the
-	 * present → absent → present lifecycle. Purely a host-side
-	 * dictionary delete with no determinism-hash effect. */
 	public remove(key: symbol): void {
 		if (!this._values.has(key)) {
 			throw new ECSError(
@@ -57,6 +51,15 @@ export class ResourceRegistry {
 			);
 		}
 		this._values.delete(key);
+	}
+
+	// contract: RESOURCE-2
+	public save(): () => void {
+		const saved = [...this._values];
+		return () => {
+			this._values.clear();
+			for (const [key, value] of saved) this._values.set(key, value);
+		};
 	}
 
 	public has(key: symbol): boolean {

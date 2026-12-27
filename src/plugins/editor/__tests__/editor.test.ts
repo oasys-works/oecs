@@ -2,7 +2,7 @@
  * Editor layer, reified undo and redo over the typed `HostCommandQueue`.
  *
  * Asserts these properties against the real engine, with a real
- * `installHostCommandSeam` and a real deferred flush:
+ * `installHostCommands` and a real deferred flush:
  *   - undo and redo enqueue the inverse and forward on the same bus (applied at the next
  *     schedule head), never a direct mutation
  *   - spawn → edit → edit → undo×N walks state back, then undo removes the spawn,
@@ -13,7 +13,7 @@
  *   - a transaction groups several actions into one undo entry.
  */
 import { describe, expect, it } from "vitest";
-import { ECS, installHostCommandSeam, spawnEntry } from "../../../core/ecs";
+import { ECS, installHostCommands, spawnEntry } from "../../../core/ecs";
 import type { ComponentDef, EntityID } from "../../../core/ecs";
 import { Editor, type FieldReader } from "../editor";
 
@@ -31,7 +31,7 @@ function makeReader(world: ECS): FieldReader {
 function setup(): { world: ECS; Cell: CellDef; editor: Editor } {
 	const world = new ECS({ deterministic: true });
 	const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-	const commands = installHostCommandSeam(world);
+	const commands = installHostCommands(world);
 	const editor = new Editor(commands, makeReader(world));
 	world.startup();
 	return { world, Cell, editor };
@@ -297,6 +297,7 @@ describe("Editor, undo is only another command on the bus", () => {
 });
 
 describe("Editor, an empty transaction is a no-op", () => {
+	// contract: EDITOR-7
 	it("records no undo entry and does not wipe the redo stack", () => {
 		const { world, Cell, editor } = setup();
 		let id: EntityID | undefined;
@@ -339,6 +340,7 @@ describe("Editor, pendingField self-resolves once the channel catches up", () =>
 });
 
 describe("Editor, an aborted transaction leaves no trace (the shadow-poisoning regression)", () => {
+	// contract: EDITOR-6
 	it("pendingField reflects the committed value, and the next setField's undo restores the true old value", () => {
 		const { world, Cell, editor } = setup();
 		let id: EntityID | undefined;

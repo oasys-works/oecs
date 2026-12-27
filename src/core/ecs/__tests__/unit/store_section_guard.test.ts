@@ -115,6 +115,7 @@ const O_RELATIONS = "Relations (sparse (relation, target) pairs)";
 const O_EVENTS = "Event channels";
 const O_DEFERRED = "Deferred operation buffers";
 const O_SNAPSHOT_SVC = "Snapshot and resume service";
+const O_STORAGES = "Plugin storage providers";
 const O_OBSERVERS = "Component observers";
 const O_QUERY_REGISTRY = "Query registry";
 const O_ROW_GRAIN = "The row grain: the row tick plane and the dirty list";
@@ -310,14 +311,22 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_EVENTS,
-		fields: ["_events"],
-		reason: "The event plugin's install seam, same shape as the relation one."
+		fields: ["_events", "eventReaders"],
+		reason:
+			"The event plugin's install seam, same shape as the relation one. snapshotHost asks eventReaders for the position of each reader. A split moves both with the seam."
 	},
 	{
 		from: S_SEAMS,
 		to: O_SNAPSHOT_SVC,
 		fields: ["_snapshots"],
 		reason: "The snapshot plugin's install seam, same shape as the relation one."
+	},
+	{
+		from: S_SEAMS,
+		to: O_STORAGES,
+		fields: ["_purgers", "_restoreHooks", "_savers", "_storages"],
+		reason:
+			"registerStorage fills both lists, and snapshotHost hands the list to the snapshot plugin. A split moves both with the seam."
 	},
 	{
 		from: S_SEAMS,
@@ -328,16 +337,24 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: CORE,
-		fields: ["_archGraph", "_entityAllocator", "_entityArchetypes", "_entityRows", "tick"],
+		fields: [
+			"_archGraph",
+			"_entityAllocator",
+			"_entityArchetypes",
+			"_entityRows",
+			"changeTick",
+			"frameClock",
+			"tick"
+		],
 		reason:
-			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick. A write, so not exempt."
+			"relationHost and snapshotHost close over the core state their services read, and the snapshot host's restore seam writes the frame tick and the clock. A write, so not exempt. The hierarchy walk reads the change tick, to know if a kept order can still change in it."
 	},
 	{
 		from: S_SEAMS,
 		to: O_SAB,
-		fields: ["_bufferAllocator", "_columnStore", "_entityIndexCapacity"],
+		fields: ["_columnStore", "_entityLimit", "_onWarn"],
 		reason:
-			"snapshotHost hands the live backing and the entity-index capacity to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away."
+			"snapshotHost hands the live backing and the entity limit to the snapshot service, which reads bytes the store owns. The widest thing a plugin seam gives away. warn sends the diagnostic of a plugin to the sink of the world."
 	},
 	{
 		from: S_SEAMS,
@@ -349,9 +366,15 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SEAMS,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason:
-			"A restore replaces rows, so the snapshot host's mount seam invalidates the cached row counts and bumps the query epoch. The same invalidation seam every structural section uses."
+			"A restore replaces rows, so the snapshot host's mount seam invalidates the cached row counts. The same invalidation seam every structural section uses."
+	},
+	{
+		from: S_SEAMS,
+		to: O_QUERY_REGISTRY,
+		fields: ["_queries"],
+		reason: "A restore replaces rows, so every query has to make its list of archetypes again."
 	},
 
 	// ---- Scheduling state. Three owners under one banner, because none of
@@ -359,9 +382,16 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SCHED_STATE,
 		to: CORE,
-		fields: ["_componentMetas", "changeTick"],
+		fields: ["_componentMetas", "changeTick", "heard", "simulating"],
 		reason:
-			"advanceChangeTick is the sole writer of the change tick, and an observer collector reads the component metadata to name what changed. The change tick is declared in this section and folds into CORE because every section stamps it, so its one writer shows up as an edge."
+			"A flush in the run of a reader closes the tick of that reader, and heard notes it for the end of the run. addStructuralHook clears simulating around a hook, because a plugin is not the simulation. advanceChangeTick is the sole writer of the change tick, and an observer collector reads the component metadata to name what changed. The change tick is declared in this section and folds into CORE because every section stamps it, so its one writer shows up as an edge."
+	},
+	{
+		from: S_SCHED_STATE,
+		to: O_EVENTS,
+		fields: ["_events"],
+		reason:
+			"The flushes that a reader heard bound its position in the events, so the event plugin hears where each one starts and ends. A split passes it the event hooks."
 	},
 	{
 		from: S_SCHED_STATE,
@@ -382,13 +412,16 @@ const ALLOWED: Allowed[] = [
 			"_bindingsRegionBytes",
 			"_bufferAllocator",
 			"_capContext",
+			"_columnShare",
 			"_columnStore",
 			"_deterministic",
-			"_entityIndexCapacity",
+			"_entityLimit",
 			"_initialCapacity",
 			"_onBufferResized",
+			"_onWarn",
 			"_regions",
-			"_storeBase"
+			"_storeBase",
+			"_warnedUsedUp"
 		],
 		reason:
 			"The section's own state, declared under its one sub-banner. The constructor builds the backing, _growHandler reallocs it, publishRowCounts stamps the descriptors and regionHandle reads the region table."
@@ -400,6 +433,7 @@ const ALLOWED: Allowed[] = [
 			"_archGraph",
 			"_componentMetas",
 			"_emptyArchetypeId",
+			"frameClock",
 			"_entityAllocator",
 			"_entityArchetypes",
 			"_entityRows"
@@ -436,8 +470,9 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_CONSTRUCTION,
 		to: O_EVENTS,
-		fields: ["_events"],
-		reason: "The constructor sets the event registry to null, same shape as the relation one."
+		fields: ["_events", "eventReaders"],
+		reason:
+			"The constructor sets the event registry to null, same shape as the relation one, and eventReaders to a pair that knows no reader."
 	},
 	{
 		from: S_CONSTRUCTION,
@@ -463,6 +498,12 @@ const ALLOWED: Allowed[] = [
 	},
 	{
 		from: S_STATE_HASH,
+		to: O_STORAGES,
+		fields: ["_storages"],
+		reason: "The digest folds each plugin store after the relations, in registration order."
+	},
+	{
+		from: S_STATE_HASH,
 		to: O_SPARSE,
 		fields: ["_sparseStores"],
 		reason:
@@ -474,8 +515,7 @@ const ALLOWED: Allowed[] = [
 		from: S_QUERY,
 		to: O_QUERY_REGISTRY,
 		fields: ["_queries"],
-		reason:
-			"getMatchingArchetypes, registerQuery and updateQueryRef are one-line delegations over QueryRegistry."
+		reason: "getMatchingArchetypes and registerQuery are one-line delegations over QueryRegistry."
 	},
 
 	// ---- Archetype graph.
@@ -498,15 +538,22 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_SPAWN,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason:
-			"A spawn or a destroy invalidates the cached row counts and bumps the query epoch. Every structural section writes these two, so they are the split's shared invalidation seam."
+			"A spawn or a destroy invalidates the cached row counts. Every structural section writes them, so they are the split's shared invalidation seam."
 	},
 	{
 		from: S_SPAWN,
 		to: O_RELATIONS,
 		fields: ["_relations"],
 		reason: "_destroyOne purges the destroyed entity's relations before the row goes."
+	},
+	{
+		from: S_SPAWN,
+		to: O_STORAGES,
+		fields: ["_purgers"],
+		reason:
+			"_destroyOne purges every plugin store for the destroyed entity before its slot is recycled."
 	},
 	{
 		from: S_SPAWN,
@@ -519,7 +566,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_TOGGLE,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason: "A toggle moves the enabled partition boundary, so the cached row counts go stale."
 	},
 
@@ -550,7 +597,7 @@ const ALLOWED: Allowed[] = [
 	{
 		from: S_DESTROY,
 		to: O_ROW_GRAIN,
-		fields: ["_rowCountsDirty", "queryDirtyEpoch"],
+		fields: ["_rowCountsDirty"],
 		reason: "Same invalidation seam as the spawn section."
 	},
 	{
@@ -558,6 +605,12 @@ const ALLOWED: Allowed[] = [
 		to: O_RELATIONS,
 		fields: ["_relations"],
 		reason: "The destroy flush purges relations for every destroyed entity."
+	},
+	{
+		from: S_DESTROY,
+		to: O_STORAGES,
+		fields: ["_purgers"],
+		reason: "The destroy flush purges every plugin store for every destroyed entity, hoisted once."
 	},
 	{
 		from: S_DESTROY,
@@ -585,6 +638,21 @@ const ALLOWED: Allowed[] = [
 		fields: ["_flushEpoch", "_flushTouched"],
 		reason:
 			"The only edge into the toggle section. The add and remove flushes mark which entities one flush round touched, and the toggle section settles the marks. The two are one mechanism under two banners."
+	},
+
+	{
+		from: S_STRUCTURAL,
+		to: O_SPARSE,
+		fields: ["_sparseStores"],
+		reason:
+			"A sparse command settles against a dense one in one table, sized to cover both id ranges."
+	},
+	{
+		from: S_STRUCTURAL,
+		to: O_ROW_GRAIN,
+		fields: ["anyDirtyTracked"],
+		reason:
+			"A run of adds tells the new components from the old ones only when an observer or a tracked write asks."
 	},
 
 	// ---- Component observers.
@@ -624,10 +692,32 @@ const ALLOWED: Allowed[] = [
 	},
 	{
 		from: S_SNAPSHOT,
-		to: O_SAB,
-		fields: ["_columnStore"],
+		to: O_DEFERRED,
+		fields: ["_deferred"],
 		reason:
-			"_mountRestoredDense swaps the live backing on a restore. Store-owned on purpose, because the snapshot service never writes a Store field."
+			"snapshot refuses while a command is pending, and restore drops the commands of the abandoned timeline. A split asks the buffer for both."
+	},
+
+	{
+		from: S_SNAPSHOT,
+		to: O_ROW_GRAIN,
+		fields: ["_dirtyLists", "_dirtyTrackedCids"],
+		reason:
+			"restore drops the onSet records of writes it undid, and a transaction saves them. A split asks the row grain for both."
+	},
+	{
+		from: S_SNAPSHOT,
+		to: O_STORAGES,
+		fields: ["_restoreHooks"],
+		reason:
+			"restore runs the hooks that a plugin or the host registered beside the storages. A split hands it the list."
+	},
+	{
+		from: S_RELATIONS,
+		to: O_RELATIONS,
+		fields: ["_relations"],
+		reason:
+			"componentsOf, linksOf and doomedWith answer for a world without the relations plugin, and the accessor throws there."
 	},
 	{
 		from: S_RELATIONS,

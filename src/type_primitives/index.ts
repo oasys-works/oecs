@@ -1,5 +1,6 @@
 /**
- * Type-primitives barrel, assertions, brands, errors, plus data-structure primitives.
+ * Everything that the engine takes from `type_primitives`. The public part of it
+ * is `src/primitives.ts`.
  */
 
 export * from "./assertions";

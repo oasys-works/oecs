@@ -1,0 +1,360 @@
+EVENT-1:
+  - file: src/plugins/events/event_rows.ts
+    from: |-
+      if (ticks[mid] > tick) high = mid;
+      			else low = mid + 1;
+    to: |-
+      if (ticks[mid] >= tick) high = mid;
+      			else low = mid + 1;
+  - file: src/plugins/events/event_rows.ts
+    from: if (tick >= this.lastTick) return this.count;
+    to: if (tick > this.lastTick) return this.count;
+  - file: src/plugins/events/event_channel.ts
+    from: if (since >= this._before.lastTick && since < now.firstTick) return now.reader;
+    to: if (since > 0) return now.reader;
+  - file: src/plugins/events/event_channel.ts
+    from: return this._from(Math.max(this._before.first, this._indexAfter(since)));
+    to: return this._from(now.first);
+EVENT-2:
+  - file: src/plugins/events/event_channel.ts
+    from: return this._from(Math.max(this._before.first, this._indexAfter(since)));
+    to: return this._from(this._indexAfter(since));
+  - file: src/plugins/events/event_channel.ts
+    from: return this._from(Math.max(this._before.first, this._hostStart));
+    to: return this._from(Math.max(this._now.first, this._hostStart));
+  - file: src/plugins/events/event_channel.ts
+    from: |-
+      		before.cut(0);
+      		this._before = this._now;
+    to: |-
+      		before.append(this._now, 0, this._now.count);
+      		this._now.cut(0);
+      		this._number();
+      		if (before.count > -1) return;
+      		this._before = this._now;
+  - file: src/plugins/events/event_channel.ts
+    from: this._before.append(this._now, 0, this._now.count);
+    to: |-
+      this._before.cut(0);
+      		this._before.append(this._now, 0, this._now.count);
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      if (this._whole) channel.next(steps, this._lastStep, this._pausedAfter);
+      			else channel.joinHost(steps, this._lastStep);
+    to: channel.next(steps, this._lastStep, this._pausedAfter);
+  - file: src/plugins/events/event_channel.ts
+    from: this._before.append(this._now, 0, this._now.count);
+    to: ""
+EVENT-3:
+  - file: src/plugins/events/event_channel.ts
+    from: return this._from(this._indexAfter(Math.max(since, floor)));
+    to: return this._from(this._indexAfter(since));
+  - file: src/plugins/events/event_channel.ts
+    from: return this._from(this._indexAfter(Math.max(since, floor)));
+    to: return this._from(Math.max(this._before.first, this._indexAfter(Math.max(since, floor))));
+  - file: src/plugins/events/event_channel.ts
+    from: |-
+      public joinHost(steps: boolean, step: number): void {
+      		this._close();
+      		this._endOlder(steps, step);
+    to: |-
+      public joinHost(_steps: boolean, _step: number): void {
+      		this._close();
+  - file: src/plugins/events/event_channel.ts
+    from: if (!steps) older.cut(0);
+    to: if (!steps) return;
+  - file: src/plugins/events/event_registry.ts
+    from: this._lastStep = this._stepStart;
+    to: this._lastStep = this._host.changeTick;
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      		this._inStep = false;
+      		this._whole = whole;
+    to: |-
+      		this._inStep = false;
+      		this._lastStep = Math.max(this._lastStep, this._stepStart);
+      		this._whole = whole;
+  - file: src/plugins/events/event_registry.ts
+    from: if (this._whole) channel.next(steps,
+    to: if (this._whole) channel.next(true,
+EVENT-4:
+  - file: src/plugins/events/event_channel.ts
+    from: older.append(before, inBefore, Math.max(inBefore, before.upTo(pause)));
+    to: older.append(before, inBefore, before.count);
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      if (dt > 0) this._pausedAfter = Infinity;
+      		else if
+    to: |-
+      if (dt > 0) this._pausedAfter = Infinity;
+      		else if (this._pausedAfter < 0) this._pausedAfter = 0;
+      		else if (this._pausedAfter > 0)
+      			this._pausedAfter = this._host.changeTick;
+      		else if
+  - file: src/plugins/events/event_registry.ts
+    from: this._pausedAfter = this._host.changeTick;
+    to: this._pausedAfter = this._lastStep;
+  - file: src/plugins/events/event_registry.ts
+    from: |
+      		let kept = 0;
+    to: |
+      		let kept = 0;
+      		if (dt > 0) this._pausedAfter = Infinity;
+      		else if (this._pausedAfter === Infinity) this._pausedAfter = this._host.changeTick;
+EVENT-5:
+  - file: src/plugins/events/event_registry.ts
+    from: if (!whole) this.dropAfter(0);
+    to: ""
+  - file: src/plugins/events/event_channel.ts
+    from: this._now.cut(this._now.upTo(tick));
+    to: ""
+  - file: src/plugins/events/event_channel.ts
+    from: this._hostRead = Math.min(this._hostRead, this._now.first + this._now.count);
+    to: ""
+  - file: src/plugins/events/event_channel.ts
+    from: this._hostRead = Math.min(this._hostRead, this._now.first + this._now.count);
+    to: this._hostRead = Math.min(this._hostRead, this._before.first);
+EVENT-6:
+  - file: src/plugins/events/event_channel.ts
+    from: if (this._hostRun !== run) {
+    to: if (this._hostRun <= run) {
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      public beginUpdate(dt: number, steps: boolean): void {
+      		this._hostRun++;
+    to: "public beginUpdate(dt: number, steps: boolean): void {"
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      		this._hostRun++;
+      		this._inStep = false;
+    to: "\t\tthis._inStep = false;"
+  - file: src/plugins/events/event_channel.ts
+    from: this._hostStart = Math.max(0, this._hostRead);
+    to: this._hostStart = this._before.first;
+EVENT-7:
+  - file: src/plugins/events/event_channel.ts
+    from: "private _showLast(): void {"
+    to: |-
+      private _showLast(): void {
+      		if (this._open.length > 0) return;
+  - file: src/plugins/events/event_registry.ts
+    from: if (this._flush === null) return;
+    to: if (this._flush !== undefined) return;
+EVENT-8:
+  - file: src/plugins/events/event_channel.ts
+    from: this._now.first = before.first + before.count;
+    to: this._now.first = before.first;
+  - file: src/plugins/events/event_channel.ts
+    from: this._older.first = before.first - this._older.count;
+    to: this._older.first = before.first;
+  - file: src/plugins/events/event_channel.ts
+    from: |-
+      		this._now = before;
+      		this._number();
+    to: "\t\tthis._now = before;"
+EVENT-9:
+  - file: src/plugins/events/event_channel.ts
+    from: if (rows === this._before) rows.cut(rows.count);
+    to: if (rows === this._before) continue;
+  - file: src/plugins/events/event_channel.ts
+    from: if (rows === this._before) rows.cut(rows.count);
+    to: if (rows === this._before) rows.cut(rows.reader.length);
+  - file: src/plugins/events/event_rows.ts
+    from: "columns: this.columns.map((column) => column.slice(0, this.count)),"
+    to: "columns: this.columns.map((column) => column.slice()),"
+EVENT-10:
+  - file: src/plugins/events/event_channel.ts
+    from: for (let i = 0; i < cols.length; i++) cols[i].length = now.count;
+    to: ""
+EVENT-11:
+  - file: src/plugins/events/event_channel.ts
+    from: if (!holdsField(values, names[i])) throw missingFieldError(names[i]);
+    to: if (!(names[i] in values)) throw missingFieldError(names[i]);
+  - file: src/plugins/events/event_channel.ts
+    from: if (DEV && this.fieldNames.length > 0) throw missingFieldError(this.fieldNames[0]);
+    to: ""
+  - file: src/core/ecs/value_read.ts
+    from: if (!(name in Object.prototype)) return true;
+    to: if (name in values) return true;
+  - file: src/core/ecs/value_read.ts
+    from: return !(name === "constructor" && typeof value === "function" && value.prototype === o);
+    to: return value !== null;
+  - file: src/core/ecs/value_read.ts
+    from: if (o === Object.prototype) return false;
+    to: return false;
+EVENT-12:
+  - file: src/plugins/events/event_channel.ts
+    from: if (this._emitting) throw changedByGetterError("emit");
+    to: ""
+EVENT-13:
+  - file: src/plugins/events/event_registry.ts
+    from: "const names: string[] = [...fields];"
+    to: const names = fields as unknown as string[];
+EVENT-14:
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      		for (const field of names) if (isReservedEventField(field)) throw reservedFieldError(field);
+      		const id = asEventId(this._nextEventId++);
+    to: |-
+      		const id = asEventId(this._nextEventId++);
+      		for (const field of names) if (isReservedEventField(field)) throw reservedFieldError(field);
+EVENT-15:
+  - file: src/plugins/events/event_registry.ts
+    from: "whole: this._whole,"
+    to: "whole: true,"
+  - file: src/plugins/events/event_registry.ts
+    from: this._floor = tick(saved.floor);
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: if (saved.pausedAfter !== null) this._pausedAfter = tick(saved.pausedAfter);
+    to: ""
+  - file: src/plugins/events/event_channel.ts
+    from: "hostRead: this._hostRead === NEVER ? null : Math.max(0, this._hostRead - first),"
+    to: "hostRead: null,"
+  - file: src/plugins/events/event_channel.ts
+    from: "this._hostRun = saved.hostStart === null ? run - 1 : run;"
+    to: this._hostRun = run - 1;
+  - file: src/plugins/events/event_registry.ts
+    from: "if (kept.length > 0) unread.push({ channel, spans: kept });"
+    to: ""
+EVENT-16:
+  - file: src/plugins/events/event_registry.ts
+    from: "const tick = (rank: number): number => base + rank;"
+    to: "const tick = (rank: number): number => rank;"
+  - file: src/plugins/events/event_registry.ts
+    from: for (let i = 0; i < saved.ranks; i++) this._host.advanceChangeTick();
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: "rank: tick === 0 ? null : rank(held?.end ?? tick)"
+    to: "rank: tick === 0 ? null : Math.min(held?.end ?? tick, ticks.length)"
+EVENT-17:
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      			list(saved.channels.map(shape)) ===
+      				list(this._channels.map(({ name, fieldNames }) => shape({ name, fields: fieldNames })));
+    to: '			saved.channels.length === this._channels.length && shape(saved.channels[0]) !== "";'
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      this._pausedAfter = Infinity;
+      		if (saved === null) return true;
+    to: if (saved === null) return true;
+  - file: src/plugins/events/event_registry.ts
+    from: if (!same) return saved.ranks === 0;
+    to: if (!same) return true;
+  - file: src/plugins/events/event_registry.ts
+    from: |-
+      		this.clear();
+      		let base = this._host.changeTick;
+    to: |-
+      		if (saved !== null) this.clear();
+      		let base = this._host.changeTick;
+EVENT-18:
+  - file: src/plugins/events/event_registry.ts
+    from: for (const id of this._listed) this._channels[id].endOlder(this._floor);
+    to: ""
+EVENT-19:
+  - file: src/plugins/events/index.ts
+    from: host.store.onTransact(() => registry.save());
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });
+    to: Object.assign(this, { _whole, _pausedAfter, _lastStep, _floor });
+  - file: src/plugins/events/event_registry.ts
+    from: Object.assign(this, { _hostRun, _whole, _pausedAfter, _lastStep, _floor });
+    to: Object.assign(this, { _hostRun, _whole, _pausedAfter, _floor });
+  - file: src/plugins/events/event_channel.ts
+    from: Object.assign(this, { _hostRead, _hostStart, _hostRun, _gone, _goneInStep });
+    to: Object.assign(this, { _gone, _goneInStep });
+EVENT-20:
+  - file: src/plugins/events/event_channel.ts
+    from: |-
+      		this._gone = 0;
+      		this._goneInStep = 0;
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: if (DEV && channel.hostMissed() && this._first(this, channel)) {
+    to: if (DEV && channel.hostMissed()) {
+  - file: src/plugins/events/event_registry.ts
+    from: if (since === 0) return;
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: if (!missed || !this._first(system, channel)) return;
+    to: if (!missed || !this._first(this, channel)) return;
+  - file: src/plugins/events/event_registry.ts
+    from: if (!missed || !this._first(system, channel)) return;
+    to: if (!missed || !this._first({}, channel)) return;
+  - file: src/plugins/events/event_registry.ts
+    from: "? channel.missedInStep(Math.max(since, this._goneBefore), this._floor)"
+    to: "? channel.missed(since)"
+  - file: src/plugins/events/event_registry.ts
+    from: this._goneBefore = this._floor;
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: 'const every = this._inStep ? "step" : "update";'
+    to: const every = "update";
+EVENT-21:
+  - file: src/plugins/snapshots/saved_events.ts
+    from: "{ fatal: true, ignoreBOM: true }"
+    to: "{ fatal: true }"
+  - file: src/core/ecs/utils/names.ts
+    from: name.replace(/\p{Surrogate}/gu, "\uFFFD")
+    to: name
+  - file: src/plugins/snapshots/resume.ts
+    from: "{ fatal: true, ignoreBOM: true }"
+    to: "{ fatal: true }"
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: wellFormed(live[i].name)
+    to: live[i].name
+EVENT-22:
+  - file: src/core/ecs/event.ts
+    from: '["length", "__proto__"] as const'
+    to: '["length"] as const'
+  - file: src/core/ecs/event.ts
+    from: '["length", "__proto__"] as const'
+    to: '["__proto__"] as const'
+  - file: src/core/ecs/event.ts
+    from: "K extends ReservedEventField ? ReservedEventFieldError : number"
+    to: number
+  - file: src/core/ecs/event.ts
+    from: |-
+      	? Extract<F[number], ReservedEventField> extends never
+      		? unknown
+      		: readonly [ReservedEventFieldError]
+    to: "\t? unknown"
+  - file: src/plugins/events/event_registry.ts
+    from: for (const field of names) if (isReservedEventField(field)) throw reservedFieldError(field);
+    to: for (const field of names) if (field === "length") throw reservedFieldError(field);
+EVENT-23:
+  - file: src/core/ecs/event.ts
+    from: "\treadonly [__eventKeySchema]: (value: S) => S;"
+    to: "\treadonly [__eventKeySchema]: () => S;"
+  - file: src/core/ecs/event.ts
+    from: "\treadonly [__eventKeySchema]: (value: S) => S;"
+    to: "\treadonly [__eventKeySchema]: (value: S) => void;"
+  - file: src/core/ecs/event.ts
+    from: "\treadonly [__eventSchema]: (value: S) => S;"
+    to: "\treadonly [__eventSchema]: () => S;"
+EVENT-24:
+  - file: src/core/ecs/event.ts
+    from: |-
+      export type SignalKey = EventKey<EmptyEventSchema> & {
+      	readonly [__signalKey]: true;
+      };
+    to: "export type SignalKey = EventKey<EmptyEventSchema> & { readonly [__signalKey]?: true };"
+EVENT-25:
+  - file: src/core/ecs/event.ts
+    from: |-
+      : Exclude<keyof S & string, F[number]> extends never
+      		? unknown
+      		: readonly [`ERROR, missing event field: ${Exclude<keyof S & string, F[number]>}`];
+    to: ": unknown;"
+EVENT-26:
+  - file: src/plugins/events/event_registry.ts
+    from: if (unread.length > 0) spans.set(id, unread);
+    to: ""
+  - file: src/plugins/events/event_registry.ts
+    from: heard.reads.set(id, this._host.changeTick);
+    to: void 0;
+  - file: src/plugins/events/event_registry.ts
+    from: since = unread?.end ?? since;
+    to: ""

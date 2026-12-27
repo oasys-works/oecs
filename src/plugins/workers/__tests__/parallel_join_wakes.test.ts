@@ -56,7 +56,7 @@ function staggeredWorld() {
 			query
 		},
 		fn: () => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const p = cols.mut(Pos);
 				for (let i = 0; i < count; i++) p.x[i] = -1;
 			});
@@ -70,7 +70,7 @@ function staggeredWorld() {
  * before the last worker finished leaves the tail of some range untouched. */
 function everyRowCopied(world: ReturnType<typeof staggeredWorld>): boolean {
 	let ok = true;
-	world.query.forEachChunk((cols, count) => {
+	world.query.forEachColumns((cols, count) => {
 		const p = cols.read(world.Pos);
 		const v = cols.read(world.Vel);
 		for (let i = 0; i < count; i++) if (p.x[i] !== v.vx[i]) ok = false;
@@ -102,6 +102,7 @@ function withWait<T>(replacement: (real: Int32Wait) => Int32Wait, frame: () => T
 }
 
 describe("the host park", () => {
+	// contract: WORKER-2
 	it("wakes once for a pass, not once for each worker", async () => {
 		const world = staggeredWorld();
 		pools.push(await world.ecs.workers.attach({ count: WORKERS, workerUrl: WORKER_URL }));
@@ -122,6 +123,7 @@ describe("the host park", () => {
 		expect(wakes).toBe(1);
 	});
 
+	// contract: WORKER-1
 	it("re-reads the count after a wake that carries no worker", async () => {
 		const world = staggeredWorld();
 		pools.push(await world.ecs.workers.attach({ count: WORKERS, workerUrl: WORKER_URL }));

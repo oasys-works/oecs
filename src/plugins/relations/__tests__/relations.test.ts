@@ -59,6 +59,7 @@ describe("ECS relations, exclusive", () => {
 		expect(sorted(world.relations.sourcesOf(tgt, Targets))).toEqual([]);
 	});
 
+	// contract: RELATION-1
 	it("adding a second target replaces the first, fixing the reverse index", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -100,6 +101,7 @@ describe("ECS relations, exclusive", () => {
 		expect(world.relations.targetOf(src, R)).toBe(tgt);
 	});
 
+	// contract: RELATION-1
 	it("many sources can point at one target (reverse fan-in)", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -122,6 +124,7 @@ describe("ECS relations, exclusive", () => {
 	// `__DEV__: false` bundle, in relations_prod_guard.test.ts. Uses the
 	// Store directly for an immediate destroy (ECS.destroyEntity is deferred,
 	// so the handle would still be alive until flush).
+	// contract: RELATION-13
 	it("throws on a dead source or target, leaving the reverse index clean", () => {
 		const store = capStore({ deterministic: true });
 		const R = store.relations.registerRelation();
@@ -174,6 +177,7 @@ describe("ECS relations, multi-target", () => {
 		expect(world.relations.has(src, Likes)).toBe(true);
 	});
 
+	// contract: RELATION-1
 	it("removing the last target drops membership, remove-all clears everything", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -271,6 +275,7 @@ describe("relations cause no archetype transition", () => {
 });
 
 describe("relations stay consistent through churn + destroy", () => {
+	// contract: RELATION-1, ENTITY-11
 	it("destroying a source purges it from the reverse index (immediate)", () => {
 		const store = capStore({ deterministic: true });
 		const R = store.relations.registerRelation();
@@ -296,6 +301,7 @@ describe("relations stay consistent through churn + destroy", () => {
 		expect(store.relations.hasRelation(reused, Likes)).toBe(false);
 	});
 
+	// contract: ENTITY-11
 	it("destroying a source purges it via the deferred flush path too", () => {
 		const store = capStore({ deterministic: true });
 		const R = store.relations.registerRelation();
@@ -328,6 +334,7 @@ describe("relations stay consistent through churn + destroy", () => {
 		}
 	});
 
+	// contract: RELATION-3
 	it("exclusive relations fold into stateHash + snapshot for free (inherited)", () => {
 		// Exclusive targets live in the sparse field, so they ride the sparse
 		// determinism surface with no extra wiring, two worlds with identical
@@ -366,6 +373,7 @@ describe("relations stay consistent through churn + destroy", () => {
 		expect(w3.world.snapshots.stateHash()).toBe(w1.world.snapshots.stateHash());
 	});
 
+	// contract: RELATION-1
 	it("survives mixed add, remove and re-target churn with a consistent reverse index", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -423,6 +431,7 @@ describe("ECS relations, snapshot and restore rebuilds the derived indices", () 
 	// restored world hashed equal to the original but `sourcesOf` and multi
 	// `targetsOf` returned empty, silent determinism divergence.
 
+	// contract: RELATION-3, RELATION-12
 	it("multi: forward sets, reverse index, and stateHash all round-trip", () => {
 		const make = () => {
 			const w = ECS.create({
@@ -457,6 +466,7 @@ describe("ECS relations, snapshot and restore rebuilds the derived indices", () 
 		expect(dst.w.snapshots.stateHash()).toBe(src.w.snapshots.stateHash());
 	});
 
+	// contract: RELATION-3
 	it("stateHash distinguishes different multi target sets (folded, not ignored)", () => {
 		const make = () => {
 			const w = ECS.create({
@@ -485,6 +495,7 @@ describe("ECS relations, snapshot and restore rebuilds the derived indices", () 
 		expect(w3.w.snapshots.stateHash()).toBe(w1.w.snapshots.stateHash());
 	});
 
+	// contract: RELATION-12
 	it("restore into a dirty multi world replaces the prior contents", () => {
 		const make = () => {
 			const w = ECS.create({
@@ -511,6 +522,7 @@ describe("ECS relations, snapshot and restore rebuilds the derived indices", () 
 		expect(dst.w.snapshots.stateHash()).toBe(src.w.snapshots.stateHash());
 	});
 
+	// contract: RELATION-12
 	it("a destroyed-target cascade works on a restored world (reverse index live)", () => {
 		// Down-traversal (`cascadeOf`) and `delete` or `clear` cleanup both ride the
 		// reverse index. If restore did not rebuild it, a restored tree would not
@@ -549,6 +561,7 @@ describe("ECS relations, snapshot and restore rebuilds the derived indices", () 
 });
 
 describe("relation restore validation, defensive hardening", () => {
+	// contract: RELATION-11
 	it("rejects a multi relation source index past MAX_INDEX", () => {
 		// The multi forward set is keyed by source entity index and that index is
 		// fed to createEntityId(idx, gens[idx]). An unvalidated wild u32 reads
@@ -578,6 +591,7 @@ describe("relation restore validation, defensive hardening", () => {
 		expect(() => dst.w.snapshots.restoreSparse(bytes)).toThrow(SparseRestoreError);
 	});
 
+	// contract: RELATION-11
 	it("rejects a decoded multi-relation target that is not a well-formed packed EntityID", () => {
 		// Symmetric with the source-index guard above: a crafted and truncated snapshot
 		// can decode a multi target whose bits fall outside the 31-bit packed layout.
@@ -615,5 +629,28 @@ describe("relation restore validation, defensive hardening", () => {
 			const dst = make();
 			expect(() => dst.w.snapshots.restoreSparse(bytes)).toThrow(SparseRestoreError);
 		}
+	});
+
+	// contract: RELATION-11
+	it("rejects a relation part that is cut, one with more bytes than its links, and one of the other kind", () => {
+		const make = () => {
+			const w = ECS.create({ deterministic: true, plugins: [snapshots(), relations()] });
+			const Likes = w.relations.register({ multi: true });
+			return { w, Likes, a: w.spawn(), t: w.spawn() };
+		};
+		const src = make();
+		src.w.relations.add(src.a, src.Likes, src.t);
+		const good = src.w.snapshots.captureSparse();
+		for (const change of [-8, 4]) {
+			const bytes = new Uint8Array(good.length + change);
+			bytes.set(good.subarray(0, bytes.length));
+			const view = new DataView(bytes.buffer);
+			view.setUint32(4, view.getUint32(4, true) + change, true);
+			expect(() => make().w.snapshots.restoreSparse(bytes)).toThrow(/relation snapshot/);
+		}
+		const flipped = good.slice();
+		const view = new DataView(flipped.buffer);
+		view.setUint32(8 + view.getUint32(0, true) + 4, 0, true);
+		expect(() => make().w.snapshots.restoreSparse(flipped)).toThrow(/cardinality mismatch/);
 	});
 });

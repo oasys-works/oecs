@@ -200,6 +200,7 @@ describe("a WASM module reads the store layout", () => {
 		byModule.ecs.dispose();
 	});
 
+	// contract: STORE-13
 	it("leaves an integer world at the state hash the TypeScript kernel leaves", () => {
 		const byTs = buildIntegerWorld(40);
 		const byModule = buildIntegerWorld(40);
@@ -222,6 +223,7 @@ describe("a WASM module reads the store layout", () => {
 		byModule.ecs.dispose();
 	});
 
+	// contract: STORE-3
 	it("writes nothing the world reads through a column address cached across a grow", () => {
 		const w = buildWorld(8);
 		const before = readDescriptors(new DataView(w.memory.buffer), w.headerOff);

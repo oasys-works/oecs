@@ -106,9 +106,10 @@ describe("(R, *) andRelation, membership", () => {
 		expect(collect(world.query().andRelation(Likes))).toEqual(distinct);
 	});
 
-	it("still matches an orphan-dangling source (membership row persists, like pairsOf)", () => {
+	// contract: RELATION-7
+	it("still matches an dangling source (membership row persists, like pairsOf)", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // default orphan
+		const Targets = world.relations.register({ onDeleteTarget: "keep" });
 		const a = world.spawn();
 		const t = world.spawn();
 		world.relations.add(a, Targets, t);
@@ -166,15 +167,15 @@ describe("(R, *) andRelation and notRelation, composition", () => {
 
 	it("composes (R, *) with andSparse (both must hold)", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Marked = world.registerSparseTag();
+		const Marked = world.registerTag({ storage: "sparse" });
 		const Targets = world.relations.register();
 		const t = world.spawn();
 		const a = world.spawn(); // related + marked
 		world.relations.add(a, Targets, t);
-		world.addSparse(a, Marked);
+		world.addComponent(a, Marked);
 		const b = world.spawn(); // related, not marked
 		world.relations.add(b, Targets, t);
-		expect(collect(world.query().andRelation(Targets).andSparse(Marked))).toEqual(sorted([a]));
+		expect(collect(world.query().andRelation(Targets).and(Marked))).toEqual(sorted([a]));
 	});
 
 	it("excludes disabled sources by default, includes them with includeDisabled()", () => {
@@ -206,6 +207,7 @@ describe("(R, *) andRelation, cached, stable instances", () => {
 		expect(base.andRelation(R)).toBe(base.andRelation(R));
 	});
 
+	// contract: QUERY-3
 	it("multi-arg andRelation equals the chained form", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const A = world.relations.register();
@@ -241,6 +243,7 @@ function collectRelated(
 }
 
 describe("(*, T) forEachRelatedTo, any relation, fixed target", () => {
+	// contract: RELATION-19
 	it("collects every source related to T across relation kinds, dedup'd", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Targets = world.relations.register();
@@ -259,6 +262,20 @@ describe("(*, T) forEachRelatedTo, any relation, fixed target", () => {
 		const got = collectRelated(world.query(), T).sort((x, y) => x - y);
 		// a re-targeted to `other`, so a no longer points at T. B and c do.
 		expect(got).toEqual(sorted([b, c]));
+	});
+
+	// contract: RELATION-19
+	it("yields the sources by rising id, whatever the relation and the order of the links", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Targets = world.relations.register();
+		const Likes = world.relations.register({ multi: true });
+		const T = world.spawn();
+		const [a, b, c, d] = [world.spawn(), world.spawn(), world.spawn(), world.spawn()];
+		world.relations.add(d, Targets, T).add(b, Targets, T);
+		world.relations.add(c, Likes, T).add(b, Likes, T).add(a, Likes, T);
+		const got: EntityID[] = [];
+		world.query().forEachRelatedTo(T, (e) => got.push(e));
+		expect(got).toEqual([a, b, c, d]);
 	});
 
 	it("yields nothing when no source targets T", () => {
@@ -296,9 +313,9 @@ describe("(*, T) forEachRelatedTo, any relation, fixed target", () => {
 		expect(collectRelated(world.query().andRelation(Likes), T)).toEqual(sorted([a]));
 	});
 
-	it("is consistent with sourcesOf on an orphan-dangling dead target", () => {
+	it("is consistent with sourcesOf on an dangling dead target", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Targets = world.relations.register(); // orphan
+		const Targets = world.relations.register({ onDeleteTarget: "keep" });
 		const T = world.spawn();
 		const a = world.spawn();
 		world.relations.add(a, Targets, T);
@@ -332,12 +349,12 @@ describe("(R, *) determinism, identical histories yield identical order", () => 
 
 // ─────────────────────────── dense-path guard ──────────────────────────────
 describe("(R, *), dense-path methods refuse the wildcard query", () => {
-	it("count() and forEach() throw, steering to forEachEntity", () => {
+	it("count() and forEachArchetype() throw, steering to forEachEntity", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const R = world.relations.register();
 		const q = world.query().andRelation(R);
 		expect(() => q.entityCount).toThrow(/forEachEntity/);
-		expect(() => q.forEach(() => {})).toThrow(/forEachEntity/);
+		expect(() => q.forEachArchetype(() => {})).toThrow(/forEachEntity/);
 	});
 });
 
@@ -347,7 +364,6 @@ function base(overrides: Partial<SystemConfig>): SystemConfig {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],
@@ -408,6 +424,7 @@ describe("(R, *) and (*, T) access validation", () => {
 		expect(n).toBe(1);
 	});
 
+	// contract: ACCESS-10
 	it("forEachRelatedTo throws without ANY_RELATION, passes with it", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const R = world.relations.register();
@@ -449,6 +466,28 @@ describe("(R, *) and (*, T) access validation", () => {
 		expect(n).toBe(1);
 	});
 
+	// contract: ACCESS-10
+	it("forEachRelatedTo throws when the system names one relation", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const R = world.relations.register();
+		const a = world.spawn();
+		const t = world.spawn();
+		world.relations.add(a, R, t);
+		const q = world.query();
+		const tick = runOnce(
+			world,
+			base({
+				name: "one_relation_reader",
+				relationReads: [R],
+				fn() {
+					q.forEachRelatedTo(t, () => {});
+				}
+			})
+		);
+		expect(tick).toThrow(/system 'one_relation_reader'.*did not declare/);
+	});
+
+	// contract: ACCESS-7
 	it("a dense write declaration does not authorise a (R, *) wildcard read", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Pos = world.registerComponent(["x"] as const);

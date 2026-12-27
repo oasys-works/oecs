@@ -1,0 +1,114 @@
+SAVE-1:
+  - file: src/core/store/snapshot.ts
+    from: new Uint8Array(buffer, storeBase, dense.byteLength).set(dense);
+    to: new Uint8Array(buffer, 0, dense.byteLength).set(dense);
+SAVE-2:
+  - file: src/core/store/snapshot.ts
+    from: if (abi !== SIM_ABI_VERSION && abi !== LEGACY_ABSOLUTE_ABI_VERSION) {
+    to: if (abi !== SIM_ABI_VERSION) {
+  - file: src/core/store/snapshot.ts
+    from: return alignUp(archetypeCount * perArchetype, WIDEST_COLUMN_STRIDE);
+    to: return archetypeCount * perArchetype;
+  - file: src/core/store/snapshot.ts
+    from: view.setUint32(STORE_HEADER_OFFSETS.sim_abi_version, SIM_ABI_VERSION, true);
+    to: ""
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: if (abi !== SIM_ABI_VERSION && abi !== LEGACY_ABSOLUTE_ABI_VERSION) {
+    to: if (abi !== SIM_ABI_VERSION) {
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: |-
+      abi === LEGACY_ABSOLUTE_ABI_VERSION
+      			? LEGACY_ARCHETYPE_DESCRIPTOR_HEADER_BYTES
+      			: ARCHETYPE_DESCRIPTOR_HEADER_BYTES
+    to: |-
+      abi === LEGACY_ABSOLUTE_ABI_VERSION
+      			? ARCHETYPE_DESCRIPTOR_HEADER_BYTES
+      			: ARCHETYPE_DESCRIPTOR_HEADER_BYTES
+SAVE-3:
+  - file: src/core/store/snapshot.ts
+    from: |-
+      if (e instanceof RangeError) {
+      				throw
+    to: |-
+      if (false) {
+      				throw
+  - file: src/core/store/snapshot.ts
+    from: |-
+      		if (e instanceof RangeError) {
+      			throw
+    to: |-
+      		if (false) {
+      			throw
+SAVE-4:
+  - file: src/core/store/snapshot.ts
+    from: return new Uint8Array(store.buffer, store.storeBase, capacity);
+    to: return new Uint8Array(store.buffer, store.storeBase, capacity).slice();
+SAVE-5:
+  - file: src/plugins/snapshots/resume.ts
+    from: |2-
+       &&
+      		version !== LEGACY_ECS_SNAPSHOT_VERSION
+    to: ""
+  - file: src/plugins/snapshots/resume.ts
+    from: "\tconst legacy = version === LEGACY_ECS_SNAPSHOT_VERSION;"
+    to: "\tconst legacy = false;"
+  - file: src/plugins/snapshots/resume.ts
+    from: |
+      		version !== EVENTLESS_ECS_SNAPSHOT_VERSION &&
+    to: ""
+  - file: src/plugins/snapshots/dense_rows.ts
+    from: "generations[index] < 0 ? ~generations[index] : generations[index]"
+    to: ~generations[index]
+  - file: src/plugins/snapshots/resume.ts
+    from: export const WORLD_SNAPSHOT_MAGIC = 0x30535257;
+    to: export const WORLD_SNAPSHOT_MAGIC = 0x31535257;
+  - file: src/plugins/snapshots/resume.ts
+    from: "const header = legacy ? legacyHeader : U32 * (hasEvents ? 8 : ordered ? 7 : 6);"
+    to: "const header = legacy ? legacyHeader : U32 * (ordered ? 8 : 6);"
+  - file: src/plugins/snapshots/resume.ts
+    from: "const storageLen = legacy ? 0 : view.getUint32(20, true);"
+    to: const storageLen = view.getUint32(20, true);
+  - file: src/plugins/snapshots/resume.ts
+    from: "U32 * (hasEvents ? 8 : ordered ? 7 : 6)"
+    to: "U32 * (hasEvents ? 9 : ordered ? 7 : 6)"
+  - file: src/core/ecs/snapshot.ts
+    from: export const ECS_SNAPSHOT_VERSION = 7;
+    to: export const ECS_SNAPSHOT_VERSION = 6;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: parseHostState(sections.host, sections.hasClock, sections.hasSteps)
+    to: parseHostState(sections.host)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: parseHostState(sections.host, sections.hasClock, sections.hasSteps)
+    to: parseHostState(sections.host, sections.hasClock)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "sections.events === null ? null : parseSavedEvents(sections.events, sections.hasSteps)"
+    to: parseSavedEvents(sections.events ?? new Uint8Array(0), sections.hasSteps)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: parseSavedEvents(sections.events, sections.hasSteps)
+    to: parseSavedEvents(sections.events)
+  - file: src/plugins/snapshots/resume.ts
+    from: |
+      		version !== ROOMY_ECS_SNAPSHOT_VERSION &&
+    to: ""
+SAVE-6:
+  - file: src/core/store/pack.ts
+    from: "({ ...desc, rowCapacity: desc.rowCount })"
+    to: ({ ...desc })
+  - file: src/core/store/pack.ts
+    from: |
+      		bindingsRegionBytes: 0,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: |
+      		layoutFloor: 0,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: desc.rowCount * stride
+    to: (desc.rowCount - 1) * stride
+  - file: src/core/store/pack.ts
+    from: |
+      		storeBase,
+    to: ""
+  - file: src/core/store/pack.ts
+    from: storeRegionBytes(source).forEach((bytes, i) => regions[i].set(bytes));
+    to: ""

@@ -59,8 +59,7 @@ function rowTyping(): void {
 
 function sparseIsRefused(): void {
 	const world = ECS.create({ plugins: [solid()] });
-	// @ts-expect-error. A sparse definition is a number at run time, the wrong
-	// shape for a cursor and for the dense change feed.
+	// @ts-expect-error. A sparse component is outside the dense change feed.
 	void world.solid.component(Cool, (row) => row.field("v"));
 	// @ts-expect-error, same refusal on the field-list entry point
 	void world.solid.fields(Cool, ["v"]);

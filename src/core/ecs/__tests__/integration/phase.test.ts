@@ -62,6 +62,7 @@ function thrown(fn: () => unknown): ECSError {
 }
 
 describe("a phase a plugin adds", () => {
+	// contract: PHASE-1
 	it("runs between the two built-ins it names, whatever order the app registers in", () => {
 		const order: string[] = [];
 		const world = ECS.create({ plugins: [physics(order)] });
@@ -104,6 +105,7 @@ describe("a phase a plugin adds", () => {
 		expect(order).toEqual(["integrate", "second"]);
 	});
 
+	// contract: PHASE-1
 	it("runs at the tail of its loop when it names no neighbour", () => {
 		const order: string[] = [];
 		const world = new ECS();
@@ -120,6 +122,47 @@ describe("a phase a plugin adds", () => {
 		order.length = 0;
 		world.update(1 / 60);
 		expect(order).toEqual(["post", "tail"]);
+	});
+
+	// contract: PHASE-2
+	it("keeps the built-in phases in order, whichever of them it must run before", () => {
+		const startup = [SCHEDULE.PRE_STARTUP, SCHEDULE.STARTUP, SCHEDULE.POST_STARTUP];
+		const update = [SCHEDULE.PRE_UPDATE, SCHEDULE.UPDATE, SCHEDULE.POST_UPDATE];
+		for (const [loop, builtIns] of [["startup", startup] as const, ["update", update] as const]) {
+			for (const next of builtIns) {
+				const order: string[] = [];
+				const world = new ECS();
+				const log = (name: string) =>
+					world.registerSystem({ reads: [], writes: [], fn: () => order.push(name) });
+				world.addSystems(world.addPhase("new", { loop, before: [next] }), log("new"));
+				for (const phase of builtIns) world.addSystems(phase, log(phase));
+				world.startup();
+				world.update(1 / 60);
+				const expected: string[] = [...builtIns];
+				expected.splice(builtIns.indexOf(next), 0, "new");
+				expect(order).toEqual(expected);
+			}
+		}
+	});
+
+	// contract: PHASE-3
+	it("takes no order from a phase of another loop", () => {
+		const order: string[] = [];
+		const world = new ECS();
+		const log = (name: string) =>
+			world.registerSystem({ reads: [], writes: [], fn: () => order.push(name) });
+		const other = world.addPhase("other", {
+			loop: "update",
+			before: [SCHEDULE.STARTUP],
+			after: [SCHEDULE.FIXED_UPDATE]
+		});
+		world.addSystems(other, log("other"));
+		world.addSystems(SCHEDULE.STARTUP, log("startup"));
+		world.addSystems(SCHEDULE.POST_UPDATE, log("post"));
+		world.addSystems(SCHEDULE.FIXED_UPDATE, log("fixed"));
+		world.startup();
+		world.update(0);
+		expect(order).toEqual(["startup", "post", "other"]);
 	});
 
 	it("runs once per startup when its loop is startup, and never on an update", () => {
@@ -155,6 +198,7 @@ describe("a phase a plugin adds", () => {
 		expect(order).toEqual(["step", "step"]);
 	});
 
+	// contract: PHASE-5
 	it("leaves the fixed accumulator asleep while its fixed phase holds no system", () => {
 		const world = new ECS({ fixedTimestep: 1 / 60 });
 		// An empty fixed phase is a phase, not a system. The world asks whether
@@ -192,6 +236,7 @@ describe("a phase a plugin adds", () => {
 });
 
 describe("a phase the world does not own", () => {
+	// contract: PHASE-4
 	it("refuses a handle another world made", () => {
 		const a = new ECS();
 		const b = new ECS();

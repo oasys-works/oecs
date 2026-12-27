@@ -1,7 +1,7 @@
 // ChangedQuery is composable.
 //
 // `q.changed(...)` used to return a terminal `ChangedQuery` exposing only
-// `forEach`, so refining after it (`q.changed(Pos).not(Dead)`) was
+// `forEachArchetype`, so refining after it (`q.changed(Pos).not(Dead)`) was
 // impossible. You had to remember to refine before
 // (`q.not(Dead).changed(Pos)`). ChangedQuery now mirrors the dense query
 // verbs `and`, `not`, `or` and `optional`. Each refines the underlying
@@ -54,10 +54,10 @@ describe("ChangedQuery composition", () => {
 		const detector = world.registerSystem({
 			...openAccess([Pos, Vel, Dead]),
 			fn() {
-				dq.changed(Pos).forEach(() => base++);
+				dq.changed(Pos).forEachArchetype(() => base++);
 				dq.changed(Pos)
 					.not(Dead)
-					.forEach(() => filtered++);
+					.forEachArchetype(() => filtered++);
 			}
 		});
 
@@ -69,6 +69,7 @@ describe("ChangedQuery composition", () => {
 		expect(filtered).toBe(1); // .not(Dead) drops the {Pos,Vel,Dead} archetype
 	});
 
+	// contract: QUERY-5
 	it("composing after changed() equals refining before it (order-independent)", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x"] as const);
@@ -92,10 +93,10 @@ describe("ChangedQuery composition", () => {
 			fn() {
 				dq.changed(Pos)
 					.not(Dead)
-					.forEach(() => after++); // refine AFTER changed()
+					.forEachArchetype(() => after++); // refine AFTER changed()
 				dq.not(Dead)
 					.changed(Pos)
-					.forEach(() => before++); // refine BEFORE changed()
+					.forEachArchetype(() => before++); // refine BEFORE changed()
 			}
 		});
 
@@ -105,6 +106,42 @@ describe("ChangedQuery composition", () => {
 
 		expect(after).toBe(before);
 		expect(after).toBe(1);
+	});
+
+	// contract: QUERY-5
+	it("a verb after changed() does not change which components are watched", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x"] as const);
+		const Vel = world.registerComponent(["vx"] as const);
+		const Dead = world.registerTag();
+		world.spawnBundle(Pos({ x: 0 }), Vel({ vx: 0 }));
+		const q = world.query(Pos);
+		const all = world.query(Vel);
+		const writer = world.registerSystem({
+			...openAccess([Vel]),
+			fn() {
+				for (const arch of all.nonEmptyArchs()) arch.getColumnMut(Vel, "vx", world.getChangeTick());
+			}
+		});
+		let hits: string[] = [];
+		const detector = world.registerSystem({
+			...openAccess([Pos, Vel, Dead]),
+			fn() {
+				hits = [];
+				const changed = q.changed(Pos);
+				changed.and(Vel).forEachArchetype(() => void hits.push("and"));
+				changed.not(Dead).forEachArchetype(() => void hits.push("not"));
+				changed.or(Vel).forEachArchetype(() => void hits.push("or"));
+				changed.optional(Vel).forEachArchetype(() => void hits.push("optional"));
+				all.changed(Vel).forEachArchetype(() => void hits.push("control"));
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, writer, { system: detector, ordering: { after: [writer] } });
+		world.startup();
+		world.update(1 / 60);
+		expect(hits.length).toBe(5);
+		world.update(1 / 60);
+		expect(hits).toEqual(["control"]);
 	});
 
 	it(".and() after .changed() narrows the matched set", () => {
@@ -125,10 +162,10 @@ describe("ChangedQuery composition", () => {
 		const detector = world.registerSystem({
 			...openAccess([Pos, Vel]),
 			fn() {
-				dq.changed(Pos).forEach(() => base++);
+				dq.changed(Pos).forEachArchetype(() => base++);
 				dq.changed(Pos)
 					.and(Vel)
-					.forEach(() => narrowed++);
+					.forEachArchetype(() => narrowed++);
 			}
 		});
 
@@ -162,10 +199,10 @@ describe("ChangedQuery composition", () => {
 		const detector = world.registerSystem({
 			...openAccess([Pos, Vel, Tag]),
 			fn() {
-				dq.changed(Pos).forEach(() => base++);
+				dq.changed(Pos).forEachArchetype(() => base++);
 				dq.changed(Pos)
 					.or(Vel, Tag)
-					.forEach(() => any++);
+					.forEachArchetype(() => any++);
 			}
 		});
 
@@ -194,10 +231,10 @@ describe("ChangedQuery composition", () => {
 			fn() {
 				// `getOptionalColumnRead` throws in __DEV__ unless `.optional(Vel)`
 				// declared it, so reaching it without throwing proves the optional
-				// scope carried through the composed ChangedQuery's forEach.
+				// scope carried through the composed ChangedQuery's forEachArchetype.
 				dq.changed(Pos)
 					.optional(Vel)
-					.forEach((arch: ArchetypeView) => {
+					.forEachArchetype((arch: ArchetypeView) => {
 						const vx = arch.getOptionalColumnRead(Vel, "vx");
 						if (vx !== undefined) sawVel += vx[0];
 					});

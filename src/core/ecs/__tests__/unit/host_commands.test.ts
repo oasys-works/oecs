@@ -19,7 +19,7 @@ import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import { ECS_ERROR, ECSError } from "../../utils/error";
 import {
-	installHostCommandSeam,
+	installHostCommands,
 	spawnEntry,
 	HostCommandDispatcher,
 	HOST_COMMAND_PAYLOAD_BYTES,
@@ -39,11 +39,12 @@ function makeWorld(): { world: ECS; Cell: CellDef; commands: HostCommandQueue } 
 	const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 	// Install before startup so the apply system is head-of-phase and the
 	// PRE_STARTUP drain exists.
-	const commands = installHostCommandSeam(world);
+	const commands = installHostCommands(world);
 	return { world, Cell, commands };
 }
 
 describe("host command seam, enqueue defers", () => {
+	// contract: COMMAND-1
 	it("enqueue mutates nothing until the schedule head drains", () => {
 		const { world, Cell, commands } = makeWorld();
 		world.startup();
@@ -57,6 +58,19 @@ describe("host command seam, enqueue defers", () => {
 		// Drained at PRE_UPDATE head, applied at the flush.
 		expect(commands.pendingCount).toBe(0);
 		expect(world.query(Cell).entityCount).toBe(1);
+	});
+});
+
+describe("host command seam, the order", () => {
+	// contract: ACCESS-2, COMMAND-1
+	it("applies the commands in the order of the queue", () => {
+		const { world, Cell, commands } = makeWorld();
+		world.startup();
+		const e = world.spawnBundle(Cell({ x: 0, heat: 0 }));
+		commands.setField(e, Cell, "x", 1).setField(e, Cell, "x", 2);
+		commands.setField(e, Cell, "x", 3);
+		world.update(1 / 60);
+		expect(world.getField(e, Cell, "x")).toBe(3);
 	});
 });
 
@@ -207,7 +221,7 @@ function makeRingWorld(): {
 	const ring = new HostCommandDispatcher()
 		.onCommand(OP_SET, ringSetFieldCodec(Cell, "x"))
 		.onCommand(OP_DESPAWN, ringDespawnCodec());
-	const commands = installHostCommandSeam(world, { ring });
+	const commands = installHostCommands(world, { ring });
 	return { world, Cell, commands };
 }
 
@@ -218,6 +232,7 @@ function pushRing(world: ECS, op: number, payload: Uint8Array): void {
 }
 
 describe("host command ring codec, golden bytes", () => {
+	// contract: COMMAND-14
 	it("ringSetField packs id as u32 + value as f64 within the 15-byte payload", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
@@ -250,6 +265,7 @@ describe("host command ring codec, golden bytes", () => {
 		]);
 	});
 
+	// contract: COMMAND-14
 	it("round-trips id + value through encode → decode", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
@@ -316,6 +332,7 @@ describe("host command seam, two transports, one apply dispatch", () => {
 		expect(world.query(Cell).entityCount).toBe(0);
 	});
 
+	// contract: STORE-26
 	it("the dispatcher skips unbound opcodes (read head still advances)", () => {
 		const { world, Cell, commands } = makeRingWorld();
 		world.startup();
@@ -344,6 +361,7 @@ describe("host command seam, two transports, one apply dispatch", () => {
 });
 
 describe("host command dispatcher, opcode validation", () => {
+	// contract: RING-1
 	it("rejects opCode 0 (reserved empty-slot marker) and out-of-u8 codes", () => {
 		const d = new HostCommandDispatcher();
 		expect(() => d.on(0, () => {})).toThrow();
@@ -392,17 +410,18 @@ describe("host command seam, recorder cannot drain on FIXED_UPDATE", () => {
 	// silently logging the wrong dt.
 	const recorder = { openTick: () => {}, record: () => {} };
 
+	// contract: COMMAND-15
 	it("rejects installing a recorder on SCHEDULE.FIXED_UPDATE", () => {
 		const world = new ECS({ deterministic: true });
 		expect(() =>
-			installHostCommandSeam(world, { recorder, schedules: [SCHEDULE.FIXED_UPDATE] })
+			installHostCommands(world, { recorder, schedules: [SCHEDULE.FIXED_UPDATE] })
 		).toThrow(/FIXED_UPDATE/);
 	});
 
 	it("accepts a recorder on a variable-update phase (PRE_UPDATE)", () => {
 		const world = new ECS({ deterministic: true });
 		expect(() =>
-			installHostCommandSeam(world, { recorder, schedules: [SCHEDULE.PRE_UPDATE] })
+			installHostCommands(world, { recorder, schedules: [SCHEDULE.PRE_UPDATE] })
 		).not.toThrow();
 	});
 });
@@ -421,7 +440,7 @@ describe("host command seam, a phase from addPhase", () => {
 			after: [SCHEDULE.PRE_UPDATE],
 			before: [SCHEDULE.UPDATE]
 		});
-		const commands = installHostCommandSeam(world, { schedules: [drainPhase] });
+		const commands = installHostCommands(world, { schedules: [drainPhase] });
 		const entity = world.spawn();
 		world.addComponent(entity, Cell, { x: 1, heat: 0 });
 
@@ -448,12 +467,13 @@ describe("host command seam, a phase from addPhase", () => {
 		expect(seen).toEqual([1, 7]);
 	});
 
+	// contract: COMMAND-15
 	it("refuses a recorder on a phase the caller added to the fixed loop", () => {
 		const world = new ECS({ deterministic: true });
 		const recorder = { openTick: () => {}, record: () => {} };
 		const physics = world.addPhase("physics_apply", { loop: "fixed" });
 		try {
-			installHostCommandSeam(world, { recorder, schedules: [physics] });
+			installHostCommands(world, { recorder, schedules: [physics] });
 			expect.fail("should have thrown");
 		} catch (e) {
 			expect(e).toBeInstanceOf(ECSError);
@@ -466,6 +486,6 @@ describe("host command seam, a phase from addPhase", () => {
 		const world = new ECS({ deterministic: true });
 		const recorder = { openTick: () => {}, record: () => {} };
 		const late = world.addPhase("late_apply", { loop: "update" });
-		expect(() => installHostCommandSeam(world, { recorder, schedules: [late] })).not.toThrow();
+		expect(() => installHostCommands(world, { recorder, schedules: [late] })).not.toThrow();
 	});
 });

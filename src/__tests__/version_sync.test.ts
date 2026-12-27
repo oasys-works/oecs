@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { VERSION } from "../version";
 
 describe("VERSION export", () => {
+	// contract: PACKAGE-9
 	it("matches package.json and jsr.json", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 		const jsr = JSON.parse(readFileSync(new URL("../../jsr.json", import.meta.url), "utf8"));

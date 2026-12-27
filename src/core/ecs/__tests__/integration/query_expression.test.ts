@@ -15,6 +15,8 @@
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { and, or, not } from "../../query_terms";
+import { ECS_ERROR } from "../../utils/error";
+import { DEV } from "../../../../dev_flag";
 
 function world(): ReturnType<typeof ECS.create> {
 	return ECS.create();
@@ -61,6 +63,7 @@ describe("archetype expression combinators", () => {
 		expect(collect(w.query(Tag).where(or(A, B)))).toEqual([ab, justA, justB].sort((x, y) => x - y));
 	});
 
+	// contract: QUERY-13
 	it("not drops an archetype that holds any operand", () => {
 		const { w, A, B, Tag } = fixture();
 		w.spawnBundle(Tag, A, B);
@@ -122,6 +125,7 @@ describe("archetype expression combinators", () => {
 		expect(collect(w.query(Tag).where(not(Hidden))).length).toBe(1);
 	});
 
+	// contract: QUERY-5
 	it("composes with and, not, or and optional, in either order", () => {
 		const { w, A, B, C, Tag } = fixture();
 		const Dead = w.registerComponent({ v: "i32" }, { name: "Dead" });
@@ -162,6 +166,7 @@ describe("archetype expression combinators", () => {
 		expect(not(A).name).toBe("not(A)");
 	});
 
+	// contract: QUERY-14
 	it("takes the identity of its algebra on an empty operand list", () => {
 		const { w, A, Tag } = fixture();
 		const a = w.spawnBundle(Tag, A);
@@ -172,5 +177,35 @@ describe("archetype expression combinators", () => {
 		expect(collect(w.query(Tag).where(and()))).toEqual([a, bare].sort((x, y) => x - y));
 		expect(collect(w.query(Tag).where(not()))).toEqual([a, bare].sort((x, y) => x - y));
 		expect(collect(w.query(Tag).where(or()))).toEqual([]);
+	});
+
+	// contract: QUERY-19
+	it.runIf(DEV)("refuses a sparse component, at any depth", () => {
+		const { w, A } = fixture();
+		const S = w.registerComponent({ v: "i32" }, { name: "S", storage: "sparse" });
+		for (const build of [
+			() => and(S),
+			() => or(A, S),
+			() => not(S),
+			() => or(and(A, S), A),
+			() => not(or(S))
+		])
+			expect(build).toThrow(
+				expect.objectContaining({
+					category: ECS_ERROR.SPARSE_QUERY_DENSE_PATH,
+					message: expect.stringContaining("sparse component 0 has no archetype columns")
+				})
+			);
+	});
+
+	it("control: a sparse component works as a term of the query beside an expression", () => {
+		const { w, A, B, Tag } = fixture();
+		const S = w.registerComponent({ v: "i32" }, { name: "S", storage: "sparse" });
+		const plain = w.spawnBundle(Tag, A);
+		const both = w.spawnBundle(Tag, A, S({ v: 1 }));
+		w.spawnBundle(Tag, S({ v: 1 }));
+		const q = w.query(Tag).where(or(A, B));
+		expect(collect(q.not(S))).toEqual([plain]);
+		expect(collect(q.and(S))).toEqual([both]);
 	});
 });

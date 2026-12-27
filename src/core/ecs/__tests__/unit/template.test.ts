@@ -67,6 +67,7 @@ describe("template and direct spawn", () => {
 		expect(ecs.getField(e, Health, "max")).toBe(100); // default
 	});
 
+	// contract: SPAWN-1
 	it("throws (dev) when overriding an ambiguous field name", () => {
 		const { ecs, AttackRange, EngageRange } = setup();
 		const p = ecs.template(AttackRange({ range: 5 }), EngageRange({ range: 7 }));
@@ -78,6 +79,7 @@ describe("template and direct spawn", () => {
 		expect(() => ecs.spawn(p, { range: 9 })).toThrow(/ambiguous/);
 	});
 
+	// contract: SPAWN-1
 	it("throws (dev) when overriding an unknown field name", () => {
 		const { ecs, Position } = setup();
 		const p = ecs.template(Position({ x: 0, y: 0 }));
@@ -114,6 +116,7 @@ describe("template and direct spawn", () => {
 		}
 	});
 
+	// contract: ROW-2
 	it("spawnMany overrides take the per-row path when the target holds disabled rows", () => {
 		const { ecs, Position } = setup();
 		const p = ecs.template(Position({ x: 1, y: 2 }));
@@ -170,5 +173,42 @@ describe("template and direct spawn", () => {
 		ecs.addComponent(e, Health, { current: 0, max: 0 });
 		expect(spy.mock.calls.length).toBe(2); // 2nd + 3rd add move; 1st is a bare append
 		spy.mockRestore();
+	});
+});
+
+describe("a template with a sparse component", () => {
+	const sparse = () => {
+		const ecs = new ECS();
+		const Pos = ecs.registerComponent({ x: "f64", y: "f64" });
+		const Cool = ecs.registerComponent({ a: "f64", b: "f64" }, { storage: "sparse" });
+		return { ecs, Pos, Cool };
+	};
+
+	// contract: COMP-1
+	it("fills each omitted field with 0", () => {
+		const { ecs, Pos, Cool } = sparse();
+		const e = ecs.spawn(ecs.template(Pos({ x: 1 } as never), Cool({ a: 2 } as never)));
+		expect([ecs.getField(e, Pos, "x"), ecs.getField(e, Pos, "y")]).toEqual([1, 0]);
+		expect([ecs.getField(e, Cool, "a"), ecs.getField(e, Cool, "b")]).toEqual([2, 0]);
+	});
+
+	// contract: SPAWN-2
+	it("keeps the value of the template for an override that is undefined", () => {
+		const { ecs, Cool } = sparse();
+		const e = ecs.spawn(ecs.template(Cool({ a: 1, b: 2 })), { a: 9, b: undefined } as never);
+		expect([ecs.getField(e, Cool, "a"), ecs.getField(e, Cool, "b")]).toEqual([9, 2]);
+	});
+
+	// contract: COMP-2
+	it("spawns nothing when an override throws", () => {
+		const { ecs, Cool } = sparse();
+		const bad = {
+			get a(): number {
+				throw new Error("no value");
+			}
+		};
+		const t = ecs.template(Cool({ a: 1, b: 2 }));
+		expect(() => ecs.spawn(t, bad as never)).toThrow("no value");
+		expect(ecs.entityCount).toBe(0);
 	});
 });

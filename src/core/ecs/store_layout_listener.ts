@@ -1,3 +1,9 @@
+/***
+ * Store layout listener. Hears each new layout of the shared store.
+ *
+ * `Store` calls it, and `compute_backend.ts` extends it.
+ ***/
+
 /**
  * StoreLayoutListener, receives notifications when the engine publishes
  * a new SAB layout. The engine calls `setLayout(headerOff)`:

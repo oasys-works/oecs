@@ -1,0 +1,902 @@
+DEFER-1:
+  - file: src/core/ecs/system_context.ts
+    from: this._store.addComponentDeferred(entityId, def, bundleValues(item));
+    to: this._store.addComponent(entityId, def, bundleValues(item));
+  - file: src/core/ecs/system_context.ts
+    from: this._store.addComponentDeferred(entityId, def, items[1] as Record<string, number>);
+    to: this._store.addComponent(entityId, def, items[1] as Record<string, number>);
+  - file: src/core/ecs/system_context.ts
+    from: this._store.removeComponentDeferred(entityId, def);
+    to: this._store.removeComponent(entityId, def);
+  - file: src/core/ecs/system_context.ts
+    from: this._store.destroyEntityDeferred(id);
+    to: this._store.destroyEntity(id);
+  - file: src/core/ecs/schedule.ts
+    from: |
+      		// contract: DEFER-1
+      		ctx.flush();
+    to: ""
+DEFER-2:
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      if (DEV) {
+      			store.trace?.commandQueued("spawn", e, null);
+    to: |-
+      store.flushStructural();
+      		if (DEV) {
+      			store.trace?.commandQueued("spawn", e, null);
+DEFER-3:
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      const adds = store.openAdds();
+      		let e: EntityID;
+    to: |-
+      const adds = store.openAdds();
+      		let e: EntityID = store.createEntity();
+  - file: src/core/ecs/system_context.ts
+    from: |
+      this._store.dropAdds(adds);
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.addLen = from;
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      const at = this._valueLen;
+      		const end = at + fields.length;
+      		if (end > this.values.length) this._growValues(end);
+      		const pool = this.values;
+      		this._valueLen = end;
+      		try {
+      			// contract: COMP-3
+      			if (DEV) enterValues();
+      			// contract: COMP-1, DEFER-8
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
+      			if (DEV) leaveValues();
+      		} catch (error) {
+      			if (DEV) leaveValues();
+      			if (this._valueLen === end) this._valueLen = at;
+      			// contract: COMP-1
+      			this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+      			return;
+      		}
+      		// contract: DEFER-3
+      		const i = this.addLen++;
+    to: "const i = this.addLen++;
+
+      \t\tthis.addIds[i] = id;
+
+      \t\tconst at = this._valueLen;
+
+      \t\tconst end = at + fields.length;
+
+      \t\tif (end > this.values.length) this._growValues(end);
+
+      \t\tconst pool = this.values;
+
+      \t\tthis._valueLen = end;
+
+      \t\ttry {
+
+      \t\t\t// contract: COMP-3
+
+      \t\t\tif (DEV) enterValues();
+
+      \t\t\t// contract: COMP-1, DEFER-8
+
+      \t\t\tfor (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
+
+      \t\t\tif (DEV) leaveValues();
+
+      \t\t} catch (error) {
+
+      \t\t\tif (DEV) leaveValues();
+
+      \t\t\tif (this._valueLen === end) this._valueLen = at;
+
+      \t\t\t// contract: COMP-1
+
+      \t\t\tthis.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+
+      \t\t\treturn;
+
+      \t\t}
+
+      \t\t// contract: DEFER-3
+
+      \t\t"
+DEFER-4:
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      			store.flushStructural();
+      			store.flushDestroys();
+    to: |-
+      			store.flushDestroys();
+      			store.flushStructural();
+DEFER-5:
+  - file: src/core/ecs/system_context.ts
+    from: this._store.addSparse(entityId, def, values[0] as Record<string, number> | undefined);
+    to: this._store.addComponentDeferred(entityId, def as unknown as ComponentDef, values[0] as Record<string, number>);
+DEFER-6:
+  - file: src/core/ecs/system_context.ts
+    from: 'typeof (items[1] as { def?: unknown }).def !== "function"'
+    to: "(items[1] as { def?: unknown }).def === undefined"
+DEFER-7:
+  - file: src/core/ecs/store.ts
+    from: add - 1 >= removeAt[i] ?
+    to: true ?
+  - file: src/core/ecs/store.ts
+    from: add - 1 >= removeAt[i] ?
+    to: false ?
+  - file: src/core/ecs/store.ts
+    from: this._settledAdds = null;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (settled === null || settled[i] !== 2) store.stampOverwrite
+    to: store.stampOverwrite
+  - file: src/core/ecs/store.ts
+    from: if (settled === null || settled[i] !== 2) this._noteWrite
+    to: this._noteWrite
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.removeAt[i] = this.addLen;
+    to: this.removeAt[i] = 0;
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      			// contract: DEFER-7
+      			if (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();
+    to: "\t\t\t// contract: DEFER-7\n\t\t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: "\t\t\t\t\t\tif (this.addLen > 0 && this.removeLen > 0) this._host.settleOrder();"
+    to: "\t\t\t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: const replaces = settled === null || settled[i] !== 2;
+    to: const replaces = true;
+DEFER-8:
+  - file: src/core/ecs/deferred_commands.ts
+    from: |
+      public queueAdd(
+      		id: EntityID,
+      		def: ComponentDef,
+      		fields: readonly string[],
+      		values: Readonly<Record<string, number>>
+      	): void {
+      		// contract: ENTITY-13
+      		if ((id | 0) !== id) return;
+      		const at = this._valueLen;
+      		const end = at + fields.length;
+      		if (end > this.values.length) this._growValues(end);
+      		const pool = this.values;
+      		this._valueLen = end;
+      		try {
+      			// contract: COMP-3
+      			if (DEV) enterValues();
+      			// contract: COMP-1, DEFER-8
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
+      			if (DEV) leaveValues();
+      		} catch (error) {
+      			if (DEV) leaveValues();
+      			if (this._valueLen === end) this._valueLen = at;
+      			// contract: COMP-1
+      			this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+      			return;
+      		}
+      		// contract: DEFER-3
+      		const i = this.addLen++;
+      		this.addIds[i] = id;
+      		this.addDefs[i] = def;
+      		this.addValues[i] = at;
+      	}
+
+      	private _growValues(length: number): void {
+      		const grown = new Float64Array(Math.max(64, length, this.values.length * 2));
+      		grown.set(this.values);
+      		this.values = grown;
+      	}
+
+      	// contract: DEFER-3
+      	public dropAdds(from: number): void {
+      		if (from >= this.addLen) return;
+      		this._valueLen = this.addValues[from];
+      		this.addLen = from;
+      	}
+
+      	public nameAdds(from: number, id: EntityID): void {
+      		for (let i = from; i < this.addLen; i++) this.addIds[i] = id;
+      	}
+
+      	public hasAdd(id: EntityID, def: ComponentDef): boolean {
+      		for (let i = 0; i < this.addLen; i++) {
+      			if (this.addIds[i] === id && this.addDefs[i].id === def.id) return true;
+      		}
+      		return false;
+      	}
+
+      	public queueRemove(id: EntityID, def: ComponentDef): void {
+      		// contract: ENTITY-13
+      		if ((id | 0) !== id) return;
+      		const i = this.removeLen++;
+      		this.removeIds[i] = id;
+      		this.removeDefs[i] = def;
+      		// contract: DEFER-7
+      		this.removeAt[i] = this.addLen;
+      	}
+
+      	public queueToggle(id: EntityID, disable: boolean): void {
+      		if ((id | 0) !== id) return;
+      		const i = this.toggleLen++;
+      		this.toggleIds[i] = id;
+      		this.toggleDisable[i] = disable;
+      	}
+
+      	public get destroyCount(): number {
+      		return this.destroyLen;
+      	}
+
+      	public get addRemoveCount(): number {
+      		return this.addLen + this.removeLen;
+      	}
+
+      	public get toggleCount(): number {
+      		return this.toggleLen;
+      	}
+
+      	public get pendingCount(): number {
+      		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+      	}
+
+      	public beginRun(): void {
+      		this.waiting = this.addLen + this.removeLen + this.destroyLen + this.toggleLen;
+      	}
+
+      	public clearAdds(): void {
+      		this.addLen = 0;
+      		this._valueLen = 0;
+      		// contract: PRIMITIVE-9
+      		if (this.addIds.length > MAX_KEPT_ENTRIES || this.values.length > MAX_KEPT_VALUES)
+      			this.values = NO_VALUES;
+      		release(this.addIds);
+      		release(this.addDefs);
+      		release(this.addValues);
+      	}
+
+      	public clearRemoves(): void {
+      		this.removeLen = 0;
+      		release(this.removeIds);
+      		release(this.removeDefs);
+      		release(this.removeAt);
+      	}
+
+      	public clearDestroys(): void {
+      		this.destroyLen = 0;
+      		release(this.destroyIds);
+      	}
+
+      	public clearToggles(): void {
+      		this.toggleLen = 0;
+      		release(this.toggleIds);
+      		release(this.toggleDisable);
+      	}
+
+      	public clearSpawns(): void {
+      		this.spawnLen = 0;
+      		release(this.spawnIds);
+      	}
+
+      	public clear(): void {
+      		this.clearAdds();
+      		this.clearRemoves();
+      		this.clearDestroys();
+      		this.clearToggles();
+      		this.clearSpawns();
+      	}
+
+      	// contract: DEFER-10
+      	public begin(): void {
+      		const mark = this._mark;
+      		mark.flushes = this._flushes;
+      		mark.adds = this.addLen;
+      		mark.values = this._valueLen;
+      		mark.removes = this.removeLen;
+      		mark.destroys = this.destroyLen;
+      		mark.toggles = this.toggleLen;
+      		mark.spawns = this.spawnLen;
+      	}
+
+      	// contract: DEFER-10
+      	public abandon(): void {
+      		const mark = this._mark;
+      		const flushed = mark.flushes !== this._flushes;
+      		const unfinished = this._host.unfinishedSpawns(flushed ? 0 : mark.spawns);
+      		if (flushed) {
+      			this.clear();
+      		} else {
+      			this.addLen = mark.adds;
+      			this._valueLen = mark.values;
+      			this.removeLen = mark.removes;
+      			this.destroyLen = mark.destroys;
+      			this.toggleLen = mark.toggles;
+      			this.spawnLen = mark.spawns;
+      		}
+      		for (let i = 0; i < unfinished.length; i++) this._host.destroyNow(unfinished[i]);
+      	}
+
+      	// contract: DEFER-15
+      	public save(): () => void {
+      		const { addLen, removeLen, destroyLen, toggleLen, spawnLen } = this;
+      		const values = this.values.slice(0, this._valueLen);
+      		const queues: [unknown[], number][] = [
+      			[this.addIds, addLen],
+      			[this.addDefs, addLen],
+      			[this.addValues, addLen],
+      			[this.removeIds, removeLen],
+      			[this.removeDefs, removeLen],
+      			[this.removeAt, removeLen],
+      			[this.destroyIds, destroyLen],
+      			[this.toggleIds, toggleLen],
+      			[this.toggleDisable, toggleLen],
+      			[this.spawnIds, spawnLen]
+      		];
+      		const saved = queues.map(([queue, length]) => queue.slice(0, length));
+      		return () => {
+      			this.clear();
+      			for (let q = 0; q < queues.length; q++) {
+      				const queue = queues[q][0];
+      				for (let i = 0; i < saved[q].length; i++) queue[i] = saved[q][i];
+      			}
+      			this.values = values;
+      			this._valueLen = values.length;
+      			this.addLen = addLen;
+      			this.removeLen = removeLen;
+      			this.destroyLen = destroyLen;
+      			this.toggleLen = toggleLen;
+      			this.spawnLen = spawnLen;
+      		};
+      	}
+
+      	public flushDestroys(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+      		try {
+      			this._host.applyDestroys();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+      			throw error;
+      		}
+      	}
+
+      	public flushStructural(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+      		// contract: DEFER-10
+      		this._flushes++;
+      		try {
+      			this._drain();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+      			throw error;
+      		}
+      	}
+
+      	// contract: DEFER-9
+      	private _recover(): void {
+      		const unfinished = this._host.unfinishedSpawns(0);
+      		this.clear();
+      		if (unfinished.length === 0) return;
+      		for (let i = 0; i < unfinished.length; i++) this.queueDestroy(unfinished[i]);
+      		try {
+      			this._drain();
+      			this._host.applyDestroys();
+      		} catch {
+      			this.clear();
+      		}
+      	}
+
+      	private _drain(): void {
+    to: |
+      private _late: (() => void)[] = [];
+      	public queueAdd(
+      		id: EntityID,
+      		def: ComponentDef,
+      		fields: readonly string[],
+      		values: Readonly<Record<string, number>>
+      	): void {
+      		// contract: ENTITY-13
+      		if ((id | 0) !== id) return;
+      		const at = this._valueLen;
+      		const end = at + fields.length;
+      		if (end > this.values.length) this._growValues(end);
+      		const pool = this.values;
+      		this._valueLen = end;
+      		try {
+      			// contract: COMP-3
+      			if (DEV) enterValues();
+      			// contract: COMP-1, DEFER-8
+      			for (let f = 0; f < fields.length; f++) pool[at + f] = fieldValue(values, fields[f]);
+      			if (DEV) leaveValues();
+      		} catch (error) {
+      			if (DEV) leaveValues();
+      			if (this._valueLen === end) this._valueLen = at;
+      			// contract: COMP-1
+      			this.queueAdd(id, def, fields, valuesAfterThrow(values, error));
+      			return;
+      		}
+      		// contract: DEFER-3
+      		const i = this.addLen++;
+      		this.addIds[i] = id;
+      		this.addDefs[i] = def;
+      		this.addValues[i] = at;
+      		this._late.push(() => {
+      			for (let f = 0; f < fields.length; f++) this.values[at + f] = fieldValue(values, fields[f]);
+      		});
+      	}
+
+      	private _growValues(length: number): void {
+      		const grown = new Float64Array(Math.max(64, length, this.values.length * 2));
+      		grown.set(this.values);
+      		this.values = grown;
+      	}
+
+      	// contract: DEFER-3
+      	public dropAdds(from: number): void {
+      		if (from >= this.addLen) return;
+      		this._valueLen = this.addValues[from];
+      		this.addLen = from;
+      	}
+
+      	public nameAdds(from: number, id: EntityID): void {
+      		for (let i = from; i < this.addLen; i++) this.addIds[i] = id;
+      	}
+
+      	public hasAdd(id: EntityID, def: ComponentDef): boolean {
+      		for (let i = 0; i < this.addLen; i++) {
+      			if (this.addIds[i] === id && this.addDefs[i].id === def.id) return true;
+      		}
+      		return false;
+      	}
+
+      	public queueRemove(id: EntityID, def: ComponentDef): void {
+      		// contract: ENTITY-13
+      		if ((id | 0) !== id) return;
+      		const i = this.removeLen++;
+      		this.removeIds[i] = id;
+      		this.removeDefs[i] = def;
+      		// contract: DEFER-7
+      		this.removeAt[i] = this.addLen;
+      	}
+
+      	public queueToggle(id: EntityID, disable: boolean): void {
+      		if ((id | 0) !== id) return;
+      		const i = this.toggleLen++;
+      		this.toggleIds[i] = id;
+      		this.toggleDisable[i] = disable;
+      	}
+
+      	public get destroyCount(): number {
+      		return this.destroyLen;
+      	}
+
+      	public get addRemoveCount(): number {
+      		return this.addLen + this.removeLen;
+      	}
+
+      	public get toggleCount(): number {
+      		return this.toggleLen;
+      	}
+
+      	public get pendingCount(): number {
+      		return this.addRemoveCount + this.destroyCount + this.toggleCount;
+      	}
+
+      	public beginRun(): void {
+      		this.waiting = this.addLen + this.removeLen + this.destroyLen + this.toggleLen;
+      	}
+
+      	public clearAdds(): void {
+      		this.addLen = 0;
+      		this._valueLen = 0;
+      		// contract: PRIMITIVE-9
+      		if (this.addIds.length > MAX_KEPT_ENTRIES || this.values.length > MAX_KEPT_VALUES)
+      			this.values = NO_VALUES;
+      		release(this.addIds);
+      		release(this.addDefs);
+      		release(this.addValues);
+      	}
+
+      	public clearRemoves(): void {
+      		this.removeLen = 0;
+      		release(this.removeIds);
+      		release(this.removeDefs);
+      		release(this.removeAt);
+      	}
+
+      	public clearDestroys(): void {
+      		this.destroyLen = 0;
+      		release(this.destroyIds);
+      	}
+
+      	public clearToggles(): void {
+      		this.toggleLen = 0;
+      		release(this.toggleIds);
+      		release(this.toggleDisable);
+      	}
+
+      	public clearSpawns(): void {
+      		this.spawnLen = 0;
+      		release(this.spawnIds);
+      	}
+
+      	public clear(): void {
+      		this.clearAdds();
+      		this.clearRemoves();
+      		this.clearDestroys();
+      		this.clearToggles();
+      		this.clearSpawns();
+      	}
+
+      	// contract: DEFER-10
+      	public begin(): void {
+      		const mark = this._mark;
+      		mark.flushes = this._flushes;
+      		mark.adds = this.addLen;
+      		mark.values = this._valueLen;
+      		mark.removes = this.removeLen;
+      		mark.destroys = this.destroyLen;
+      		mark.toggles = this.toggleLen;
+      		mark.spawns = this.spawnLen;
+      	}
+
+      	// contract: DEFER-10
+      	public abandon(): void {
+      		const mark = this._mark;
+      		const flushed = mark.flushes !== this._flushes;
+      		const unfinished = this._host.unfinishedSpawns(flushed ? 0 : mark.spawns);
+      		if (flushed) {
+      			this.clear();
+      		} else {
+      			this.addLen = mark.adds;
+      			this._valueLen = mark.values;
+      			this.removeLen = mark.removes;
+      			this.destroyLen = mark.destroys;
+      			this.toggleLen = mark.toggles;
+      			this.spawnLen = mark.spawns;
+      		}
+      		for (let i = 0; i < unfinished.length; i++) this._host.destroyNow(unfinished[i]);
+      	}
+
+      	// contract: DEFER-15
+      	public save(): () => void {
+      		const { addLen, removeLen, destroyLen, toggleLen, spawnLen } = this;
+      		const values = this.values.slice(0, this._valueLen);
+      		const queues: [unknown[], number][] = [
+      			[this.addIds, addLen],
+      			[this.addDefs, addLen],
+      			[this.addValues, addLen],
+      			[this.removeIds, removeLen],
+      			[this.removeDefs, removeLen],
+      			[this.removeAt, removeLen],
+      			[this.destroyIds, destroyLen],
+      			[this.toggleIds, toggleLen],
+      			[this.toggleDisable, toggleLen],
+      			[this.spawnIds, spawnLen]
+      		];
+      		const saved = queues.map(([queue, length]) => queue.slice(0, length));
+      		return () => {
+      			this.clear();
+      			for (let q = 0; q < queues.length; q++) {
+      				const queue = queues[q][0];
+      				for (let i = 0; i < saved[q].length; i++) queue[i] = saved[q][i];
+      			}
+      			this.values = values;
+      			this._valueLen = values.length;
+      			this.addLen = addLen;
+      			this.removeLen = removeLen;
+      			this.destroyLen = destroyLen;
+      			this.toggleLen = toggleLen;
+      			this.spawnLen = spawnLen;
+      		};
+      	}
+
+      	public flushDestroys(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+      		try {
+      			this._host.applyDestroys();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+      			throw error;
+      		}
+      	}
+
+      	public flushStructural(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+      		// contract: DEFER-10
+      		this._flushes++;
+      		try {
+      			this._drain();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+      			throw error;
+      		}
+      	}
+
+      	// contract: DEFER-9
+      	private _recover(): void {
+      		const unfinished = this._host.unfinishedSpawns(0);
+      		this.clear();
+      		if (unfinished.length === 0) return;
+      		for (let i = 0; i < unfinished.length; i++) this.queueDestroy(unfinished[i]);
+      		try {
+      			this._drain();
+      			this._host.applyDestroys();
+      		} catch {
+      			this.clear();
+      		}
+      	}
+
+      	private _drain(): void {
+      		for (const late of this._late.splice(0)) late();
+DEFER-9:
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      			this._host.applyDestroys();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+    to: "\t\t\tthis._host.applyDestroys();
+
+      \t\t} catch (error) {
+
+      \t\t\t// contract: DEFER-9
+
+      \t\t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      			this._drain();
+      		} catch (error) {
+      			// contract: DEFER-9
+      			this._recover();
+    to: "\t\t\tthis._drain();
+
+      \t\t} catch (error) {
+
+      \t\t\t// contract: DEFER-9
+
+      \t\t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: for (let i = 0; i < unfinished.length; i++) this.queueDestroy(unfinished[i]);
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      			// contract: DEFER-9
+      			if (this.spawnLen > 0) this.clearSpawns();
+    to: "\t\t\t// contract: DEFER-9\n\t\t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: "\t\t\t\t\t\tif (this.spawnLen > 0) this.clearSpawns();"
+    to: "\t\t\t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: this._deferred.queueSpawn(id);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "&& !this._holds(id, addDefs[i])"
+    to: "&& false"
+DEFER-10:
+  - file: src/core/ecs/ecs.ts
+    from: |
+      			if (!settled) this._store.abandonFrame();
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      		this._store.beginFrame();
+      		// contract: PHASE-9
+    to: "\t\t// contract: PHASE-9"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      		this._store.beginFrame();
+      		const events
+    to: "\t\tconst events"
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      				this._store.abandonFrame();
+      				if (events
+    to: "\t\t\t\tif (events"
+  - file: src/core/ecs/deferred_commands.ts
+    from: mark.adds = this.addLen;
+    to: mark.adds = 0;
+  - file: src/core/ecs/deferred_commands.ts
+    from: mark.values = this._valueLen;
+    to: mark.values = 0;
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.addLen = mark.adds;
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.destroyLen = mark.destroys;
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: for (let i = 0; i < unfinished.length; i++) this._host.destroyNow(unfinished[i]);
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: this._flushes++;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: this._deferred.queueSpawn(id);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (!done && this.isAlive(id)) out.push(id);
+    to: void done;
+DEFER-11:
+  - file: src/core/ecs/store.ts
+    from: if (nextId === eid && i + 1 < n) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (i + 1 < n && ids[i + 1] === eid) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: |-
+      		const arch = arrives ? this._moveAddRun(from, end, dense, eid, idx, src) : src;
+    to: |-
+      		for (let i = from; i < end; i++) {
+      			const def = addDefs[i];
+      			if (isSparseDef(def)) this._sparseStoreOf(def).setRowFrom(idx, values, addValues[i]);
+      		}
+      		const arch = arrives ? this._moveAddRun(from, end, dense, eid, idx, src) : src;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		const tgt = leaves ? this._removeRunTarget(left) : src;
+    to: |-
+      		for (let i = from; i < end; i++) {
+      			const def = removeDefs[i];
+      			if (isSparseDef(def)) this._sparseStoreOf(def).removeFrom(idx, eid);
+      		}
+      		const tgt = leaves ? this._removeRunTarget(left) : src;
+DEFER-12:
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      	public flushDestroys(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+    to: "\tpublic flushDestroys(): void {
+
+      \t\t// contract: DEFER-12
+
+      \t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      	public flushStructural(): void {
+      		// contract: DEFER-12
+      		if (this._flushing) return;
+    to: "\tpublic flushStructural(): void {
+
+      \t\t// contract: DEFER-12
+
+      \t\t"
+  - file: src/core/ecs/deferred_commands.ts
+    from: while (this.addLen > 0 || this.removeLen > 0 || this.destroyLen > 0 || this.toggleLen > 0)
+    to: while (rounds === 0)
+  - file: src/core/ecs/deferred_commands.ts
+    from: if (this.addLen > 0 || this.removeLen > 0) {
+    to: |-
+      if (this.destroyLen > 0) {
+      						this._host.applyDestroys();
+      					} else if (this.addLen > 0 || this.removeLen > 0) {
+  - file: src/core/ecs/deferred_commands.ts
+    from: "} else if (this.destroyLen > 0) {"
+    to: "} else if (this.destroyLen > 0 && this.toggleLen === 0) {"
+  - file: src/core/ecs/deferred_commands.ts
+    from: while (this.addLen > 0 || this.removeLen > 0 || this.destroyLen > 0 || this.toggleLen > 0)
+    to: while (rounds === 0 || (this.clear(), false))
+DEFER-13:
+  - file: src/core/ecs/deferred_commands.ts
+    from: if (++rounds > OBSERVER_MAX_ROUNDS) {
+    to: |-
+      if (++rounds > OBSERVER_MAX_ROUNDS) return;
+      				if (rounds < 0) {
+DEFER-14:
+  - file: src/core/ecs/store.ts
+    from: if (wasDisabled === nowDisabled) continue;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (!init.has(id)) init.set(id, this.isDisabled(id));
+    to: init.set(id, !dis[i]);
+DEFER-15:
+  - file: src/core/ecs/store.ts
+    from: |
+      			queues();
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: |
+      		return () => {
+      			this.clear();
+    to: |
+      		return () => {
+      			return;
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.values = values;
+    to: ""
+  - file: src/core/ecs/deferred_commands.ts
+    from: this.addLen = addLen;
+    to: ""
+DEFER-16:
+  - file: src/plugins/observers/observer_registry.ts
+    from: "\t\tthis._fault ??= { error };"
+    to: "\t\tthrow error;"
+  - file: src/core/ecs/deferred_commands.ts
+    from: |-
+      } catch (error) {
+      					fault = { error };
+      				}
+    to: |-
+      } finally {
+      				}
+  - file: src/core/ecs/deferred_commands.ts
+    from: fault ??= { error };
+    to: throw error;
+  - file: src/core/ecs/deferred_commands.ts
+    from: fault ??= { error };
+    to: fault = { error };
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._throwFault(outer);
+      	}
+
+      	// contract: OBSERVER-6
+      	private _closeRun
+    to: |-
+      	}
+
+      	// contract: OBSERVER-6
+      	private _closeRun
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._fault = null;
+      		return outer;
+    to: "\t\treturn outer;"
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      		this._faultCount = outer.count;
+    to: ""
+DEFER-17:
+  - file: src/core/ecs/store.ts
+    from: if (collecting) {
+    to: if (false) {
+DEFER-18:
+  - file: src/core/ecs/store.ts
+    from: const n = this._deferred.toggleLen;
+    to: const n = ids.length;
+  - file: src/core/ecs/store.ts
+    from: const n = this._deferred.addLen;
+    to: const n = ids.length;
+  - file: src/core/ecs/store.ts
+    from: const n = this._deferred.removeLen;
+    to: const n = ids.length;
+DEFER-19:
+  - file: src/core/ecs/store.ts
+    from: if (pending > 0) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: this._deferred.clear();
+    to: ""
+DEFER-20:
+  - file: src/core/ecs/store.ts
+    from: if (DEV) assertNoValueRead("addComponents");
+    to: if (DEV) assertNoValueRead("addComponents"); if (this._structuralObserverCount > 0) { for (const x of entries) this.addComponentDeferred(entityId, x.def, x.values as never); this.flushStructural(); this.flushDestroys(); return; }
+  - file: src/core/ecs/store.ts
+    from: |-
+      	public removeComponent(entityId: EntityID, def: ComponentDef): void {
+      		if (DEV) assertNoValueRead("removeComponent");
+    to: |-
+      	public removeComponent(entityId: EntityID, def: ComponentDef): void {
+      		if (DEV) assertNoValueRead("removeComponent"); if (this._structuralObserverCount > 0) { this.removeComponentDeferred(entityId, def); this.flushStructural(); this.flushDestroys(); return; }
+  - file: src/core/ecs/store.ts
+    from: if (DEV) assertNoValueRead("removeComponents");
+    to: if (DEV) assertNoValueRead("removeComponents"); if (this._structuralObserverCount > 0) { for (const x of defs) this.removeComponentDeferred(entityId, x); this.flushStructural(); this.flushDestroys(); return; }
+  - file: src/core/ecs/store.ts
+    from: if (DEV) assertNoValueRead("disable");
+    to: 'if (DEV) assertNoValueRead("disable"); const self = this as unknown as { told?: boolean }; if (!self.told && this._toggleObserverCount > 0) { self.told = true; this.disableEntityDeferred(id); this.flushStructural(); self.told = false; return; }'
+  - file: src/core/ecs/store.ts
+    from: if (DEV) assertNoValueRead("enable");
+    to: 'if (DEV) assertNoValueRead("enable"); const self = this as unknown as { told?: boolean }; if (!self.told && this._toggleObserverCount > 0) { self.told = true; this.enableEntityDeferred(id); this.flushStructural(); self.told = false; return; }'

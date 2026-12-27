@@ -5,6 +5,7 @@ import type { SystemContext } from "../../system_context";
 import { resourceKey } from "../../resource";
 import { ECS_ERROR, ECSError } from "../../utils/error";
 import { openAccess } from "../test_helpers";
+import { snapshots } from "../../../../plugins/snapshots";
 
 describe("Resource system", () => {
 	// ==== Resource key system ====
@@ -275,6 +276,64 @@ describe("Resource lifecycle, remove then re-insert", () => {
 		expect(() => world.update(0)).toThrow(ECSError);
 		// The resource survives, the undeclared write was rejected before the store mutated.
 		expect(world.resources.has(Res)).toBe(true);
+	});
+
+	// contract: ACCESS-1
+	it("a system that declares only resourceWrites may read the resource", () => {
+		const world = new ECS();
+		const Res = resourceKey<number>("Res");
+		world.resources.register(Res, 5);
+		const seen: number[] = [];
+		world.addSystems(
+			SCHEDULE.UPDATE,
+			world.registerSystem({
+				reads: [],
+				writes: [],
+				resourceWrites: [Res],
+				fn: (ctx) => void seen.push(ctx.getResource(Res))
+			})
+		);
+		world.startup();
+		world.update(0);
+		expect(seen).toEqual([5]);
+	});
+
+	// contract: ACCESS-9
+	it("ctx.hasResource needs no declaration", () => {
+		const world = new ECS();
+		const Res = resourceKey<number>("Res");
+		const seen: boolean[] = [];
+		world.addSystems(
+			SCHEDULE.UPDATE,
+			world.registerSystem({
+				reads: [],
+				writes: [],
+				fn: (ctx) => void seen.push(ctx.hasResource(Res))
+			})
+		);
+		world.startup();
+		world.update(0);
+		world.resources.register(Res, 5);
+		world.update(0);
+		expect(seen).toEqual([false, true]);
+	});
+
+	// contract: RESOURCE-1
+	it("a resource is not in the state hash and not in a save", () => {
+		const world = ECS.create({ deterministic: true, plugins: [snapshots()] });
+		const Pos = world.registerComponent({ x: "i32" });
+		const e = world.spawnBundle(Pos({ x: 1 }));
+		const Res = resourceKey<number>("Res");
+		world.resources.register(Res, 1);
+		const hash = world.snapshots.stateHash();
+		const save = world.snapshots.capture();
+		world.resources.set(Res, 2);
+		expect(world.snapshots.stateHash()).toBe(hash);
+		expect(Buffer.compare(world.snapshots.capture(), save)).toBe(0);
+		world.setField(e, Pos, "x", 3);
+		world.snapshots.restore(save);
+		expect(world.getField(e, Pos, "x")).toBe(1);
+		expect(world.resources.get(Res)).toBe(2);
 	});
 
 	it("remove then re-register across frames, a per-mode singleton lifecycle", () => {

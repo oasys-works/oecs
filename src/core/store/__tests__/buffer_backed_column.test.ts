@@ -107,6 +107,7 @@ describe("BufferBackedColumn", () => {
 		expect(col.length).toBe(2);
 	});
 
+	// contract: PRIMITIVE-11
 	it("reserve is a no-op within capacity, throws past it", () => {
 		const { col } = makeColumn(Int32Array, 4, 4);
 		expect(() => col.reserve(4)).not.toThrow();
@@ -190,6 +191,72 @@ describe("BufferBackedColumn", () => {
 		expect(col.getAt(0)).toBe(255);
 		expect(col.getAt(1)).toBe(0);
 		expect(col.getAt(2)).toBe(128);
+	});
+});
+
+describe("BufferBackedColumn limits", () => {
+	it("an overflow error names itself, the capacity and the length that was asked for", () => {
+		const { col } = makeColumn(Int32Array, 2, 4);
+		col.push(1);
+		col.push(2);
+		const overflow = { name: "StoreColumnOverflowError", capacity: 2 };
+		expect(() => col.push(3)).toThrow(expect.objectContaining({ ...overflow, requested: 3 }));
+		expect(() => col.reserve(7)).toThrow(expect.objectContaining({ ...overflow, requested: 7 }));
+	});
+
+	it("setLength moves the end of the valid data, up to the capacity", () => {
+		const { col } = makeColumn(Int32Array, 4, 4);
+		col.push(10);
+		col.push(20);
+		col.setLength(1);
+		expect(col.length).toBe(1);
+		expect([...col]).toEqual([10]);
+		col.setLength(4);
+		expect(Array.from(col.view())).toEqual([10, 20, 0, 0]);
+	});
+
+	// contract: PRIMITIVE-11
+	it("setLength past the capacity throws and keeps the length", () => {
+		const { col } = makeColumn(Int32Array, 4, 4);
+		col.push(10);
+		expect(() => col.setLength(5)).toThrow(expect.objectContaining({ capacity: 4, requested: 5 }));
+		expect(col.length).toBe(1);
+	});
+
+	it("refreshView takes a view that holds the valid data exactly", () => {
+		const { col } = makeColumn(Int32Array, 4, 4);
+		col.push(10);
+		col.push(20);
+		col.refreshView(new Int32Array([30, 40]));
+		expect(col.capacity).toBe(2);
+		expect([...col]).toEqual([30, 40]);
+	});
+
+	it("refreshView refuses a view that is too short for the valid data, and keeps the old one", () => {
+		const { col } = makeColumn(Int32Array, 4, 4);
+		col.push(10);
+		col.push(20);
+		expect(() => col.refreshView(new Int32Array(1))).toThrow(
+			expect.objectContaining({ capacity: 1, requested: 2 })
+		);
+		expect(col.capacity).toBe(4);
+		expect([...col]).toEqual([10, 20]);
+	});
+
+	it("bulkAppend writes the items that were asked for and nothing after them", () => {
+		const { col } = makeColumn(Int32Array, 8, 4);
+		col.push(7);
+		col.bulkAppend(new Int32Array([1, 2, 3, 4, 5, 6]), 2, 2);
+		expect(Array.from(col.buf)).toEqual([7, 3, 4, 0, 0, 0, 0, 0]);
+	});
+
+	it("bulkAppendValue and bulkAppendZeroes write nothing after their items", () => {
+		const { col } = makeColumn(Int32Array, 8, 4);
+		col.buf.fill(5);
+		col.push(7);
+		col.bulkAppendValue(9, 2);
+		col.bulkAppendZeroes(2);
+		expect(Array.from(col.buf)).toEqual([7, 9, 9, 0, 0, 5, 5, 5]);
 	});
 });
 

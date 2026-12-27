@@ -187,7 +187,7 @@ function integrateWorld(kernel: { js?: string; wasm?: WebAssembly.Module; export
 			query
 		},
 		fn: (_ctx: SystemContext, dt: number) => {
-			query.forEachChunk((cols, count) => {
+			query.forEachColumns((cols, count) => {
 				const p = cols.mut(Pos);
 				const v = cols.read(Vel);
 				integrateI32(p.x, p.y, v.vx, v.vy, 0, count, dt);
@@ -205,6 +205,7 @@ async function attach(world: ReturnType<typeof integrateWorld>, count: number) {
 }
 
 describe("a wasm kernel", () => {
+	// contract: WORKER-10
 	it("leaves the bytes a js kernel with the same body leaves", async () => {
 		const byJs = integrateWorld({ js: KERNELS_URL, export: "integrateI32" });
 		await attach(byJs, 4);

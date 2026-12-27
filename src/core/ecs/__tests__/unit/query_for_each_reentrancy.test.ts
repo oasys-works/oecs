@@ -1,10 +1,10 @@
 /**
- * `Query.forEach` re-entrancy must not corrupt the non-empty buffer.
+ * `Query.forEachArchetype` re-entrancy must not corrupt the non-empty buffer.
  *
- * `forEach`, `count` and `ChangedQuery.forEach` bind the array returned by
+ * `forEachArchetype`, `count` and `ChangedQuery.forEachArchetype` bind the array returned by
  * `Query.nonEmptyArchs()` once and walk it. Before the fix, `nonEmptyArchs()`
  * rebuilt that array *in place* (`dst.length = 0; …push`) whenever the query
- * dirty epoch advanced, so a nested `forEach` and `count` on the *same* Query,
+ * dirty epoch advanced, so a nested `forEachArchetype` and `count` on the *same* Query,
  * after an immediate-mode mutation that crosses a 0↔non-zero entity boundary
  * (which bumps the epoch), truncated the array the outer loop was mid-walking.
  * Result: a still-non-empty archetype gets skipped, or an archetype that was
@@ -27,6 +27,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
+import { or } from "../../query_terms";
 import { Store } from "../../store";
 import type { EntityID } from "../../entity";
 import type { ArchetypeView } from "../../archetype";
@@ -38,7 +39,8 @@ function getStore(world: ECS): Store {
 	return (world as unknown as { _store: Store })._store;
 }
 
-describe("Query.forEach re-entrancy", () => {
+describe("Query.forEachArchetype re-entrancy", () => {
+	// contract: QUERY-9
 	it("nested count() after a 1→0 crossing does not skip a still-non-empty archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
@@ -67,7 +69,7 @@ describe("Query.forEach re-entrancy", () => {
 		const order: ArchetypeView[] = [];
 		let mutated = false;
 
-		q.forEach((arch) => {
+		q.forEachArchetype((arch) => {
 			visited.add(arch);
 			order.push(arch);
 			if (!mutated) {
@@ -90,7 +92,8 @@ describe("Query.forEach re-entrancy", () => {
 		for (const a of startNonEmpty) expect(visited.has(a)).toBe(true);
 	});
 
-	it("nested forEach after a 0→non-zero crossing does not spuriously visit a freshly-filled archetype", () => {
+	// contract: QUERY-9
+	it("nested forEachArchetype after a 0→non-zero crossing does not spuriously visit a freshly-filled archetype", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(Position);
 		const A = world.registerComponent(Tag);
@@ -120,18 +123,18 @@ describe("Query.forEach re-entrancy", () => {
 		const order: ArchetypeView[] = [];
 		let mutated = false;
 
-		q.forEach((arch) => {
+		q.forEachArchetype((arch) => {
 			visited.add(arch);
 			order.push(arch);
 			if (!mutated) {
 				mutated = true;
 				// Fill the empty matching archetype (0→non-zero, bumps the
-				// epoch), then re-enter via a nested forEach on the same query.
+				// epoch), then re-enter via a nested forEachArchetype on the same query.
 				// Single transition (empty arch → [Pos, B]) so no row leaves the
 				// archetype this callback is standing in (see header NOTE).
 				const e2 = world.spawn();
 				world.addComponents(e2, Pos({ x: 2, y: 2 }), B({ v: 0 }));
-				q.forEach(() => {});
+				q.forEachArchetype(() => {});
 			}
 		});
 
@@ -165,7 +168,7 @@ describe("Query.forEach re-entrancy", () => {
 		const q = world.query(Pos);
 		let visits = 0;
 		let destroyed = false;
-		q.forEach((arch) => {
+		q.forEachArchetype((arch) => {
 			visits++;
 			if (!destroyed && arch.entityIds[0] === (e0 as number)) {
 				destroyed = true;
@@ -177,5 +180,28 @@ describe("Query.forEach re-entrancy", () => {
 		expect(visits).toBe(2); // both archetypes, visited once each
 		expect(destroyed).toBe(true);
 		expect(q.entityCount).toBe(2);
+	});
+
+	// contract: QUERY-9
+	it("a walk with a where() term keeps its archetypes through a nested walk", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(Position);
+		const A = world.registerComponent(Tag);
+		const B = world.registerComponent(Tag);
+		const pos = () => Pos({ x: 0, y: 0 });
+		world.spawnBundle(pos());
+		const leaves = world.spawnBundle(pos(), A({ v: 0 }));
+		world.spawnBundle(pos(), B({ v: 0 }));
+
+		const q = world.query(Pos).where(or(Pos));
+		const visited: ArchetypeView[] = [];
+		q.forEachArchetype((arch) => {
+			visited.push(arch);
+			if (visited.length > 1) return;
+			world.despawn(leaves);
+			q.forEachArchetype(() => {});
+		});
+		expect(visited.length).toBe(3);
+		expect(new Set(visited).size).toBe(3);
 	});
 });

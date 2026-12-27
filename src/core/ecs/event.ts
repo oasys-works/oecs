@@ -1,51 +1,24 @@
 /***
- * The event seam. The keys, the schema types, and what the world calls on an
- * event registry it did not build.
+ * The event seam. The keys and the schema types of events, and the interface that
+ * the world calls.
  *
- * The channel storage and the registry live in the events plugin. This file
- * holds what the core spells: `ctx.emit` and `ctx.readEvents` take an
- * `EventKey`, and `ECS.update` clears the channels at the tick tail.
- *
- * Events are fire-and-forget messages that systems emit within a frame
- * and other systems can read during the same frame.
- *
- * Events use SoA (Structure of Arrays) layout matching the component
- * pattern: each field is a separate number[] column, and a shared reader
- * object exposes named field arrays plus a length property.
- *
- * Signals are zero-field events. They carry no payload, only a count
- * of how many times they were emitted.
- *
- * Events are identified by module-scope EventKey symbols, analogous
- * to ResourceKey. The schema is a field → value-type record. A field's
- * value type may be a branded number (e.g. `EntityID`), so emitters and
- * readers round-trip the brand without casts. Register once, import the
- * key anywhere:
- *
- *   // definition (module scope)
- *   export const ContactEvent = eventKey<{ a: EntityID; b: EntityID }>("Contact");
- *
- *   // registration (plugin and setup)
- *   ecs.events.register(ContactEvent, ["a", "b"]);
- *
- *   // usage (system)
- *   ctx.emit(ContactEvent, { a: entityId, b: otherId });
- *   const hits = ctx.readEvents(ContactEvent);
- *   for (let i = 0; i < hits.length; i++) { ... }  // hits.a[i] is an EntityID
- *
+ * The events plugin in `src/plugins/events` implements `EventHooks` and holds the
+ * channels, with one list of numbers for each field of an event. `store.ts` holds
+ * the registry, and `ecs.ts` and `system_context.ts` call it. The saved shapes
+ * travel through `snapshot.ts`.
  ***/
 
+import type { EntityID, StoredEntity } from "./entity";
+import type { Heard, ReaderPosition } from "./heard";
 import { Brand, unsafeCast } from "../../type_primitives";
 import { DEV } from "../../dev_flag";
 import { ECSError, ECS_ERROR } from "./utils/error";
 
 export type EventID = Brand<number, "event_id">;
 
-// The fault is an `ECSError` and not an assertion. An assertion class extends a
-// second error base, and the events plugin ships in its own bundle, so that base
-// would be copied or bound. `ECSError` already resolves to the package root.
 export const asEventId = (value: number): EventID => {
 	if (DEV && !(Number.isInteger(value) && value >= 0)) {
+		// contract: ERROR-3
 		throw new ECSError(
 			ECS_ERROR.INVALID_EVENT_ID,
 			`event id must be an integer >= 0, got ${value}`
@@ -70,19 +43,22 @@ export type EventSchema = Readonly<Record<string, number>>;
  * requiring an index signature, so `interface`-declared schemas (which lack
  * the implicit index signature type literals get) are accepted too.
  */
-export type EventShape<S> = { readonly [K in keyof S]: number };
+// contract: EVENT-22
+export type EventShape<S> = {
+	readonly [K in keyof S]: K extends ReservedEventField ? ReservedEventFieldError : number;
+};
+
+// contract: EVENT-22
+export const RESERVED_EVENT_FIELDS = ["length", "__proto__"] as const;
+type ReservedEventField = (typeof RESERVED_EVENT_FIELDS)[number];
+type ReservedEventFieldError = "ERROR, an event field cannot have this name";
 
 /** Schema of a signal, a zero-field event. */
 export type EmptyEventSchema = Readonly<Record<never, number>>;
 
-// Phantom symbol for the field schema, never exists at runtime. The
-// function-typed slot makes `S` invariant (mirroring `ResourceKey`,
-// resource.ts): a def is used for both emits (contravariant in the payload)
-// and reads (covariant), so covariant erasure, `EventDef<{a; b}>` widening
-// to `EventDef<{a}>`, would let `emit` under-fill the channel's columns.
-// Erased positions must spell `EventDef<any>`.
 declare const __eventSchema: unique symbol;
 
+// contract: EVENT-23
 export type EventDef<S extends EventShape<S> = EventSchema> = EventID & {
 	readonly [__eventSchema]: (value: S) => S;
 };
@@ -91,7 +67,8 @@ export type EventDef<S extends EventShape<S> = EventSchema> = EventID & {
  * Reader view over an event channel's SoA columns. Columns are read-only
  * arrays typed per the event schema: consumers index them and read
  * `.length`. A field declared as a branded number (e.g. `EntityID`) reads
- * back branded, no cast at the consumer.
+ * back branded, no cast at the consumer. An `EntityID` field reads back as
+ * `StoredEntity`, because the entity can die before the read.
  *
  * The "cannot mutate the live channel through the reader" property is
  * **advisory**, the columns are the same live `number[]` objects the channel
@@ -100,59 +77,99 @@ export type EventDef<S extends EventShape<S> = EventSchema> = EventID & {
  */
 export type EventReader<S extends EventShape<S>> = {
 	readonly length: number;
-} & { readonly [K in keyof S]: ReadonlyArray<S[K]> };
+} & { readonly [K in keyof S]: ReadonlyArray<ReadField<S[K]>> };
 
-/** The event registry, as everything outside the plugin sees it.
- *
- * `Store.events` is public, so this is the whole crossing surface. The
- * plugin's class implements it, and the compiler holds the two in step.
- *
- * `SystemContext` resolves a key and emits or reads through this. `ECS.update`
- * clears the channels at the tick tail, and a `DEV` build samples the buffered
- * count either side of the observer drain. */
+// contract: ENTITY-18
+type ReadField<V> = V extends EntityID ? StoredEntity : V;
+
 export interface EventHooks {
-	/** Register a channel and take its def. The key form is what a caller
-	 * uses, and this is the anonymous one the key form builds on. */
 	register<S extends EventShape<S>>(fields: readonly (keyof S & string)[]): EventDef<S>;
-	/** Register a channel under a module-scope key. Throws on a repeat. */
 	registerByKey<S extends EventShape<S>>(
 		key: symbol,
 		fields: readonly (keyof S & string)[]
 	): EventDef<S>;
-	/** The def a key was registered under. Throws when it was not. */
 	defByKey(key: symbol): EventDef<any>;
 	hasKey(key: symbol): boolean;
 	emit(def: EventDef<any>, values: Record<string, number>): void;
 	emitSignal(def: EventDef<EmptyEventSchema>): void;
-	reader<S extends EventShape<S>>(def: EventDef<S>): EventReader<S>;
-	/** Drop every channel emitted to this tick. Runs once per `update()`. */
+	reader<S extends EventShape<S>>(def: EventDef<S>, since?: number): EventReader<S>;
+	checkMissed(def: EventDef<any>, since: number, system: EventReaderName): void;
+	beginUpdate(dt: number, steps: boolean): void;
+	beginStep(): void;
+	endStep(): void;
+	endUpdate(whole: boolean): void;
+	dropAfter(tick: number): void;
+	flushBegan(heard: Heard): void;
+	flushEnded(): void;
+	runEnded(heard: Heard, end: number, reader: ReaderPosition): void;
 	clear(): void;
-	/** `DEV` only. Events buffered across the dirty channels right now. */
 	devBufferedCount(): number;
+	capture(systems: readonly EventPosition[], observers: readonly EventPosition[]): SavedEvents;
+	restore(
+		saved: SavedEvents | null,
+		systems: readonly EventPosition[],
+		observers: readonly EventPosition[]
+	): boolean;
 }
 
-// =======================================================
-// Event keys, module-scope symbol handles for events
-// =======================================================
+export interface EventReaderName {
+	readonly id: number;
+	readonly name?: string;
+}
 
-// Function-typed slot ⇒ `S` is invariant, same rationale as `EventDef`
-// above: a key authorises both `emit` (contravariant) and `read` (covariant),
-// so one-sided variance is a payload-shape hole. Erased positions must spell
-// `EventKey<any>`.
+export interface EventPosition {
+	readonly key: string;
+	readonly tick: number;
+	readonly put: (tick: number) => void;
+}
+
+export interface SavedEventRows {
+	readonly columns: readonly (readonly number[])[];
+	readonly ticks: readonly number[];
+	readonly starts: readonly number[];
+	readonly count: number;
+}
+
+export interface SavedEventChannel {
+	readonly name: string;
+	readonly fields: readonly string[];
+	readonly rows: readonly SavedEventRows[];
+	readonly hostRead: number | null;
+	readonly hostStart: number | null;
+}
+
+export interface SavedEvents {
+	readonly ranks: number;
+	readonly whole: boolean;
+	readonly lastStep: number;
+	readonly floor: number;
+	readonly pausedAfter: number | null;
+	readonly channels: readonly SavedEventChannel[];
+	readonly systems: readonly SavedEventPosition[];
+	readonly observers: readonly SavedEventPosition[];
+}
+
+export interface SavedEventPosition {
+	readonly key: string;
+	readonly rank: number | null;
+	readonly unread: readonly SavedUnread[];
+}
+
+export interface SavedUnread {
+	readonly channel: number;
+	readonly spans: readonly number[];
+}
+
 declare const __eventKeySchema: unique symbol;
 
+// contract: EVENT-23
 export type EventKey<S extends EventShape<S> = EventSchema> = symbol & {
 	readonly [__eventKeySchema]: (value: S) => S;
 };
 
-// Distinguishes a signal key from a payload event key at the type layer, so
-// the no-payload `emit(key)` overload accepts only keys minted by
-// `signalKey`. The empty-record schema alone wouldn't be enough, every
-// payload schema is structurally assignable to `{}`, so without the extra
-// phantom a payload event would match the signal overload and emit with no
-// column pushes, desyncing `reader.length` from the columns.
 declare const __signalKey: unique symbol;
 
+// contract: EVENT-24
 export type SignalKey = EventKey<EmptyEventSchema> & {
 	readonly [__signalKey]: true;
 };
@@ -169,11 +186,14 @@ export type SignalKey = EventKey<EmptyEventSchema> & {
  * string index signature (erased or untyped keys) skips the check. There is no
  * finite key set to cover.
  */
+// contract: EVENT-22, EVENT-25
 export type EventFieldsCover<
 	S extends EventShape<S>,
 	F extends readonly (keyof S & string)[]
 > = string extends keyof S
-	? unknown
+	? Extract<F[number], ReservedEventField> extends never
+		? unknown
+		: readonly [ReservedEventFieldError]
 	: Exclude<keyof S & string, F[number]> extends never
 		? unknown
 		: readonly [`ERROR, missing event field: ${Exclude<keyof S & string, F[number]>}`];

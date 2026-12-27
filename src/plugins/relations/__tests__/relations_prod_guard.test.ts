@@ -114,6 +114,7 @@ export function run() {
 }
 
 describe("addRelation production endpoint-liveness guard", () => {
+	// contract: RELATION-13
 	it("linking a dead target no-ops and leaks no reverse entry (exclusive + multi)", async () => {
 		const out = await runProdHarness();
 

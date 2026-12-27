@@ -132,6 +132,7 @@ describe("extendColumnStore, happy path", () => {
 		expect(Array.from(f64)).toEqual([0, 0, 0, 0]);
 	});
 
+	// contract: STORE-16
 	it("preserves rows in existing archetypes when an `existing` rowCount is supplied", () => {
 		const old = createColumnStore([
 			spec(0, 4, [
@@ -204,6 +205,7 @@ describe("extendColumnStore, happy path", () => {
 		expect(inPlaceCalls).toBe(0);
 	});
 
+	// contract: STORE-9, STORE-10
 	it("keeps the used descriptor bytes correct across repeated in-place extends", () => {
 		// each in-place extend lands its descriptor after the previous ones. The
 		// count of used bytes is cached on the store and not summed each time, so
@@ -239,6 +241,7 @@ describe("extendColumnStore, happy path", () => {
 		}
 	});
 
+	// contract: STORE-16
 	it("leaves existing archetypes empty when no rowCount is supplied", () => {
 		const old = createColumnStore([
 			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])
@@ -300,6 +303,7 @@ describe("extendColumnStore, growable in-place fast path", () => {
 		expect(readStoreHeader(next.view).archetypeCount).toBe(2);
 	});
 
+	// contract: STORE-3
 	it("preserves existing column views verbatim across in-place extend", () => {
 		const alloc = growableSabAllocator(1024 * 1024);
 		const old = createColumnStore(
@@ -336,6 +340,25 @@ describe("extendColumnStore, growable in-place fast path", () => {
 		expect(f64After[1]).toBe(3.14);
 	});
 
+	// contract: STORE-25
+	it("also adds the new archetype to the store from before the call", () => {
+		const alloc = growableSabAllocator(1024 * 1024);
+		const old = createColumnStore(
+			[spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])],
+			alloc,
+			{ reservedDescriptorBytes: 4096 }
+		);
+		const { store: next } = extendColumnStore(
+			old,
+			{ newArchetypes: [spec(1, 4, [{ componentId: 2, fieldId: 0, typeTag: TYPE_TAG.i32 }])] },
+			alloc
+		);
+		expect(next.archetypes).toBe(old.archetypes);
+		expect([...old.archetypes.keys()]).toEqual([0, 1]);
+		expect([old.header.archetypeCount, next.header.archetypeCount]).toEqual([1, 2]);
+	});
+
+	// contract: STORE-12
 	it("keeps column view lengths fixed when the buffer below them grows", () => {
 		// The other half of the rule the `createView` doc states. The test above
 		// proves the view instance and its data survive an in-place extend. A
@@ -389,6 +412,7 @@ describe("extendColumnStore, growable in-place fast path", () => {
 		expect(Array.from(newView)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
 	});
 
+	// contract: STORE-4
 	it("bumps view_stamp and archetype_count even on the fast path", () => {
 		const alloc = growableSabAllocator(1024 * 1024);
 		const old = createColumnStore(
@@ -414,6 +438,7 @@ describe("extendColumnStore, growable in-place fast path", () => {
 		expect(headerAfter.archetypeCount).toBe(2);
 	});
 
+	// contract: STORE-14
 	it("falls back to realloc path when descriptor headroom is exhausted", () => {
 		// Reserve only enough for the initial archetype. The new one must
 		// trigger the slow path (which reallocates a fresh SAB from the
@@ -464,6 +489,7 @@ describe("extendColumnStore, descriptor headroom survives realloc", () => {
 		return used;
 	}
 
+	// contract: STORE-14
 	it("re-reserves headroom on realloc so the next extend is in-place again", () => {
 		const alloc = growableSabAllocator(1024 * 1024);
 		// Headroom for two extra single-col archetypes beyond the seed. The
@@ -549,6 +575,7 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 		expect(i32After[3]).toBe(13);
 	});
 
+	// contract: MEMORY-2
 	it("existing views survive a memory.grow triggered by the new archetype's tail allocation", () => {
 		// Pick a small initial memory so adding a wide new archetype forces
 		// `memory.grow()` and a fresh `memory.buffer` reference. The
@@ -565,10 +592,9 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 		const i32Before = old.archetypes.get(0)!.columns.get(columnKey(1, 0))!.view as Int32Array;
 		i32Before[2] = 42;
 
-		// Add a fat archetype: 1024 rows × 8 bytes and row × 4 columns = 32 KiB,
-		// big enough to force the WASM memory past its initial page on a
-		// freshly-allocated 64 KiB store.
-		const fat = spec(1, 1024, [
+		// Add a fat archetype: 4096 rows × 8 bytes and row × 4 columns = 128 KiB,
+		// more than the initial page holds.
+		const fat = spec(1, 4096, [
 			{ componentId: 2, fieldId: 0, typeTag: TYPE_TAG.f64 },
 			{ componentId: 2, fieldId: 1, typeTag: TYPE_TAG.f64 },
 			{ componentId: 2, fieldId: 2, typeTag: TYPE_TAG.f64 },
@@ -588,7 +614,7 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 		expect(i32After[2]).toBe(99);
 	});
 
-	it("new archetype's column view lands past the pre-grow tail and is zeroed", () => {
+	it("new archetype's column view lands behind the last column and is zeroed", () => {
 		const memory = new WebAssembly.Memory({ initial: 1, maximum: 64, shared: true });
 		const alloc = wasmMemoryAllocator(memory);
 		const old = createColumnStore(
@@ -596,14 +622,16 @@ describe("extendColumnStore, wasm-memory in-place fast path", () => {
 			alloc,
 			{ reservedDescriptorBytes: 4096 }
 		);
-		const tailBefore = old.buffer.byteLength;
+		const end = old.header.capacity;
+		new Uint8Array(old.buffer, end).fill(0xaa);
 		const { store: next } = extendColumnStore(
 			old,
 			{ newArchetypes: [spec(1, 8, [{ componentId: 2, fieldId: 0, typeTag: TYPE_TAG.i32 }])] },
 			alloc
 		);
 		const newCol = next.archetypes.get(1)!.columns.get(columnKey(2, 0))!;
-		expect(newCol.byteOff).toBeGreaterThanOrEqual(tailBefore);
+		expect(newCol.byteOff).toBe(end);
+		expect(next.buffer.byteLength).toBe(old.buffer.byteLength);
 		const newView = newCol.view as Int32Array;
 		expect(newView.length).toBe(8);
 		expect(Array.from(newView)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);

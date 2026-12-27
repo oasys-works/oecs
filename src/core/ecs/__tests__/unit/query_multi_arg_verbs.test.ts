@@ -40,6 +40,7 @@ function writer(
 }
 
 describe("Query.changed with more than one component", () => {
+	// contract: QUERY-15
 	it("visits an archetype once when any named component changed", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const A = world.registerComponent({ a: "f64" });
@@ -77,9 +78,9 @@ describe("Query.changed with more than one component", () => {
 				onlyA = 0;
 				onlyB = 0;
 				both = 0;
-				q.changed(A).forEach(() => onlyA++);
-				q.changed(B).forEach(() => onlyB++);
-				q.changed(A, B).forEach(() => both++);
+				q.changed(A).forEachArchetype(() => onlyA++);
+				q.changed(B).forEachArchetype(() => onlyB++);
+				q.changed(A, B).forEachArchetype(() => both++);
 			}
 		});
 
@@ -100,6 +101,26 @@ describe("Query.changed with more than one component", () => {
 		// report four.
 		expect(both).toBe(3);
 	});
+
+	// contract: QUERY-15
+	it.each([false, true])(
+		"each walk of changed(A, B) gives an archetype one time, includeDisabled %s",
+		(disabled) => {
+			const world = new ECS();
+			const A = world.registerComponent({ a: "f64" });
+			const B = world.registerComponent({ b: "f64" });
+			const Tag = world.registerTag();
+			world.spawnBundle(A({ a: 1 }), B({ b: 1 }));
+			world.spawnBundle(A({ a: 1 }), B({ b: 1 }), Tag);
+			const all = disabled ? world.query(A, B).includeDisabled() : world.query(A, B);
+			const q = all.changed(A, B);
+			let archetypes = 0;
+			let chunks = 0;
+			q.forEachArchetype(() => void archetypes++);
+			q.forEachColumns(() => void chunks++);
+			expect([archetypes, chunks]).toEqual([2, 2]);
+		}
+	);
 
 	it("caches the one-argument form and builds the many-argument form fresh", () => {
 		const world = ECS.create({ plugins: [relations()] });
@@ -150,11 +171,12 @@ describe("Query.notRelation with more than one relation", () => {
 });
 
 describe("Query.singleEntity on a query that is not dense-only", () => {
+	// contract: QUERY-6
 	it("walks the entities to count them, and throws on a count other than one", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Pos = world.registerComponent({ x: "f64" });
-		const Mark = world.registerSparseComponent({ v: "f64" });
-		const q = world.query(Pos).andSparse(Mark);
+		const Mark = world.registerComponent({ v: "f64" }, { storage: "sparse" });
+		const q = world.query(Pos).and(Mark);
 
 		// Zero matches: the walk counts nothing, and the dev guard throws.
 		let empty: unknown;
@@ -173,10 +195,10 @@ describe("Query.singleEntity on a query that is not dense-only", () => {
 		// `b` alone carries the sparse term, so the dense count is two and the
 		// walk count is one. Reading `entityCount` here would throw the
 		// dense-only guard instead of returning `b`.
-		world.addSparse(b, Mark, { v: 1 });
+		world.addComponent(b, Mark, { v: 1 });
 		expect(q.singleEntity()).toBe(b);
 
-		world.addSparse(a, Mark, { v: 1 });
+		world.addComponent(a, Mark, { v: 1 });
 		expect(() => q.singleEntity()).toThrow(/found 2/);
 	});
 });

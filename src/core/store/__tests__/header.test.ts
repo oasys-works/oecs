@@ -72,6 +72,7 @@ function toHex(bytes: Uint8Array): string {
 }
 
 describe("SAB header, locked binary layout", () => {
+	// contract: STORE-2
 	it("fixture writes to the golden byte sequence", () => {
 		const buf = new ArrayBuffer(STORE_HEADER_BYTES);
 		const view = new DataView(buf);
@@ -104,6 +105,7 @@ describe("SAB header, locked binary layout", () => {
 		expect(readStoreHeader(view)).toEqual(FIXTURE);
 	});
 
+	// contract: STORE-4
 	it("bumpViewStamp increments in place and returns the new value", () => {
 		const buf = new ArrayBuffer(STORE_HEADER_BYTES);
 		const view = new DataView(buf);
@@ -116,6 +118,7 @@ describe("SAB header, locked binary layout", () => {
 		expect(readStoreHeader(view).viewStamp).toBe(9);
 	});
 
+	// contract: STORE-4
 	it("bumpViewStamp wraps at u32 (mod 2^32)", () => {
 		const buf = new ArrayBuffer(STORE_HEADER_BYTES);
 		const view = new DataView(buf);
@@ -143,6 +146,7 @@ describe("SAB header, locked binary layout", () => {
 		expect(isValidStoreHeader(view)).toBe(false);
 	});
 
+	// contract: STORE-2
 	it("isValidStoreHeader rejects wrong ABI version", () => {
 		const buf = new ArrayBuffer(STORE_HEADER_BYTES);
 		const view = new DataView(buf);

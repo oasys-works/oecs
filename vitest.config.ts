@@ -16,9 +16,8 @@ export default defineConfig({
 		// gate has to count this tree and nothing else.
 		//
 		// `bench/` is deliberately out of this list. It is a local tool, and it is not
-		// a part of the package or of the gate. `bench/net-oracle/oracle.test.mjs` is a
-		// vitest file, so a person can run it by name, and this list keeps it out of
-		// `pnpm test`. `bench/net-oracle/README.md` gives the command.
+		// a part of the package. `bench/net-oracle/oracle.test.mjs` is a vitest file with
+		// a configuration of its own, which `pnpm verify` runs through `test:oracle`.
 		include: ["src/**/*.{test,spec}.?(c|m)[jt]s?(x)"],
 		alias: Object.fromEntries(
 			fs

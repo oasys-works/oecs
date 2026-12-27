@@ -51,6 +51,7 @@ describe("columnStoreBytesView", () => {
 		expect(snap.byteOffset).toBe(0);
 	});
 
+	// contract: SAVE-4
 	it("is zero-copy: SAB writes are visible through the snapshot view", () => {
 		const store = createColumnStore([
 			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])
@@ -223,6 +224,7 @@ describe("restoreColumnStore rejection", () => {
 		expect(() => restoreColumnStore(snap)).toThrow(/bad magic/);
 	});
 
+	// contract: STORE-2
 	it("rejects bytes with an incompatible sim_abi_version", () => {
 		const store = createColumnStore([
 			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])
@@ -232,6 +234,7 @@ describe("restoreColumnStore rejection", () => {
 		expect(() => restoreColumnStore(snap)).toThrow(/incompatible sim_abi_version/);
 	});
 
+	// contract: SAVE-2
 	it("accepts a version 0 snapshot and stamps the current version on the restored header", () => {
 		// Every version 0 store sat at byte 0, so its offsets are offsets from the
 		// header. Its archetype descriptor header is four bytes narrower, because
@@ -253,6 +256,7 @@ describe("restoreColumnStore rejection", () => {
 		expect([...back]).toEqual([...col]);
 	});
 
+	// contract: SAVE-2
 	it("walks every archetype of a version 0 snapshot, not only the first", () => {
 		// The narrow header makes every record four bytes shorter, so a walk at
 		// the current stride lands past the second descriptor and reads garbage.
@@ -302,6 +306,7 @@ describe("restoreColumnStore rejection", () => {
 		).toBe(0);
 	});
 
+	// contract: SAVE-2
 	it("keeps an f64 column aligned when an odd number of descriptors widen", () => {
 		// Each descriptor grows by four bytes, so an odd archetype count moves the
 		// columns by a value that is not a multiple of eight. An f64 column then
@@ -343,6 +348,18 @@ describe("restoreColumnStore rejection", () => {
 		expect(() => restoreColumnStore(snap)).toThrow(StoreRestoreError);
 	});
 
+	// contract: SAVE-3
+	it("rejects a version 0 snapshot that is cut off inside its descriptors", () => {
+		const store = createColumnStore([
+			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])
+		]);
+		const legacy = toLegacyDenseSection(new Uint8Array(columnStoreBytesView(store)));
+		const cut = readStoreHeader(new DataView(legacy.buffer)).layoutDescriptorOff + 8;
+		expect(() => restoreColumnStore(legacy)).not.toThrow();
+		expect(() => restoreColumnStore(legacy.slice(0, cut))).toThrow(StoreRestoreError);
+	});
+
+	// contract: SAVE-3
 	it("rejects a truncated snapshot whose descriptors read past the buffer", () => {
 		const store = createColumnStore([
 			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])

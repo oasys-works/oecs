@@ -100,6 +100,7 @@ describe("ECS grouped facades", () => {
 		expect(ecs.snapshots.stateHash()).toBe(hashBefore);
 	});
 
+	// contract: PLUGIN-4
 	it("a world without the plugin fails closed, naming the remedy", () => {
 		// Two distinct failures, and both matter.
 		//

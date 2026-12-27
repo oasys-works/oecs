@@ -80,6 +80,7 @@ describe("FrameStepper", () => {
 		}
 	});
 
+	// contract: PHASE-13
 	it("play(): first frame uses fixedDt, later frames forward the real delta, maxDt clamps", () => {
 		const { ecs, dts } = world();
 		const raf = fakeRaf();

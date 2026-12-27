@@ -1,0 +1,440 @@
+ROW-1:
+  - file: src/core/ecs/archetype.ts
+    from: entityRows[getEntityIndex(eids[tail] as EntityID)] = tail;
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      entityRows[getEntityIndex(eids[lastEnabled] as EntityID)] = lastEnabled;
+      		}
+      		this.enabledCount = lastEnabled;
+    to: |-
+      }
+      		this.enabledCount = lastEnabled;
+  - file: src/core/ecs/archetype.ts
+    from: if (this.enabledCount === this.length) {
+    to: if (this.enabledCount > 0) {
+  - file: src/core/ecs/archetype.ts
+    from: entityRows[getEntityIndex(eids[firstDisabled] as EntityID)] = firstDisabled;
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: if (row >= ec) {
+    to: if (true) {
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this.length++;
+      		return disabled ? tail : this._placeTail(tail, entityRows);
+      	}
+
+      	public swapRemoveRow
+    to: |-
+      this.length++;
+      		if (!disabled) this.enabledCount++;
+      		return tail;
+      	}
+
+      	public swapRemoveRow
+  - file: src/core/ecs/store.ts
+    from: this._noteWrite(cids[i], arch, this._entityRows[index], id);
+    to: this._noteWrite(cids[i], arch, row, id);
+ROW-2:
+  - file: src/core/ecs/store.ts
+    from: if (arch.disabledCount > 0) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (src.disabledCount > 0 || (found !== null && found.disabledCount > 0)) {
+    to: if (false) {
+ROW-3:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      return this._arch.length;
+      	}
+
+      	public get length
+    to: |-
+      return this._arch.enabledCount;
+      	}
+
+      	public get length
+  - file: src/core/ecs/archetype.ts
+    from: if (!viewIsComplete) completeView(arch);
+    to: ""
+  - file: src/core/ecs/query.ts
+    from: |-
+      ontract: ROW-3
+      					view.arch = all ? allRowsOf(arch) : arch;
+      					arch.iterDepth
+    to: |-
+      ontract: ROW-3
+      					view.arch = arch;
+      					arch.iterDepth
+  - file: src/core/ecs/changed_query.ts
+    from: |-
+      tract: ROW-3
+      							view.arch = all ? allRowsOf(arch) : arch;
+      							arch.iterDep
+    to: |-
+      tract: ROW-3
+      							view.arch = arch;
+      							arch.iterDep
+  - file: src/core/ecs/query.ts
+    from: cb(allRowsOf(arch));
+    to: cb(arch);
+  - file: src/core/ecs/changed_query.ts
+    from: |
+      						try {
+      								cb(allRowsOf(arch));
+      							} finally {
+    to: |
+      						try {
+      								cb(arch);
+      							} finally {
+  - file: src/core/ecs/query.ts
+    from: |-
+      if (this.includesDisabled) return this._matched.archetypes.map(allRowsOf);
+    to: ""
+ROW-4:
+  - file: src/core/ecs/archetype.ts
+    from: srcRow >= src.enabledCount, tick, entityRows)
+    to: false, tick, entityRows)
+  - file: src/core/ecs/archetype.ts
+    from: "const dstRow = wasDisabled ? tail : this._placeTail(tail, entityRows);"
+    to: const dstRow = this._placeTail(tail, entityRows);
+  - file: src/core/ecs/archetype.ts
+    from: if (!disabled) return UNASSIGNED;
+    to: return UNASSIGNED;
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\tconst disabled = srcRow === UNPLACED_DISABLED;"
+    to: "\t\t\t\tconst disabled = false;"
+  - file: src/core/ecs/store.ts
+    from: entityIndex, srcRow === UNPLACED_DISABLED)
+    to: entityIndex, false)
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (!placed) {
+      			// contract: ROW-4
+      			const disabled = srcRow === UNPLACED_DISABLED;
+    to: |-
+      		if (!placed) {
+      			// contract: ROW-4
+      			const disabled = false;
+  - file: src/core/ecs/store.ts
+    from: |-
+      		if (srcRow < 0) {
+      			// contract: ROW-4
+      			const disabled = srcRow === UNPLACED_DISABLED;
+    to: |-
+      		if (srcRow < 0) {
+      			// contract: ROW-4
+      			const disabled = false;
+ROW-5:
+  - file: src/core/ecs/archetype.ts
+    from: this.holdsUnplacedDisabled = true;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\tthis._emptyArchetype().holdsUnplacedDisabled = true;"
+    to: "\t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: if (!found) empty
+    to: empty
+  - file: src/core/ecs/store.ts
+    from: |-
+      			// contract: ROW-5
+      			this._emptyArchetype().holdsUnplacedDisabled = true;
+    to: "\t\t\t// contract: ROW-5\n\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: if (!includesDisabled && arch.holdsUnplacedDisabled) memoPartial = true;
+    to: ""
+ROW-6:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      } finally {
+      			// contract: ROW-6
+      			this._syncRowPlane();
+      		}
+    to: |-
+      } finally {
+      		}
+      		this._syncRowPlane();
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      if (need <= this._colCap) {
+      			this._syncRowPlane();
+    to: if (need <= this._colCap) {
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this._syncRowPlane();
+      	}
+
+      	public get entityCount
+    to: |-
+      }
+
+      	public get entityCount
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      // contract: ROW-6
+      		this._syncRowPlane();
+      		const eids
+    to: const eids
+  - file: src/core/ecs/store.ts
+    from: if (a.isBufferBacked) a.refreshViews(this._columnStore);
+    to: void a;
+  - file: src/core/ecs/store.ts
+    from: for (const arch of moved) arch.refreshViews(this._columnStore);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (arch.isBufferBacked) arch.refreshViews(shrunk);
+    to: void arch;
+  - file: src/core/ecs/store.ts
+    from: for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      const moved = resized.viewsPreserved
+      			?
+    to: |-
+      const moved = resized
+      			?
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (!extendResult.viewsPreserved) {
+      			const archs = this._archGraph.archetypes;
+      			for (let i = 0; i < archs.length; i++) {
+      				if (archs[i].isBufferBacked) archs[i].refreshViews(this._columnStore);
+    to: "if (!extendResult.viewsPreserved) {
+
+      \t\t\tconst archs = this._archGraph.archetypes;
+
+      \t\t\tfor (let i = 0; i < archs.length; i++) {
+
+      \t\t\t\t"
+  - file: src/core/ecs/store.ts
+    from: |
+      		for (const arch of moved) if (arch.isBufferBacked) arch.refreshViews(this._columnStore);
+    to: ""
+ROW-7:
+  - file: src/core/ecs/archetype.ts
+    from: if (need <= this._colCap) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: "\t\t\t\ta.hasColumns ? a.length : 0"
+    to: "\t\t\t\ta.length"
+  - file: src/core/ecs/store.ts
+    from: "a.hasColumns ? a.enabledCount : 0"
+    to: a.enabledCount
+  - file: src/core/ecs/store.ts
+    from: |-
+      				newRowCapacity: storeArch.rowCapacity,
+      				// contract: STORE-16, ROW-7
+      				rowCount: a.hasColumns ? a.length : 0
+    to: |-
+      				newRowCapacity: storeArch.rowCapacity,
+      				// contract: STORE-16, ROW-7
+      				rowCount: a.length
+  - file: src/core/ecs/store.ts
+    from: "rowCount: a.hasColumns ? a.length : 0"
+    to: "rowCount: a.length"
+  - file: src/core/ecs/store.ts
+    from: |
+      				arch.hasColumns &&
+    to: ""
+ROW-8:
+  - file: src/core/ecs/row_kinds.ts
+    from: |-
+      case I32:
+      		case F32:
+      			return new Uint32Array(buf.buffer, buf.byteOffset, buf.length);
+    to: |-
+      case I32:
+      			return new Uint32Array(buf.buffer, buf.byteOffset, buf.length);
+  - file: src/core/ecs/row_kinds.ts
+    from: |-
+      F32_SCRATCH[0] = v;
+      			return F32_BITS[0];
+    to: return v;
+  - file: src/core/ecs/archetype.ts
+    from: rowBufs[i] = widthView(colKind[i], buf);
+    to: rowBufs[i] = buf;
+  - file: src/core/ecs/row_kinds.ts
+    from: return new Uint16Array(buf.buffer, buf.byteOffset, buf.length);
+    to: return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
+  - file: src/core/ecs/store.ts
+    from: "flatBits: arch.widthBits(flatValues)"
+    to: "flatBits: flatValues"
+ROW-9:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this._entityIds.setLength(this.length);
+      		this._entityIds.reserve(need);
+    to: this._entityIds.reserve(need);
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this._publishRowCounts();
+      				const cols
+    to: const cols
+ROW-10:
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      this._zeroRow(this.length);
+      		return this.length;
+    to: return this.length;
+  - file: src/core/ecs/archetype.ts
+    from: dstBufs[i].fill(0, dstStart, dstStart + count);
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: for (let i = n; i < bufs.length; i++) bufs[i][row] = 0;
+    to: ""
+  - file: src/core/ecs/sparse_store.ts
+    from: if (this.ticks !== null) this.ticks[index] = 0;
+    to: ""
+ROW-11:
+  - file: src/core/ecs/archetype.ts
+    from: if (DEV && this.iterDepth > 0) throw structuralMidWalkError("disable");
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: if (DEV && this.iterDepth > 0) throw structuralMidWalkError("enable");
+    to: ""
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      public stageMove(src: Archetype, srcRow: number, transitionMap: Int16Array): number {
+      		if (DEV && src.iterDepth > 0) throw structuralMidWalkError("moveEntityFrom");
+    to: "public stageMove(src: Archetype, srcRow: number, transitionMap: Int16Array): number {"
+  - file: src/core/ecs/archetype.ts
+    from: |-
+      if (DEV && src.iterDepth > 0) throw structuralMidWalkError("moveEntityFrom");
+      		const wasDisabled = srcRow >= src.enabledCount;
+      		// contract: ENTITY-7
+      		if (!this.materializesRows) {
+      			src.removeRow(srcRow, entityRows);
+      			_moveResult[0] = this._unplacedRow(wasDisabled);
+      			_moveResult[1] = NO_SWAP;
+      			return;
+      		}
+      		this.reserveRows
+    to: |-
+      const wasDisabled = srcRow >= src.enabledCount;
+      		// contract: ENTITY-7
+      		if (!this.materializesRows) {
+      			src.removeRow(srcRow, entityRows);
+      			_moveResult[0] = this._unplacedRow(wasDisabled);
+      			_moveResult[1] = NO_SWAP;
+      			return;
+      		}
+      		this.reserveRows
+  - file: src/core/ecs/query.ts
+    from: |-
+      i++) {
+      					const arch = archs[i];
+      					arch.iterDepth++;
+      					try {
+      						cb(arch);
+      					} final
+    to: |-
+      i++) {
+      					const arch = archs[i];
+      					arch.iterDepth += 0;
+      					try {
+      						cb(arch);
+      					} final
+  - file: src/core/ecs/query.ts
+    from: |-
+      (arch) : arch;
+      					arch.iterDepth++;
+      					try {
+      						cb
+    to: |-
+      (arch) : arch;
+      					arch.iterDepth += 0;
+      					try {
+      						cb
+  - file: src/core/ecs/query.ts
+    from: |-
+      ch = archs[i];
+      					arch.iterDepth++;
+      					try {
+      						if
+    to: |-
+      ch = archs[i];
+      					arch.iterDepth += 0;
+      					try {
+      						if
+  - file: src/core/ecs/query.ts
+    from: "i++) {
+
+      \t\t\t\t\tconst arch = archs[i];
+
+      \t\t\t\t\tarch.iterDepth++;
+
+      \t\t\t\t\ttry {
+
+      \t\t\t\t\t\tcb(allRowsOf(arch));
+
+      \t"
+    to: "i++) {
+
+      \t\t\t\t\tconst arch = archs[i];
+
+      \t\t\t\t\tarch.iterDepth += 0;
+
+      \t\t\t\t\ttry {
+
+      \t\t\t\t\t\tcb(allRowsOf(arch));
+
+      \t"
+  - file: src/core/ecs/changed_query.ts
+    from: |-
+      hangedTick[ids[j]] > lastTick) {
+      							arch.iterDepth++;
+      							try {
+      								cb(arch);
+      							}
+    to: |-
+      hangedTick[ids[j]] > lastTick) {
+      							arch.iterDepth += 0;
+      							try {
+      								cb(arch);
+      							}
+  - file: src/core/ecs/changed_query.ts
+    from: "rch) : arch;
+
+      \t\t\t\t\t\t\tarch.iterDepth++;
+
+      \t\t\t\t\t\t\ttry {
+
+      \t\t\t\t\t\t"
+    to: "rch) : arch;
+
+      \t\t\t\t\t\t\tarch.iterDepth += 0;
+
+      \t\t\t\t\t\t\ttry {
+
+      \t\t\t\t\t\t"
+  - file: src/core/ecs/changed_query.ts
+    from: |-
+      hangedTick[ids[j]] > lastTick) {
+      							arch.iterDepth++;
+      							try {
+      								cb(allRowsOf(arch)
+    to: |-
+      hangedTick[ids[j]] > lastTick) {
+      							arch.iterDepth += 0;
+      							try {
+      								cb(allRowsOf(arch)
+  - file: src/core/ecs/store.ts
+    from: if (arch.iterDepth > 0) throw
+    to: if (arch.iterDepth >= 0) throw
+  - file: src/core/ecs/walk_guard.ts
+    from: if (arch !== undefined) arch.iterDepth--;
+    to: ""
+  - file: src/core/ecs/walk_guard.ts
+    from: if (arch !== undefined) arch.iterDepth++;
+    to: ""
+  - file: src/core/ecs/walk_guard.ts
+    from: for (const arch of archs) arch!.iterDepth++;
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchAddComponent");
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (DEV && srcArch.iterDepth > 0) throw structuralMidWalkError("batchRemoveComponent");
+    to: ""

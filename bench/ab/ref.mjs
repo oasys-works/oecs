@@ -53,6 +53,7 @@ import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { addWorktree, buildDist, removeWorktree } from "../dist.mjs";
+import { commitSide, record, treeSide } from "../record.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const benchDir = path.resolve(here, "..");
@@ -104,6 +105,15 @@ const stamp = String(process.hrtime.bigint());
 const baseDir = path.join(outDir, `ab.base.${stamp}`);
 const workDir = path.join(outDir, `ab.work.${stamp}`);
 
+// Read before the build, so an edit during the run cannot change the record.
+const sideB = treeSide();
+const sideA = nullRun ? sideB : commitSide(ref);
+const addData = record({
+	tool: "ab",
+	sides: { A: sideA, B: sideB },
+	settings: { ref: nullRun ? "working tree" : ref, filter, rounds, warmup, samples },
+	label: nullRun ? "null" : ""
+});
 const workFile = buildDist(root, workDir);
 let baseFile;
 if (nullRun) {
@@ -113,7 +123,7 @@ if (nullRun) {
 	// `node_modules` in a parent directory. `dist.mjs` gives the full reason.
 	const wt = path.join(outDir, `ab.wt.${ref.replace(/[^\w]/g, "_")}`);
 	try {
-		addWorktree(ref, wt);
+		addWorktree(sideA.commit, wt);
 		baseFile = buildDist(wt, baseDir);
 	} finally {
 		removeWorktree(wt);
@@ -294,3 +304,11 @@ if (nullRun) {
 			`(median Δ, threshold ±3%; NOISY rows excluded from the tally)`
 	);
 }
+addData({
+	samples: Object.fromEntries(
+		names.map((name) => [
+			name,
+			{ iters: iters.get(name), A: samplesA.get(name), B: samplesB.get(name) }
+		])
+	)
+});

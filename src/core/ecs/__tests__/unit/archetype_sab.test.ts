@@ -82,6 +82,7 @@ function specFromLayouts(
 }
 
 describe("Archetype.fromColumnStore", () => {
+	// contract: ARCH-6
 	it("builds an Archetype whose columns are SAB views", () => {
 		const layouts = [makeLayout(1, ["x", "y"], "f64")];
 		const columnStore = createColumnStore([specFromLayouts(0, 16, layouts)]);

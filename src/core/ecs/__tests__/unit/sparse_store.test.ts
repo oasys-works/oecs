@@ -67,44 +67,44 @@ describe("SparseComponentStore (substrate)", () => {
 describe("ECS sparse component API", () => {
 	it("registers and does full crud through the public surface", () => {
 		const ecs = new ECS();
-		const Health = ecs.registerSparseComponent(Hp);
+		const Health = ecs.registerComponent(Hp, { storage: "sparse" });
 		const e = ecs.spawn();
 
 		expect(ecs.hasSparse(e, Health)).toBe(false);
 
-		ecs.addSparse(e, Health, { hp: 50 });
+		ecs.addComponent(e, Health, { hp: 50 });
 		expect(ecs.hasSparse(e, Health)).toBe(true);
-		expect(ecs.getSparseField(e, Health, "hp")).toBe(50);
+		expect(ecs.getField(e, Health, "hp")).toBe(50);
 
-		ecs.setSparseField(e, Health, "hp", 25);
-		expect(ecs.getSparseField(e, Health, "hp")).toBe(25);
+		ecs.setField(e, Health, "hp", 25);
+		expect(ecs.getField(e, Health, "hp")).toBe(25);
 
-		ecs.removeSparse(e, Health);
+		ecs.removeComponent(e, Health);
 		expect(ecs.hasSparse(e, Health)).toBe(false);
 	});
 
 	it("supports the array shorthand and multi-field schemas", () => {
 		const ecs = new ECS();
-		const Cd = ecs.registerSparseComponent(Cooldown);
-		const Pair = ecs.registerSparseComponent(["a", "b"]); // f64 shorthand
+		const Cd = ecs.registerComponent(Cooldown, { storage: "sparse" });
+		const Pair = ecs.registerComponent(["a", "b"], { storage: "sparse" }); // f64 shorthand
 		const e = ecs.spawn();
 
-		ecs.addSparse(e, Cd, { ready_at: 3, charges: 2 });
-		ecs.addSparse(e, Pair, { a: 1, b: 4 });
+		ecs.addComponent(e, Cd, { ready_at: 3, charges: 2 });
+		ecs.addComponent(e, Pair, { a: 1, b: 4 });
 
-		expect(ecs.getSparseField(e, Cd, "charges")).toBe(2);
-		expect(ecs.getSparseField(e, Pair, "b")).toBe(4);
+		expect(ecs.getField(e, Cd, "charges")).toBe(2);
+		expect(ecs.getField(e, Pair, "b")).toBe(4);
 	});
 
 	it("registers a sparse tag (membership only)", () => {
 		const ecs = new ECS();
-		const Stunned = ecs.registerSparseTag();
+		const Stunned = ecs.registerTag({ storage: "sparse" });
 		const e = ecs.spawn();
 
 		expect(ecs.hasSparse(e, Stunned)).toBe(false);
-		ecs.addSparse(e, Stunned);
+		ecs.addComponent(e, Stunned);
 		expect(ecs.hasSparse(e, Stunned)).toBe(true);
-		ecs.removeSparse(e, Stunned);
+		ecs.removeComponent(e, Stunned);
 		expect(ecs.hasSparse(e, Stunned)).toBe(false);
 	});
 });
@@ -185,6 +185,7 @@ describe("sparse correctness under destroy + dense swap-remove", () => {
 		expect(store.getSparseField(c, Health, "hp")).toBe(30);
 	});
 
+	// contract: ENTITY-10
 	it("purges sparse data on destroy so a recycled slot starts clean (deferred)", () => {
 		const store = new Store();
 		const Health = store.registerSparseComponent(Hp);
@@ -200,6 +201,7 @@ describe("sparse correctness under destroy + dense swap-remove", () => {
 		expect(store.hasSparse(reused, Health)).toBe(false);
 	});
 
+	// contract: ENTITY-10
 	it("purges sparse data on immediate destroy too", () => {
 		const store = new Store();
 		const Health = store.registerSparseComponent(Hp);
@@ -235,5 +237,16 @@ describe("sparse interaction with dense add and remove on the same entity", () =
 		store.removeSparse(e, Health);
 		expect(store.hasSparse(e, Health)).toBe(false);
 		expect(store.hasComponent(e, Position)).toBe(true);
+	});
+});
+
+describe("omitted fields of a sparse component", () => {
+	// contract: COMP-1
+	it("an omitted float field is 0 after an add and after an overwrite", () => {
+		const store = new SparseComponentStore(["x", "y"], ["f64", "f64"]);
+		store.setRow(1, { x: 7 });
+		expect([store.getField(1, 0), store.getField(1, 1)]).toEqual([7, 0]);
+		store.setRow(1, { y: 5 });
+		expect([store.getField(1, 0), store.getField(1, 1)]).toEqual([0, 5]);
 	});
 });

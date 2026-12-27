@@ -1,0 +1,117 @@
+ARCH-1:
+  - file: src/core/ecs/archetype_graph.ts
+    from: const order = at(middle).mask.compare(archetype.mask);
+    to: const order = at(middle).id - archetype.id;
+  - file: src/core/ecs/store.ts
+    from: digest.foldArchetypes(FNV1A_OFFSET_BASIS | 0, this._archGraph.ordered)
+    to: digest.foldArchetypes(FNV1A_OFFSET_BASIS | 0, this._archGraph.archetypes)
+ARCH-2:
+  - file: src/core/ecs/archetype.ts
+    from: "this.length = save === undefined ? 0 : save.length;"
+    to: if (save !== undefined) this.length = save.length;
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: for (let i = 0; i < archs.length; i++) archs[i].loadRows(undefined);
+    to: ""
+  - file: src/plugins/snapshots/transaction.ts
+    from: for (let i = 0; i < live.length; i++) live[i].loadRows(undefined);
+    to: for (let i = 0; i < archCount; i++) live[i].loadRows(undefined);
+ARCH-3:
+  - file: src/core/ecs/archetype_graph.ts
+    from: const next = bucket.slice();
+    to: const next = bucket;
+ARCH-4:
+  - file: src/core/ecs/archetype_graph.ts
+    from: const ownedMask = mask.copy();
+    to: const ownedMask = mask;
+  - file: src/core/ecs/store.ts
+    from: |-
+      				// contract: ARCH-4
+      				targetMask = currentArch.mask.copyInto(this._scratchTargetMask);
+    to: |-
+      				// contract: ARCH-4
+      				targetMask = currentArch.mask as BitSet;
+ARCH-5:
+  - file: src/core/ecs/archetype_graph.ts
+    from: this._host.extendStore([storeSpecFromLayouts(id, mask, layouts, this._host.initialCapacity())]);
+    to: |-
+      bucketPush(this._archetypeMap, hash, id);
+      		this._host.extendStore([storeSpecFromLayouts(id, mask, layouts, this._host.initialCapacity())]);
+  - file: src/core/ecs/archetype_graph.ts
+    from: this._host.extendStore(newSpecs, room, slots);
+    to: |-
+      for (let i = 0; i < newMasks.length; i++) bucketPush(this._archetypeMap, newHashes[i], newIds[i]);
+      		this._host.extendStore(newSpecs, room, slots);
+  - file: src/core/ecs/store.ts
+    from: "this._archGraph.getOrCreateFromMasks(masks, (i) => (i === last ? 1 : 0), slots);"
+    to: void last, slots;
+  - file: src/core/ecs/store.ts
+    from: this._archGraph.getOrCreateFromMasks([mask], () => src.length);
+    to: ""
+ARCH-6:
+  - file: src/core/ecs/archetype_graph.ts
+    from: "fieldId: j,"
+    to: "fieldId: types.length - 1 - j,"
+  - file: src/core/ecs/archetype.ts
+    from: columnFactory!(layout.componentId, j, tag)
+    to: columnFactory!(layout.componentId, layout.fieldNames.length - 1 - j, tag)
+ARCH-7:
+  - file: src/core/ecs/store.ts
+    from: const COMPOSITE_ADD_MAX_ENTRIES = 7
+    to: const COMPOSITE_ADD_MAX_ENTRIES = 24
+  - file: src/core/ecs/store.ts
+    from: if (cid >= COMPOSITE_ADD_ID_STRIDE - 1 ||
+    to: if (
+  - file: src/core/ecs/store.ts
+    from: key = key * COMPOSITE_ADD_ID_STRIDE + (cid + 1);
+    to: key = key * 8 + (cid + 1);
+  - file: src/core/ecs/store.ts
+    from: "let key = dense > COMPOSITE_ADD_MAX_ENTRIES ? COMPOSITE_ADD_UNKEYABLE : dense;"
+    to: "let key = dense;"
+  - file: src/core/ecs/store.ts
+    from: "if (key !== COMPOSITE_ADD_UNKEYABLE)\n\t\t\t\tsrc.cache"
+    to: "src.cache"
+ARCH-8:
+  - file: src/core/ecs/store.ts
+    from: |-
+      		const items = this._archGraph.has(targetMask) ? entries : this._readEntries(entries);
+      		// contract: ARCH-8
+      		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
+    to: |-
+      		const items = this._archGraph.has(targetMask) ? entries : this._readEntries(entries);
+      		// contract: ARCH-8
+      		for (const m of this._masksOnTheWay(currentArch, entries.map((e) => e.def))) this._archGetOrCreateFromMask(m);
+      		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
+  - file: src/core/ecs/store.ts
+    from: |-
+      	): void {
+      		// contract: ARCH-8
+      		const targetArchetypeId = this._archGetOrCreateFromMask(targetMask);
+    to: |-
+      	): void {
+      		// contract: ARCH-8
+      		let on = currentArch.id;
+      		for (const one of defs) if (!isSparseDef(one)) on = this._archResolveRemove(on, one.id);
+      		const targetArchetypeId = on;
+  - file: src/core/ecs/store.ts
+    from: if (nextId === eid && i + 1 < n) {
+    to: if (false) {
+  - file: src/core/ecs/store.ts
+    from: if (i + 1 < n && ids[i + 1] === eid) {
+    to: if (false) {
+ARCH-9:
+  - file: src/plugins/observers/index.ts
+    from: |
+      			host.onPrewarm(() => registry.descriptors());
+    to: ""
+  - file: src/core/ecs/ecs.ts
+    from: this._store.archCreateManyFromMasks(closure);
+    to: for (const mask of closure) this._store.archCreateManyFromMasks([mask]);
+  - file: src/core/ecs/ecs.ts
+    from: contributed.push(...sources[i]());
+    to: void sources[i];
+  - file: src/core/ecs/archetype_closure.ts
+    from: |
+      			const t = transitions[i];
+    to: |
+      			const t = transitions[i];
+      			tryPush(maskFromDefs(t.whenHas));

@@ -82,6 +82,7 @@ describe("Archetype row plane", () => {
 	// 1. Throwing grow
 	//=========================================================
 
+	// contract: ROW-6
 	it("keeps the row plane usable after growHandler throws", () => {
 		// Both terms short (4 and 4), so row 5 is genuinely owed a column grow and
 		// the request reaches `growHandler`.
@@ -115,6 +116,7 @@ describe("Archetype row plane", () => {
 		}
 	});
 
+	// contract: ROW-6, ROW-9
 	it("keeps the row plane usable after a heap column grow throws", () => {
 		// Same hazard on the `growHandler === null` branch: a column whose
 		// `reserve` throws (an allocation failure) after the entity-id array
@@ -142,6 +144,7 @@ describe("Archetype row plane", () => {
 	// 2. Which capacity term owns the grow decision
 	//=========================================================
 
+	// contract: ROW-6, ROW-7
 	it("an entity-id-only shortfall never asks the store to grow", () => {
 		// The skew `restoreHostRows` leaves: entity-id capacity 4 against columns
 		// of 64.
@@ -163,6 +166,7 @@ describe("Archetype row plane", () => {
 		}
 	});
 
+	// contract: PRIMITIVE-11, ROW-7
 	it("a tag-only archetype grows its entity ids without asking the store", () => {
 		// No columns at all, the always-true case of the same guard.
 		const a = new Archetype(archId(0), makeMask(1), [], 4);

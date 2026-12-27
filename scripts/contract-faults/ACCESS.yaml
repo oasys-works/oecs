@@ -1,0 +1,394 @@
+ACCESS-1:
+  - file: src/core/ecs/access_check.ts
+    from: |-
+      writes.add(cid);
+      		reads.add(cid);
+    to: writes.add(cid);
+  - file: src/core/ecs/access_check.ts
+    from: addAllowed.add(spawn[j].id);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: addAllowed.add(t.add[j].id);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: removeAllowed.add(t.remove[j].id);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: |-
+      relationWrites.add(rid);
+      			relationReads.add(rid);
+    to: relationWrites.add(rid);
+  - file: src/core/ecs/access_check.ts
+    from: domainReads.add(domainW[i]);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: |-
+      resourceWrites.add(key);
+      		resourceReads.add(key);
+    to: resourceWrites.add(key);
+ACCESS-2:
+  - file: src/core/ecs/access_check.ts
+    from: "const sets = exclusive ? null : setsFor(desc);"
+    to: const sets = setsFor(desc);
+  - file: src/core/ecs/access_check.ts
+    from: |-
+      assertWrite(def: ComponentHandle): void {
+      		if (this._activeSets === null) return;
+    to: |-
+      assertWrite(def: ComponentHandle): void {
+      		if (this._activeSets === null && !this._exclusive) this._failComponent('write', def, 'writes');
+      		if (this._activeSets === null) return;
+  - file: src/core/ecs/host_commands.ts
+    from: "exclusive: true,"
+    to: "exclusive: false,"
+ACCESS-3:
+  - file: src/core/ecs/ecs.ts
+    from: if (DEV && prevAccessSpan !== null) accessCheck.enter(prevAccessSpan);
+    to: ""
+  - file: src/plugins/observers/observer_registry.ts
+    from: |-
+      		this._store.simulating = simulating;
+      		if (DEV && prev !== null) accessCheck.enter(prev);
+
+      		this._clearBuckets
+    to: |-
+      		this._store.simulating = simulating;
+
+      		this._clearBuckets
+  - file: src/plugins/observers/observer_registry.ts
+    from: |
+      				if (prev !== null) accessCheck.enter(prev);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |-
+      		} finally {
+      			if (DEV) accessCheck.leave();
+      		}
+      		node.hookWaits = false;
+    to: |-
+      		} finally {
+      		}
+      		node.hookWaits = false;
+ACCESS-4:
+  - file: src/core/ecs/access_check.ts
+    from: const exclusive = desc.exclusive === true;
+    to: |-
+      this._activeSystem = desc;
+      		const exclusive = desc.exclusive === true;
+ACCESS-5:
+  - file: src/core/ecs/access_check.ts
+    from: |
+      domainWrites: new Set<AccessDomain>()
+    to: |
+      domainWrites: domainReads
+  - file: src/core/ecs/schedule.ts
+    from: if (DEV) accessCheck.enterCondition(cond);
+    to: ""
+ACCESS-6:
+  - file: src/core/ecs/run_condition.ts
+    from: if (c.domainReads) domainReads.push(...c.domainReads);
+    to: ""
+  - file: src/core/ecs/run_condition.ts
+    from: if (c.relationReads) relationReads.push(...c.relationReads);
+    to: ""
+ACCESS-7:
+  - file: src/core/ecs/access_check.ts
+    from: |-
+      relationWrites.add(rid);
+      			relationReads.add(rid);
+      		}
+      	}
+    to: |-
+      relationWrites.add(rid);
+      			relationReads.add(rid);
+      		}
+      	}
+      	for (const id of writes) relationReads.add(id);
+ACCESS-8:
+  - file: src/core/ecs/access_check.ts
+    from: if (this._activeSets.domainReads.has(domain)) return;
+    to: if ([...this._activeSets.domainReads].some((o) => o.name === domain.name)) return;
+ACCESS-9:
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      return this._store.hasSparse(entityId, def);
+      	}
+    to: |-
+      if (DEV) accessCheck.assertRead(def);
+      		return this._store.hasSparse(entityId, def);
+      	}
+  - file: src/core/ecs/system_context.ts
+    from: return this._store.requireRelations("ctx.hasRelation")
+    to: |-
+      if (DEV) accessCheck.assertRelationRead(def);
+      		return this._store.requireRelations("ctx.hasRelation")
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      return this._store.hasComponent(entityId, def);
+      	}
+    to: |-
+      if (DEV) accessCheck.assertRead(def as ComponentDef);
+      		return this._store.hasComponent(entityId, def);
+      	}
+  - file: src/core/ecs/system_context.ts
+    from: return this._store.resources.has(key);
+    to: |-
+      if (DEV) accessCheck.assertResourceRead(key);
+      		return this._store.resources.has(key);
+  - file: src/core/ecs/ecs.ts
+    from: "\t\treturn this._store.hasComponent(entityId, def);"
+    to: |-
+      		if (DEV) accessCheck.assertRead(def);
+      		return this._store.hasComponent(entityId, def);
+  - file: src/core/ecs/ecs.ts
+    from: |-
+      		return this._store.hasSparse(entityId, def);
+      	}
+
+      	/** Whether
+    to: |-
+      		if (DEV) accessCheck.assertRead(def);
+      		return this._store.hasSparse(entityId, def);
+      	}
+
+      	/** Whether
+  - file: src/core/ecs/facades.ts
+    from: "\t\treturn this._store.resources.has(key);"
+    to: |-
+      		if (DEV) accessCheck.assertResourceRead(key);
+      		return this._store.resources.has(key);
+ACCESS-10:
+  - file: src/core/ecs/access_check.ts
+    from: if (this._activeSets.relationReads.has(ANY_RELATION as unknown as number)) return;
+    to: if (this._activeSets.relationReads.size > 0) return;
+  - file: src/core/ecs/access_check.ts
+    from: if (this._activeSets.relationReads.has(ANY_RELATION as unknown as number)) return;
+    to: return;
+  - file: src/core/ecs/relation.ts
+    from: unsafeCast<RelationDef>(0x7fff_ffff)
+    to: unsafeCast<RelationDef>(0)
+ACCESS-11:
+  - file: src/core/ecs/access_check.ts
+    from: if (depth === 0) return;
+    to: return;
+  - file: src/core/ecs/access_check.ts
+    from: const scope = this._optionalScopes[depth - 1];
+    to: const scope = this._optionalScopes.flat();
+  - file: src/core/ecs/query.ts
+    from: |-
+      ;
+      		}
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._assertDenseOnly("forEachArchetype");
+      			accessCheck.enterOptionalScope(this.terms.optionalTerms);
+      			try {
+      				const archs = this.nonEmptyArchs();
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i
+    to: |-
+      ;
+      		}
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._assertDenseOnly("forEachArchetype");
+      			accessCheck.enterOptionalScope([]);
+      			try {
+      				const archs = this.nonEmptyArchs();
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i
+  - file: src/core/ecs/query.ts
+    from: |-
+      orEachColumns");
+      			accessCheck.enterOptionalScope(this.terms.optionalTerms);
+      			try {
+      				const 
+    to: |-
+      orEachColumns");
+      			accessCheck.enterOptionalScope([]);
+      			try {
+      				const 
+  - file: src/core/ecs/query.ts
+    from: |-
+      nseOnly("some");
+      			accessCheck.enterOptionalScope(this.terms.optionalTerms);
+      			try {
+      				const 
+    to: |-
+      nseOnly("some");
+      			accessCheck.enterOptionalScope([]);
+      			try {
+      				const 
+  - file: src/core/ecs/query.ts
+    from: |-
+      oid {
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._assertDenseOnly("forEachArchetype");
+      			accessCheck.enterOptionalScope(this.terms.optionalTerms);
+      			try {
+      				const archs = this.nonEmptyArchs();
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i
+    to: |-
+      oid {
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._assertDenseOnly("forEachArchetype");
+      			accessCheck.enterOptionalScope([]);
+      			try {
+      				const archs = this.nonEmptyArchs();
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i
+  - file: src/core/ecs/changed_query.ts
+    from: "n;
+
+      \t\t}
+
+      \t\tconst lastTick = this._query.lastRunTick();
+
+      \t\tconst archs = this._query.nonEmptyArchs();
+
+      \t\tconst ids = this._changedIds;
+
+      \t\t// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+
+      \t\tif (DEV) {
+
+      \t\t\tthis._query.assertDenseOnly(\"changed().forEachArchetype\");
+
+      \t\t\taccessCheck.enterOptionalScope(this._query.terms.optionalTerms);
+
+      \t\t\ttry {
+
+      \t\t\t\tfor (let i = 0; i < archs.length; i++) {
+
+      \t\t\t\t\tconst arch = archs[i];
+
+      \t\t\t\t\t// contract: QUERY-15
+
+      \t\t\t\t\tfor (let j = 0; j < ids.length; j++) {
+
+      \t\t\t\t\t\tif (arch.changedTick[ids[j]] > lastTick) {
+
+      \t\t\t\t\t\t\tarch.iterDepth++;
+
+      \t\t\t\t\t\t\ttry {
+
+      \t\t\t\t\t\t\t\tcb(arch);
+
+      \t"
+    to: "n;
+
+      \t\t}
+
+      \t\tconst lastTick = this._query.lastRunTick();
+
+      \t\tconst archs = this._query.nonEmptyArchs();
+
+      \t\tconst ids = this._changedIds;
+
+      \t\t// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+
+      \t\tif (DEV) {
+
+      \t\t\tthis._query.assertDenseOnly(\"changed().forEachArchetype\");
+
+      \t\t\taccessCheck.enterOptionalScope([]);
+
+      \t\t\ttry {
+
+      \t\t\t\tfor (let i = 0; i < archs.length; i++) {
+
+      \t\t\t\t\tconst arch = archs[i];
+
+      \t\t\t\t\t// contract: QUERY-15
+
+      \t\t\t\t\tfor (let j = 0; j < ids.length; j++) {
+
+      \t\t\t\t\t\tif (arch.changedTick[ids[j]] > lastTick) {
+
+      \t\t\t\t\t\t\tarch.iterDepth++;
+
+      \t\t\t\t\t\t\ttry {
+
+      \t\t\t\t\t\t\t\tcb(arch);
+
+      \t"
+  - file: src/core/ecs/changed_query.ts
+    from: |-
+      void {
+      		const lastTick = this._query.lastRunTick();
+      		const archs = this._query.nonEmptyArchs();
+      		const ids = this._changedIds;
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._query.assertDenseOnly("changed().forEachArchetype");
+      			accessCheck.enterOptionalScope(this._query.terms.optionalTerms);
+      			try {
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i];
+      					// contract: QUERY-15
+      					for (let j = 0; j < ids.length; j++) {
+      						if (arch.changedTick[ids[j]] > lastTick) {
+      							arch.iterDepth++;
+      							try {
+      								cb(allRowsO
+    to: |-
+      void {
+      		const lastTick = this._query.lastRunTick();
+      		const archs = this._query.nonEmptyArchs();
+      		const ids = this._changedIds;
+      		// contract: ACCESS-11, QUERY-6, QUERY-17, ROW-11
+      		if (DEV) {
+      			this._query.assertDenseOnly("changed().forEachArchetype");
+      			accessCheck.enterOptionalScope([]);
+      			try {
+      				for (let i = 0; i < archs.length; i++) {
+      					const arch = archs[i];
+      					// contract: QUERY-15
+      					for (let j = 0; j < ids.length; j++) {
+      						if (arch.changedTick[ids[j]] > lastTick) {
+      							arch.iterDepth++;
+      							try {
+      								cb(allRowsO
+  - file: src/core/ecs/changed_query.ts
+    from: accessCheck.enterOptionalScope(q.terms.optionalTerms);
+    to: accessCheck.enterOptionalScope([]);
+ACCESS-12:
+  - file: src/core/ecs/system.ts
+    from: |-
+      destroy: boolean;
+      	relationRead: RelationDef;
+    to: |-
+      destroy: true;
+      	relationRead: RelationDef;
+ACCESS-13:
+  - file: src/core/ecs/system_context.ts
+    from: |-
+      export type DeclaredBundleOrDef<D> = [D] extends [unknown]
+      	? D extends ComponentDef
+    to: |-
+      export type DeclaredBundleOrDef<D> = [D] extends [unknown]
+      	? [D] extends [ComponentDef]
+ACCESS-14:
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (write) accessCheck.assertWrite(def);
+      			else accessCheck.assertRead(def);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: |-
+      if (stampTick) accessCheck.assertWrite(def);
+      				else accessCheck.assertRead(def);
+    to: ""
+  - file: src/core/ecs/store.ts
+    from: if (stampTick) accessCheck.assertWrite(def);
+    to: if (true) accessCheck.assertWrite(def);
+ACCESS-15:
+  - file: src/core/ecs/access_check.ts
+    from: for (const relation of cond.relationReads) relationReads.add(relation as unknown as number);
+    to: ""
+  - file: src/core/ecs/access_check.ts
+    from: this._failRelation("read", rid, "relationReads");
+    to: ""

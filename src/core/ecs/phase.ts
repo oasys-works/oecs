@@ -1,19 +1,9 @@
 /***
- * Phase vocabulary. The names a caller uses to point at one slot of the frame.
+ * The names of the phases. The built-in phases, the handle of an added one, and
+ * the loop that each belongs to.
  *
- * This file owns the seven built-in `SCHEDULE` members, the `Phase` handle
- * `ecs.addPhase` hands back, the loop a phase belongs to, and the two pure
- * classifiers over either spelling.
- *
- * It imports nothing. That is the point, and not an accident. A phase name is
- * the one piece of schedule vocabulary that `frame_trace.ts` and
- * `host_commands.ts` need, and reaching it through `schedule.ts` dragged the
- * whole schedule, the system descriptor and the run condition behind it. With
- * no import here the module sits outside every type cycle in `src`, and
- * `import_graph.test.ts` records the smaller tangle.
- *
- * It refuses state. `PhaseNode`, the object behind a handle, stays in
- * `schedule.ts` beside the drive loops that read its `plan` field.
+ * `schedule.ts` holds the phase behind a handle. The frame trace and the host
+ * commands use this file without the schedule. It imports nothing.
  ***/
 
 export enum SCHEDULE {
@@ -54,9 +44,9 @@ export interface Phase {
 }
 
 /** Where a new phase sits. `before` and `after` order it against other phases
- * of the same loop, and a target in another loop is dropped. A phase with
- * neither runs after every phase declared before it, so an unordered plugin
- * phase lands at the tail of its loop. */
+ * of the same loop, and a target in another loop is dropped. The phases of a
+ * loop run in the order of their declaration, and one that another phase waits
+ * for moves in front of it. So a phase with neither lands at the tail. */
 export interface PhaseConfig {
 	readonly loop: PhaseLoop;
 	readonly before?: readonly SchedulePhase[];
@@ -72,13 +62,6 @@ export type SchedulePhase = SCHEDULE | Phase;
  * values is open and a consumer switching on it needs a default arm. */
 export type PhaseName = SCHEDULE | (string & {});
 
-/** The loop that drives either spelling of a phase.
- *
- * A handle from `addPhase` carries its loop. A built-in is one of seven, and
- * its loop is fixed at construction. Pure and cold, so a caller outside the
- * schedule classifies a phase without holding the world. `installHostCommandSeam`
- * is that caller. It refuses a recorder on a fixed-loop phase, and `addPhase`
- * can put a phase of any name in that loop. */
 export function phaseLoopOf(phase: SchedulePhase): PhaseLoop {
 	if (typeof phase !== "string") return phase.loop;
 	switch (phase) {
@@ -95,8 +78,6 @@ export function phaseLoopOf(phase: SchedulePhase): PhaseLoop {
 	}
 }
 
-/** The name either spelling of a phase carries, for a diagnostic and for a
- * system name. Pure and cold. */
 export function phaseNameOf(phase: SchedulePhase): PhaseName {
 	return typeof phase === "string" ? phase : phase.name;
 }

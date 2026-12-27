@@ -1,13 +1,9 @@
 /***
- * The change feed, as a type.
+ * The change feed. The interface through which a plugin reads what changed in a
+ * world.
  *
- * A leaf. It names the store shapes and the archetype window, and nothing that
- * builds one. `Store` implements it, several plugins drain it, and the observer
- * seam extends it, so every one of those files would otherwise import
- * `plugin.ts` and land in the same import component as the world itself.
- *
- * `plugin.ts` re-exports the name, so a caller outside the package sees no
- * move. `src/__tests__/import_graph.test.ts` pins what is left.
+ * `Store` implements it, and `plugin.ts` passes it to each plugin. The file has
+ * types only.
  ***/
 
 import type { ArchetypeView } from "./archetype_types";
@@ -39,8 +35,8 @@ export interface ChangeFeed {
 	 * the same object. Once per run per component. */
 	drainSet(cid: number, run: number): DrainResult;
 	/** The members of sparse component `sid` recorded since the last drain,
-	 * alive and enabled, in member order. Memoized on `run` like `drainSet`,
-	 * and the array is store-owned. */
+	 * alive and enabled at the drain. Memoized on `run` like `drainSet`, and the
+	 * array is store-owned. */
 	drainSparseSet(sid: number, run: number): EntityID[];
 	/** Visit every non-empty archetype whose `cid` column changed after
 	 * `baseline`, in canonical order. The archetype grain. Costs one compare

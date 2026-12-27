@@ -20,6 +20,7 @@ import { ECS_ERROR } from "../../../core/ecs/utils/error";
 import { openAccess } from "../../../core/ecs/__tests__/test_helpers";
 import { events } from "../../events";
 import { observers } from "../../observers";
+import { solid } from "../../solid";
 
 // ============================================================================
 // Phase 1, structural observers (onAdd and onRemove)
@@ -220,6 +221,7 @@ describe("Observers, dispose mid-round", () => {
 // ============================================================================
 
 describe("Observers, onRemove on destroy", () => {
+	// contract: DEFER-17
 	it("a deferred destroy fires onRemove for every component the entity carried", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -274,6 +276,7 @@ describe("Observers, onRemove on destroy", () => {
 		expect(world.isAlive(e)).toBe(false);
 	});
 
+	// contract: DEFER-17
 	it("onRemove from a destroy sees the entity already freed (commit-then-observe)", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -299,6 +302,7 @@ describe("Observers, onRemove on destroy", () => {
 		expect(aliveInCallback).toBe(false); // freed before the callback runs
 	});
 
+	// contract: DEFER-4, DEFER-12
 	it("a remove and a destroy in the same tick: the remove's onRemove sees the entity live, the destroy's fires after with it freed", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -433,6 +437,7 @@ describe("Observers, onRemove on destroy", () => {
 });
 
 describe("Observers, canonical ordering", () => {
+	// contract: OBSERVER-2
 	it("fires entities in entity-id order regardless of queue order (radix, not queue)", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -462,6 +467,7 @@ describe("Observers, canonical ordering", () => {
 		expect(fired.length).toBe(8);
 	});
 
+	// contract: PRIMITIVE-10
 	it("orders by bare entity index across the high radix pass and recycled generations", () => {
 		// Hardens the canonical-order guard against the two radix-internal
 		// regressions the 8-entity case above can't see:
@@ -713,11 +719,120 @@ describe("Observers, glitch-free ordering, on the real engine", () => {
 		return ids.map((e) => world.getField(e, A, "v"));
 	}
 
+	// contract: OBSERVER-1
 	it("consumer reads the producer's fresh value (A = 51), order-invariant", () => {
 		const forward = run((o) => o);
 		const reversed = run((o) => o.slice().reverse());
 		expect(forward).toEqual(new Array(6).fill(51));
 		expect(reversed).toEqual(new Array(6).fill(51));
+	});
+});
+
+describe("Observers, the order across observers", () => {
+	const build = () => {
+		const world = ECS.create({ plugins: [observers()] });
+		const A = world.registerComponent({ x: "i32" });
+		const B = world.registerComponent({ x: "i32" });
+		const C = world.registerComponent({ x: "i32" });
+		const S = world.registerComponent({ x: "i32" }, { name: "S", storage: "sparse" });
+		const T = world.registerComponent({ x: "i32" }, { name: "T", storage: "sparse" });
+		const e = world.spawnBundle(A({ x: 0 }), B({ x: 0 }), C({ x: 0 }));
+		world.addComponent(e, S, { x: 0 });
+		world.addComponent(e, T, { x: 0 });
+		const log: string[] = [];
+		const say = (name: string) => () => void log.push(name);
+		const heard = () => {
+			world.startup();
+			world.update(0);
+			log.length = 0;
+			for (const def of [A, B, C, S, T]) world.setField(e, def, "x", 1);
+			world.update(0);
+			return log;
+		};
+		return { world, A, B, C, S, T, say, heard };
+	};
+
+	// contract: OBSERVER-1
+	it("goes by component and then by registration, and puts the sparse ones last", () => {
+		const { world, A, B, S, T, say, heard } = build();
+		const entity = "entity" as const;
+		world.observe(T, { granularity: entity, onSet: say("t") });
+		world.observe(S, { granularity: entity, onSet: say("s") });
+		world.observe(B, { onSet: say("b1") });
+		world.observe(A, { granularity: entity, onSet: say("a1") });
+		world.observe(B, { granularity: entity, onSet: say("b2") });
+		world.observe(A, { onSet: say("a2") });
+		expect(heard()).toEqual(["a1", "a2", "b1", "b2", "t", "s"]);
+	});
+
+	// contract: OBSERVER-1
+	it("goes the same way for a ring of access, after the observers outside it", () => {
+		const { world, A, B, C, say, heard } = build();
+		world.observe(B, { access: { reads: [A], writes: [B] }, onSet: say("b") });
+		world.observe(A, { access: { reads: [B], writes: [A] }, onSet: say("a") });
+		world.observe(C, { onSet: say("c") });
+		expect(heard()).toEqual(["c", "a", "b"]);
+	});
+});
+
+describe("Observers, what one consumer leaves for the others", () => {
+	// contract: DEFER-16
+	it("the error of an observer comes out of the flush that ran it", () => {
+		const world = ECS.create({ plugins: [observers()] });
+		const Tag = world.registerTag();
+		world.observe(Tag, {
+			onAdd: () => {
+				throw new Error("boom");
+			}
+		});
+		let caught: unknown;
+		const sys = world.registerSystem({
+			reads: [],
+			writes: [],
+			spawns: [[Tag]],
+			fn: (ctx) => {
+				ctx.commands.spawn(Tag);
+				try {
+					ctx.flush();
+				} catch (error) {
+					caught = error;
+				}
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, sys);
+		world.startup();
+		world.update(0);
+		expect(caught).toEqual(new Error("boom"));
+	});
+
+	// contract: CHANGE-15
+	it("an observer without onSet, on the same component, takes no write away", () => {
+		const world = ECS.create({ plugins: [observers()] });
+		const Pos = world.registerComponent({ x: "i32" });
+		const e = world.spawnBundle(Pos({ x: 0 }));
+		const fired: EntityID[] = [];
+		world.observe(Pos, { granularity: "entity", onSet: (id) => void fired.push(id) });
+		world.observe(Pos, { onAdd: () => {} }).dispose();
+		world.observe(Pos, { onAdd: () => {} });
+		world.startup();
+		world.setField(e, Pos, "x", 1);
+		world.update(0);
+		expect(fired).toEqual([e]);
+	});
+
+	// contract: CHANGE-15
+	it("an observer that leaves takes nothing from a Solid view", () => {
+		const world = ECS.create({ plugins: [observers(), solid()] });
+		const Pos = world.registerComponent({ x: "f64" });
+		const e = world.spawnBundle(Pos({ x: 0 }));
+		const cell = world.solid.component(Pos, (row) => row.field("x")).cell(e);
+		const handle = world.observe(Pos, { granularity: "entity", onSet: () => {} });
+		world.startup();
+		world.update(0);
+		handle.dispose();
+		world.setField(e, Pos, "x", 5);
+		world.update(0);
+		expect(cell()).toBe(5);
 	});
 });
 
@@ -805,6 +920,7 @@ describe("Observers, access enforcement", () => {
 });
 
 describe("Observers, cascades", () => {
+	// contract: DEFER-12
 	it("a cascading chain converges to a fixed point", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -836,6 +952,7 @@ describe("Observers, cascades", () => {
 		expect(world.hasComponent(e, C)).toBe(true);
 	});
 
+	// contract: DEFER-13
 	it("a non-convergent cascade throws OBSERVER_NON_CONVERGENT", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -844,7 +961,9 @@ describe("Observers, cascades", () => {
 		const Toggle = world.registerTag();
 		world.observe(Toggle, {
 			onAdd: (eid, ctx) => ctx.commands.remove(eid, Toggle),
-			onRemove: (eid, ctx) => ctx.commands.add(eid, Toggle),
+			onRemove: (eid, ctx) => {
+				if (ctx.isAlive(eid)) ctx.commands.add(eid, Toggle);
+			},
 			access: openAccess([Toggle])
 		});
 		const e = world.spawn();
@@ -863,6 +982,7 @@ describe("Observers, cascades", () => {
 });
 
 describe("Observers, yieldExisting", () => {
+	// contract: OBSERVER-2, OBSERVER-14
 	it("replays onAdd over current matches on registration, in entity-id order", () => {
 		const world = ECS.create({
 			deterministic: true,
@@ -884,6 +1004,41 @@ describe("Observers, yieldExisting", () => {
 		expect(fired).toEqual(ids.map((e) => getEntityIndex(e)).sort((a, b) => a - b));
 	});
 
+	// contract: ACCESS-3
+	it.each(["a flush", "an update of another world"])(
+		"a system keeps its own access check after %s that ran an observer",
+		(run) => {
+			const world = ECS.create({ plugins: [observers()] });
+			const Tag = world.registerTag();
+			const Pos = world.registerComponent({ x: "i32" });
+			const target = world.spawnBundle(Pos({ x: 0 }));
+			let fires = 0;
+			world.observe(Tag, { onAdd: () => void fires++ });
+			const other = ECS.create({ plugins: [observers()] });
+			const Mark = other.registerComponent({ x: "i32" });
+			other.spawnBundle(Mark({ x: 0 }));
+			other.observe(Mark, { onSet: () => void fires++ });
+			other.startup();
+			const sys = world.registerSystem({
+				reads: [],
+				writes: [],
+				spawns: [[Tag]],
+				fn: (ctx) => {
+					if (run === "a flush") {
+						ctx.commands.spawn(Tag);
+						ctx.flush();
+					} else other.update(0);
+					expect(fires).toBe(1);
+					ctx.setField(target, Pos as never, "x" as never, 1);
+				}
+			});
+			world.addSystems(SCHEDULE.UPDATE, sys);
+			world.startup();
+			expect(() => world.update(0)).toThrow(/did not declare/);
+		}
+	);
+
+	// contract: ACCESS-3
 	it("a yieldExisting registration mid-system does not disable accessCheck for the rest of the frame", () => {
 		// The replay enters and leaves the observer's access frame. A bare leave
 		// nulls the caller's frame (leave() doesn't pop), silently disabling
@@ -1143,11 +1298,10 @@ describe("Observers, dirty state stays out of stateHash", () => {
 	});
 });
 
-describe("Observers, onSet and the one-tick event window", () => {
-	it("onSet reads events emitted earlier in the same tick (it fires inside the window)", () => {
-		// `events.clear()` is the tick's last act, after `dispatchSet`, so onSet
-		// sees the settled component snapshot and this tick's events. The count
-		// was 0 while the clear ran before `dispatchSet`.
+describe("Observers, onSet and events", () => {
+	it("onSet reads events emitted earlier in the same tick (it fires inside the update)", () => {
+		// The update ends after `dispatchSet`, so onSet sees the settled component
+		// snapshot and this tick's events.
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1178,10 +1332,7 @@ describe("Observers, onSet and the one-tick event window", () => {
 		expect(seen).toBe(1);
 	});
 
-	it("does not extend event lifetime: the channel is empty at the tick boundary (snapshot-safe)", () => {
-		// stateHash() and the world snapshot exclude event state. That is sound only
-		// because no event survives the update() boundary. onSet reading an event must
-		// not keep it alive into the next tick.
+	it("gives a system no event a second time after onSet read it", () => {
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1191,7 +1342,7 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.events.register(Ev, ["v"] as const);
 		world.observe(Pos, {
 			onSet: (_eid, ctx) => {
-				void ctx.readEvents(Ev).length; // read inside onSet, must not extend lifetime
+				void ctx.readEvents(Ev).length;
 			},
 			granularity: "entity",
 			access: openAccess([Pos])
@@ -1214,15 +1365,11 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.startup();
 		world.update(1 / 60); // tick 0: emits + reads its own event (1)
 		tick = 1;
-		world.update(1 / 60); // tick 1: channel cleared at tick 0's tail → 0, no leak
+		world.update(1 / 60); // tick 1: it had its event
 		expect(nextTickLen).toEqual([1, 0]);
 	});
 
-	it("throws if an onSet observer emits an event (its emission would be silently dropped)", () => {
-		// onSet runs at the tick tail. Anything it emits is wiped by
-		// `events.clear()` before any reader, and it would break snapshot and
-		// restore determinism if it survived. A __DEV__ guard turns the silent
-		// drop into a loud error.
+	it("an onSet observer can emit: the host gets it after that update, a system in the next", () => {
 		const world = ECS.create({
 			deterministic: true,
 			plugins: [events(), observers()]
@@ -1239,13 +1386,19 @@ describe("Observers, onSet and the one-tick event window", () => {
 		world.addComponent(e, Pos, { x: 0 });
 		const sys = world.registerSystem({
 			...openAccess([Pos]),
-			fn: (ctx) => ctx.setField(e, Pos, "x", 1)
+			fn: (ctx) => {
+				got.push([...ctx.readEvents(Ev).v]);
+				if (got.length === 1) ctx.setField(e, Pos, "x", 1);
+			}
 		});
+		const got: number[][] = [];
 		world.addSystems(SCHEDULE.UPDATE, sys);
 		world.startup();
-		expect(() => world.update(1 / 60)).toThrow(
-			expect.objectContaining({ category: ECS_ERROR.OBSERVER_ONSET_EMIT })
-		);
+		world.update(1 / 60);
+		expect([...world.events.read(Ev).v]).toEqual([1]);
+		world.update(1 / 60);
+		world.update(1 / 60);
+		expect(got).toEqual([[], [1], []]);
 	});
 });
 
@@ -1317,6 +1470,7 @@ describe("Observers, onSet (per-entity) records ref and cursor writes", () => {
 		expect(fired).toEqual([getEntityIndex(e)]);
 	});
 
+	// contract: CHANGE-1
 	it("does not record refRead or cursorRead", () => {
 		const { ecs, Pos, e, other, fired } = world();
 		const sys = ecs.registerSystem({
@@ -1423,7 +1577,7 @@ describe("observe() and a definition that is not a dense component", () => {
 			deterministic: true,
 			plugins: [events(), observers()]
 		});
-		const S = ecs.registerSparseComponent({ v: "i32" });
+		const S = ecs.registerComponent({ v: "i32" }, { storage: "sparse" });
 		expect(() =>
 			ecs.observe(S, {
 				granularity: "entity",

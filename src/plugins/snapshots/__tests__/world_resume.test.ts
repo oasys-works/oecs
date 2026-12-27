@@ -23,8 +23,11 @@ import type { SparseComponentDef } from "../../../core/ecs/sparse_store";
 import type { EntityID } from "../../../core/ecs/entity";
 import {
 	frameWorldSnapshot,
+	LEGACY_ECS_SNAPSHOT_VERSION,
 	parseHostState,
+	parseStorageSections,
 	serializeHostState,
+	serializeStorageSections,
 	unframeWorldSnapshot,
 	WORLD_SNAPSHOT_MAGIC,
 	ECSRestoreError,
@@ -56,14 +59,14 @@ function build(memory: ECSOptions): World {
 	const world = ECS.create({ ...memory, plugins: [snapshots()] });
 	const Pos = world.registerComponent({ x: "i32" });
 	const Life = world.registerComponent({ age: "i32", ttl: "i32" });
-	const Mark = world.registerSparseComponent({ tag: "i32" });
+	const Mark = world.registerComponent({ tag: "i32" }, { storage: "sparse" });
 	const movers = world.query(Pos, Life);
 	const sys = world.registerSystem({
 		exclusive: true,
 		reads: [],
 		writes: [],
 		fn: (ctx) => {
-			movers.forEach((arch) => {
+			movers.forEachArchetype((arch) => {
 				const ids = arch.entityIds;
 				for (let i = 0; i < arch.entityCount; i++) {
 					const p = ctx.ref(Pos, ids[i]);
@@ -119,7 +122,7 @@ function step(w: World, i: number): void {
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: id % 97 });
 		world.addComponent(e, Life, { age: 0, ttl: 1 + (id % 4) });
-		world.addSparse(e, Mark, { tag: id % 53 });
+		world.addComponent(e, Mark, { tag: id % 53 });
 		world.flush();
 		if (id % 3 === 0) world.disable(e);
 	}
@@ -127,6 +130,7 @@ function step(w: World, i: number): void {
 }
 
 describe("resume framing + host-state serialization", () => {
+	// contract: RESTORE-2
 	it("round-trips host-state (free-list order preserved)", () => {
 		const hs: HostState = {
 			tick: 42,
@@ -136,21 +140,115 @@ describe("resume framing + host-state serialization", () => {
 			archetypeRows: [
 				{ archetypeId: 0, length: 0, enabledCount: 0 },
 				{ archetypeId: 2, length: 5, enabledCount: 4 }
-			]
+			],
+			clock: { nextTick: 43, accumulator: 1 / 3, nextStep: 7 }
 		};
-		const back = parseHostState(serializeHostState(hs));
-		expect(back).toEqual(hs);
+		const bytes = serializeHostState(hs);
+		expect(parseHostState(bytes)).toEqual(hs);
+
+		const old = parseHostState(bytes.slice(0, bytes.length - 20), false);
+		expect(old).toEqual({ ...hs, clock: { nextTick: 43, accumulator: 0, nextStep: 0 } });
+		expect(() => parseHostState(bytes, false)).toThrow(ECSRestoreError);
+		expect(() => parseHostState(bytes.slice(0, bytes.length - 20))).toThrow(ECSRestoreError);
+
+		const version5 = parseHostState(bytes.slice(0, bytes.length - 8), true, false);
+		expect(version5).toEqual({ ...hs, clock: { ...hs.clock, nextStep: 0 } });
+		expect(() => parseHostState(bytes.slice(0, bytes.length - 8))).toThrow(ECSRestoreError);
 	});
 
+	// contract: RESTORE-2
+	it("refuses an accumulator that is not a time", () => {
+		for (const accumulator of [NaN, -1, Infinity]) {
+			const bytes = serializeHostState({
+				tick: 0,
+				entityHighWater: 0,
+				entityAliveCount: 0,
+				freeIndices: [],
+				archetypeRows: [],
+				clock: { nextTick: 0, accumulator, nextStep: 0 }
+			});
+			expect(() => parseHostState(bytes)).toThrow(/not a time/);
+		}
+	});
+
+	// contract: RESTORE-2
+	it("refuses a number of fixed steps that is not a count", () => {
+		for (const nextStep of [NaN, -1, 0.5, Infinity, 2 ** 53]) {
+			const bytes = serializeHostState({
+				tick: 0,
+				entityHighWater: 0,
+				entityAliveCount: 0,
+				freeIndices: [],
+				archetypeRows: [],
+				clock: { nextTick: 0, accumulator: 0, nextStep }
+			});
+			expect(() => parseHostState(bytes)).toThrow(/not a count/);
+		}
+	});
+
+	// contract: SAVE-5
 	it("round-trips the combined frame", () => {
 		const dense = new Uint8Array([1, 2, 3]);
 		const sparse = new Uint8Array([4, 5]);
 		const host = new Uint8Array([6, 7, 8, 9]);
-		const framed = frameWorldSnapshot(dense, sparse, host);
+		const storage = new Uint8Array([10, 11]);
+		const framed = frameWorldSnapshot(dense, sparse, host, storage);
 		const s = unframeWorldSnapshot(framed);
 		expect([...s.dense]).toEqual([1, 2, 3]);
 		expect([...s.sparse]).toEqual([4, 5]);
 		expect([...s.host]).toEqual([6, 7, 8, 9]);
+		expect([...s.storage!]).toEqual([10, 11]);
+	});
+
+	// contract: SAVE-5
+	it("reads a legacy version 1 frame, whose five-word header has no storage section", () => {
+		const header = 20;
+		const v1 = new Uint8Array(header + 3 + 2 + 1);
+		const view = new DataView(v1.buffer);
+		view.setUint32(0, WORLD_SNAPSHOT_MAGIC, true);
+		view.setUint32(4, LEGACY_ECS_SNAPSHOT_VERSION, true);
+		view.setUint32(8, 3, true);
+		view.setUint32(12, 2, true);
+		view.setUint32(16, 1, true);
+		v1.set([1, 2, 3, 4, 5, 6], header);
+		const s = unframeWorldSnapshot(v1);
+		expect([...s.dense]).toEqual([1, 2, 3]);
+		expect([...s.sparse]).toEqual([4, 5]);
+		expect([...s.host]).toEqual([6]);
+		expect(s.storage).toBeNull();
+	});
+
+	it("round-trips the storage entries by name, and keeps an empty entry", () => {
+		const bytes = serializeStorageSections([
+			{ name: "aos.Kin", bytes: new Uint8Array([1, 2, 3]) },
+			{ name: "grid", bytes: new Uint8Array(0) },
+			{ name: "ünï", bytes: new Uint8Array([9]) }
+		]);
+		const back = parseStorageSections(bytes);
+		expect(back.map((e) => e.name)).toEqual(["aos.Kin", "grid", "ünï"]);
+		expect(back.map((e) => [...e.bytes])).toEqual([[1, 2, 3], [], [9]]);
+		expect(parseStorageSections(serializeStorageSections([]))).toEqual([]);
+	});
+
+	// contract: RESTORE-2
+	it("refuses a storage section that is truncated, padded or holds a damaged name", () => {
+		const good = serializeStorageSections([{ name: "aos", bytes: new Uint8Array([1, 2]) }]);
+		// One byte short of the data the entry declares.
+		expect(() => parseStorageSections(good.subarray(0, good.length - 1))).toThrow(ECSRestoreError);
+		// One trailing byte past the last entry.
+		const padded = new Uint8Array(good.length + 1);
+		padded.set(good);
+		expect(() => parseStorageSections(padded)).toThrow(/frame mismatch/);
+		// A count that promises a second entry the bytes do not hold.
+		const more = good.slice();
+		new DataView(more.buffer).setUint32(0, 2, true);
+		expect(() => parseStorageSections(more)).toThrow(/truncated/);
+		// An invalid UTF-8 byte in the name.
+		const bad = good.slice();
+		bad[8] = 0xff;
+		expect(() => parseStorageSections(bad)).toThrow(/UTF-8/);
+		// Too short to hold the count at all.
+		expect(() => parseStorageSections(new Uint8Array(3))).toThrow(ECSRestoreError);
 	});
 
 	it("rejects a bare dense buffer (wrong magic)", () => {
@@ -158,15 +256,26 @@ describe("resume framing + host-state serialization", () => {
 		expect(() => unframeWorldSnapshot(bogus)).toThrow(ECSRestoreError);
 	});
 
+	// contract: RESTORE-2
 	it("rejects a frame with trailing bytes", () => {
-		const framed = frameWorldSnapshot(new Uint8Array([1]), new Uint8Array(0), new Uint8Array(0));
+		const framed = frameWorldSnapshot(
+			new Uint8Array([1]),
+			new Uint8Array(0),
+			new Uint8Array(0),
+			serializeStorageSections([])
+		);
 		const padded = new Uint8Array(framed.length + 1);
 		padded.set(framed, 0); // magic copies through; the lone extra byte fails the frame-length check
 		expect(() => unframeWorldSnapshot(padded)).toThrow(ECSRestoreError);
 	});
 
 	it("magic is the documented constant", () => {
-		const framed = frameWorldSnapshot(new Uint8Array(0), new Uint8Array(0), new Uint8Array(0));
+		const framed = frameWorldSnapshot(
+			new Uint8Array(0),
+			new Uint8Array(0),
+			new Uint8Array(0),
+			serializeStorageSections([])
+		);
 		expect(new DataView(framed.buffer).getUint32(0, true)).toBe(WORLD_SNAPSHOT_MAGIC);
 	});
 });
@@ -197,6 +306,7 @@ describe("restore, mount + reconstruction", () => {
 		}
 	});
 
+	// contract: SAVE-2
 	it("restores a frame whose dense section carries the version the 0.5 line wrote", () => {
 		// Every version 0 store sat at byte 0, so its offsets are offsets from the
 		// header, which is what the current version reads. Its archetype descriptor
@@ -208,7 +318,8 @@ describe("restore, mount + reconstruction", () => {
 		const legacy = frameWorldSnapshot(
 			toLegacyDenseSection(sections.dense),
 			sections.sparse,
-			sections.host
+			sections.host,
+			sections.storage!
 		);
 
 		const dst = build(SAB);
@@ -291,7 +402,7 @@ describe("restore, fails closed", () => {
 		const other = ECS.create({ ...SAB, plugins: [snapshots()] });
 		const Pos2 = other.registerComponent({ x: "i32", y: "i32" });
 		const Life2 = other.registerComponent({ age: "i32", ttl: "i32" });
-		other.registerSparseComponent({ tag: "i32" });
+		other.registerComponent({ tag: "i32" }, { storage: "sparse" });
 		other.startup();
 		const w = other.spawn();
 		other.addComponent(w, Pos2, { x: 0, y: 0 });
@@ -302,6 +413,7 @@ describe("restore, fails closed", () => {
 		expectRejectedLeavesIntact(other, snap, ECSRestoreError);
 	});
 
+	// contract: RESTORE-4
 	it("rejects a snapshot whose entity-index capacity differs, target intact", () => {
 		// Identical registration + dense layout, but a larger entity budget → a
 		// larger entity-index capacity. The capacity guard reads it from the
@@ -328,8 +440,8 @@ describe("restore, fails closed", () => {
 		const other = ECS.create({ ...SAB, plugins: [snapshots()] });
 		const Pos2 = other.registerComponent({ x: "i32" });
 		const Life2 = other.registerComponent({ age: "i32", ttl: "i32" });
-		other.registerSparseComponent({ tag: "i32" });
-		other.registerSparseComponent({ extra: "i32" }); // extra store → mismatch
+		other.registerComponent({ tag: "i32" }, { storage: "sparse" });
+		other.registerComponent({ extra: "i32" }, { storage: "sparse" }); // extra store → mismatch
 		other.startup();
 		const w = other.spawn();
 		other.addComponent(w, Pos2, { x: 0 });

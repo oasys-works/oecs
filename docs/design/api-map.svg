@@ -1,0 +1,1439 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3370 2804" width="3370" height="2804" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif"><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#4a5568"/></marker></defs><rect width="3370" height="2804" fill="#fff"/><text x="40" y="60" font-size="32" fill="#1c2430" font-weight="750" text-anchor="start">oecs: every public function, by what the caller means to do</text>
+<text x="40" y="92" font-size="17" fill="#5a6475" font-weight="400" text-anchor="start">Left: today’s name. Middle: what you must give, then what you get. Right: the proposed name, or what replaces it.</text>
+<circle cx="47" cy="124" r="7" fill="#2f9259"/>
+<text x="62" y="130" font-size="17" fill="#1c2430" font-weight="600" text-anchor="start">keep 273</text>
+<circle cx="197" cy="124" r="7" fill="#c98a12"/>
+<text x="212" y="130" font-size="17" fill="#1c2430" font-weight="600" text-anchor="start">change 46</text>
+<circle cx="347" cy="124" r="7" fill="#7a4fc4"/>
+<text x="362" y="130" font-size="17" fill="#1c2430" font-weight="600" text-anchor="start">decide 12</text>
+<circle cx="497" cy="124" r="7" fill="#7d8696"/>
+<text x="512" y="130" font-size="17" fill="#1c2430" font-weight="600" text-anchor="start">hide 27</text>
+<circle cx="647" cy="124" r="7" fill="#c53d3d"/>
+<text x="662" y="130" font-size="17" fill="#1c2430" font-weight="600" text-anchor="start">remove 4</text>
+<text x="800" y="130" font-size="17" fill="#5a6475" font-weight="400" text-anchor="start">362 entries in 25 intents</text>
+<rect x="40" y="170" width="800" height="337" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 210V180a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V210z" fill="#eef2f8"/>
+<text x="56" y="197" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">1. Start a world</text>
+<circle cx="58" cy="226" r="5" fill="#c98a12"/>
+<text x="72" y="230" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">new ECS()</text>
+<text x="358" y="230" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">options → world, with no plugins</text>
+<text x="826" y="230" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ECS.create()</text>
+<rect x="44" y="236" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="247" r="5" fill="#2f9259"/>
+<text x="72" y="251" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ECS.create</text>
+<text x="358" y="251" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">options, plugins → world</text>
+<circle cx="58" cy="268" r="5" fill="#2f9259"/>
+<text x="72" y="272" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.dispose</text>
+<text x="358" y="272" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → world is gone</text>
+<rect x="44" y="278" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="289" r="5" fill="#2f9259"/>
+<text x="72" y="293" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">VERSION</text>
+<text x="358" y="293" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → package version</text>
+<circle cx="58" cy="310" r="5" fill="#2f9259"/>
+<text x="72" y="314" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.play</text>
+<text x="358" y="314" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → frames run</text>
+<rect x="44" y="320" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="331" r="5" fill="#2f9259"/>
+<text x="72" y="335" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.pause</text>
+<text x="358" y="335" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → frames stop</text>
+<circle cx="58" cy="352" r="5" fill="#2f9259"/>
+<text x="72" y="356" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.toggle</text>
+<text x="358" y="356" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → play or pause</text>
+<rect x="44" y="362" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="373" r="5" fill="#2f9259"/>
+<text x="72" y="377" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.step</text>
+<text x="358" y="377" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">dt → one frame</text>
+<circle cx="58" cy="394" r="5" fill="#2f9259"/>
+<text x="72" y="398" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.stepFrames</text>
+<text x="358" y="398" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">count, dt → that many frames</text>
+<rect x="44" y="404" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="415" r="5" fill="#2f9259"/>
+<text x="72" y="419" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.isRunning</text>
+<text x="358" y="419" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<circle cx="58" cy="436" r="5" fill="#2f9259"/>
+<text x="72" y="440" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.fixedDt</text>
+<text x="358" y="440" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → seconds</text>
+<rect x="44" y="446" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="457" r="5" fill="#2f9259"/>
+<text x="72" y="461" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.maxDt</text>
+<text x="358" y="461" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → seconds</text>
+<circle cx="58" cy="478" r="5" fill="#2f9259"/>
+<text x="72" y="482" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameStepper.dispose</text>
+<text x="358" y="482" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → stepper is gone</text>
+<rect x="40" y="525" width="800" height="148" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 565V535a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V565z" fill="#eef2f8"/>
+<text x="56" y="552" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">2. Describe data</text>
+<circle cx="58" cy="581" r="5" fill="#7a4fc4"/>
+<text x="72" y="585" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.registerComponent</text>
+<text x="358" y="585" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">schema, storage, name → component</text>
+<text x="826" y="585" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">one schema form</text>
+<rect x="44" y="591" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="602" r="5" fill="#2f9259"/>
+<text x="72" y="606" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.registerTag</text>
+<text x="358" y="606" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">storage, name → component, no data</text>
+<circle cx="58" cy="623" r="5" fill="#c53d3d"/>
+<text x="72" y="627" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace" text-decoration="line-through">bundle</text>
+<text x="358" y="627" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, values → bundle</text>
+<text x="826" y="627" font-size="12" fill="#c53d3d" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">Pos({ ... })</text>
+<rect x="44" y="633" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="644" r="5" fill="#2f9259"/>
+<text x="72" y="648" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.template</text>
+<text x="358" y="648" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">bundles → template</text>
+<rect x="40" y="691" width="800" height="316" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 731V701a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V731z" fill="#eef2f8"/>
+<text x="56" y="718" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">3. Make and end entities</text>
+<circle cx="58" cy="747" r="5" fill="#c98a12"/>
+<text x="72" y="751" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.spawn</text>
+<text x="358" y="751" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">template, overrides → entity</text>
+<text x="826" y="751" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">spawn(template or bundles)</text>
+<rect x="44" y="757" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="768" r="5" fill="#c98a12"/>
+<text x="72" y="772" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.spawnBundle</text>
+<text x="358" y="772" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">bundles → entity</text>
+<text x="826" y="772" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">spawn</text>
+<circle cx="58" cy="789" r="5" fill="#2f9259"/>
+<text x="72" y="793" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.spawnMany</text>
+<text x="358" y="793" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">template, count → entities</text>
+<rect x="44" y="799" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="810" r="5" fill="#2f9259"/>
+<text x="72" y="814" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.despawn</text>
+<text x="358" y="814" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → entity is gone</text>
+<circle cx="58" cy="831" r="5" fill="#2f9259"/>
+<text x="72" y="835" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.isAlive</text>
+<text x="358" y="835" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<rect x="44" y="841" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="852" r="5" fill="#2f9259"/>
+<text x="72" y="856" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.entityCount</text>
+<text x="358" y="856" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<circle cx="58" cy="873" r="5" fill="#2f9259"/>
+<text x="72" y="877" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.disable</text>
+<text x="358" y="877" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → queries skip it</text>
+<rect x="44" y="883" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="894" r="5" fill="#2f9259"/>
+<text x="72" y="898" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.enable</text>
+<text x="358" y="898" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → queries see it</text>
+<circle cx="58" cy="915" r="5" fill="#2f9259"/>
+<text x="72" y="919" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.isDisabled</text>
+<text x="358" y="919" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<rect x="44" y="925" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="936" r="5" fill="#2f9259"/>
+<text x="72" y="940" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.isAlive</text>
+<text x="358" y="940" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<circle cx="58" cy="957" r="5" fill="#2f9259"/>
+<text x="72" y="961" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.isDisabled</text>
+<text x="358" y="961" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<rect x="44" y="967" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="978" r="5" fill="#2f9259"/>
+<text x="72" y="982" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">getEntityIndex</text>
+<text x="358" y="982" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → slot number</text>
+<rect x="40" y="1025" width="800" height="316" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 1065V1035a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V1065z" fill="#eef2f8"/>
+<text x="56" y="1052" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">4. Change what an entity has</text>
+<circle cx="58" cy="1081" r="5" fill="#c98a12"/>
+<text x="72" y="1085" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.addComponent</text>
+<text x="358" y="1085" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → has it</text>
+<text x="826" y="1085" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">add</text>
+<rect x="44" y="1091" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1102" r="5" fill="#c98a12"/>
+<text x="72" y="1106" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.addComponents</text>
+<text x="358" y="1106" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, bundles → has them</text>
+<text x="826" y="1106" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">add</text>
+<circle cx="58" cy="1123" r="5" fill="#c98a12"/>
+<text x="72" y="1127" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.removeComponent</text>
+<text x="358" y="1127" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component → lacks it</text>
+<text x="826" y="1127" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">remove</text>
+<rect x="44" y="1133" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1144" r="5" fill="#c98a12"/>
+<text x="72" y="1148" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.removeComponents</text>
+<text x="358" y="1148" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, components → lacks them</text>
+<text x="826" y="1148" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">remove</text>
+<circle cx="58" cy="1165" r="5" fill="#7a4fc4"/>
+<text x="72" y="1169" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.hasComponent</text>
+<text x="358" y="1169" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, dense component → yes or no</text>
+<text x="826" y="1169" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">has</text>
+<rect x="44" y="1175" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1186" r="5" fill="#7a4fc4"/>
+<text x="72" y="1190" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.hasSparse</text>
+<text x="358" y="1190" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, sparse component → yes or no</text>
+<text x="826" y="1190" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">has</text>
+<circle cx="58" cy="1207" r="5" fill="#2f9259"/>
+<text x="72" y="1211" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.batchAddComponent</text>
+<text x="358" y="1211" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">archetype, component → all have it</text>
+<rect x="44" y="1217" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1228" r="5" fill="#2f9259"/>
+<text x="72" y="1232" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.batchRemoveComponent</text>
+<text x="358" y="1232" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">archetype, component → all lack it</text>
+<circle cx="58" cy="1249" r="5" fill="#7a4fc4"/>
+<text x="72" y="1253" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.hasComponent</text>
+<text x="358" y="1253" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, dense component → yes or no</text>
+<text x="826" y="1253" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">has</text>
+<rect x="44" y="1259" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1270" r="5" fill="#7a4fc4"/>
+<text x="72" y="1274" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.hasSparse</text>
+<text x="358" y="1274" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, sparse component → yes or no</text>
+<text x="826" y="1274" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">has</text>
+<circle cx="58" cy="1291" r="5" fill="#7a4fc4"/>
+<text x="72" y="1295" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.addSparse</text>
+<text x="358" y="1295" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → has it now</text>
+<text x="826" y="1295" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">commands.add</text>
+<rect x="44" y="1301" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1312" r="5" fill="#7a4fc4"/>
+<text x="72" y="1316" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.removeSparse</text>
+<text x="358" y="1316" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component → lacks it now</text>
+<text x="826" y="1316" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">commands.remove</text>
+<rect x="40" y="1359" width="800" height="253" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 1399V1369a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V1399z" fill="#eef2f8"/>
+<text x="56" y="1386" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">5. Change later, from a system</text>
+<circle cx="58" cy="1415" r="5" fill="#2f9259"/>
+<text x="72" y="1419" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.commands</text>
+<text x="358" y="1419" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the deferred calls below</text>
+<rect x="44" y="1425" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1436" r="5" fill="#2f9259"/>
+<text x="72" y="1440" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.spawn</text>
+<text x="358" y="1440" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">bundles → entity now, data at flush</text>
+<circle cx="58" cy="1457" r="5" fill="#2f9259"/>
+<text x="72" y="1461" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.add</text>
+<text x="358" y="1461" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, bundles → has them at flush</text>
+<rect x="44" y="1467" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1478" r="5" fill="#c98a12"/>
+<text x="72" y="1482" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.remove</text>
+<text x="358" y="1482" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, one component → lacks it at flush</text>
+<text x="826" y="1482" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">one or many</text>
+<circle cx="58" cy="1499" r="5" fill="#2f9259"/>
+<text x="72" y="1503" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.despawn</text>
+<text x="358" y="1503" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → gone at flush</text>
+<rect x="44" y="1509" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1520" r="5" fill="#2f9259"/>
+<text x="72" y="1524" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.disable</text>
+<text x="358" y="1524" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → skipped after flush</text>
+<circle cx="58" cy="1541" r="5" fill="#2f9259"/>
+<text x="72" y="1545" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">commands.enable</text>
+<text x="358" y="1545" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → seen after flush</text>
+<rect x="44" y="1551" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1562" r="5" fill="#2f9259"/>
+<text x="72" y="1566" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.flush</text>
+<text x="358" y="1566" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → queued changes land now</text>
+<circle cx="58" cy="1583" r="5" fill="#2f9259"/>
+<text x="72" y="1587" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.flush</text>
+<text x="358" y="1587" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → queued changes land now</text>
+<rect x="40" y="1630" width="800" height="400" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 1670V1640a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V1670z" fill="#eef2f8"/>
+<text x="56" y="1657" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">6. Read and write one entity</text>
+<circle cx="58" cy="1686" r="5" fill="#2f9259"/>
+<text x="72" y="1690" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.getField</text>
+<text x="358" y="1690" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number</text>
+<rect x="44" y="1696" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1707" r="5" fill="#2f9259"/>
+<text x="72" y="1711" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.tryGetField</text>
+<text x="358" y="1711" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number or nothing</text>
+<circle cx="58" cy="1728" r="5" fill="#2f9259"/>
+<text x="72" y="1732" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.setField</text>
+<text x="358" y="1732" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, number → written</text>
+<rect x="44" y="1738" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1749" r="5" fill="#2f9259"/>
+<text x="72" y="1753" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.updateField</text>
+<text x="358" y="1753" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, fn → number</text>
+<circle cx="58" cy="1770" r="5" fill="#c98a12"/>
+<text x="72" y="1774" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.refRead</text>
+<text x="358" y="1774" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, entity → read-only view</text>
+<text x="826" y="1774" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">entity first</text>
+<rect x="44" y="1780" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1791" r="5" fill="#2f9259"/>
+<text x="72" y="1795" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.cursor</text>
+<text x="358" y="1795" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → movable view</text>
+<circle cx="58" cy="1812" r="5" fill="#2f9259"/>
+<text x="72" y="1816" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.cursorRead</text>
+<text x="358" y="1816" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → movable read-only view</text>
+<rect x="44" y="1822" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1833" r="5" fill="#2f9259"/>
+<text x="72" y="1837" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">CursorSeek.at</text>
+<text x="358" y="1837" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → the view now points at it</text>
+<circle cx="58" cy="1854" r="5" fill="#2f9259"/>
+<text x="72" y="1858" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.getField</text>
+<text x="358" y="1858" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number</text>
+<rect x="44" y="1864" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1875" r="5" fill="#2f9259"/>
+<text x="72" y="1879" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.tryGetField</text>
+<text x="358" y="1879" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number or nothing</text>
+<circle cx="58" cy="1896" r="5" fill="#2f9259"/>
+<text x="72" y="1900" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.setField</text>
+<text x="358" y="1900" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, number → written</text>
+<rect x="44" y="1906" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1917" r="5" fill="#2f9259"/>
+<text x="72" y="1921" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.updateField</text>
+<text x="358" y="1921" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, fn → number</text>
+<circle cx="58" cy="1938" r="5" fill="#c98a12"/>
+<text x="72" y="1942" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.ref</text>
+<text x="358" y="1942" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, entity → writable view</text>
+<text x="826" y="1942" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">entity first</text>
+<rect x="44" y="1948" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="1959" r="5" fill="#c98a12"/>
+<text x="72" y="1963" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.refRead</text>
+<text x="358" y="1963" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, entity → read-only view</text>
+<text x="826" y="1963" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">entity first</text>
+<circle cx="58" cy="1980" r="5" fill="#2f9259"/>
+<text x="72" y="1984" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.cursor</text>
+<text x="358" y="1984" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → movable view</text>
+<rect x="44" y="1990" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2001" r="5" fill="#2f9259"/>
+<text x="72" y="2005" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.cursorRead</text>
+<text x="358" y="2005" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → movable read-only view</text>
+<rect x="40" y="2048" width="800" height="484" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M40 2088V2058a10 10 0 0 1 10 -10H830a10 10 0 0 1 10 10V2088z" fill="#eef2f8"/>
+<text x="56" y="2075" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">7. Find many entities</text>
+<circle cx="58" cy="2104" r="5" fill="#2f9259"/>
+<text x="72" y="2108" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.query</text>
+<text x="358" y="2108" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → query</text>
+<rect x="44" y="2114" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2125" r="5" fill="#2f9259"/>
+<text x="72" y="2129" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.and</text>
+<text x="358" y="2129" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<circle cx="58" cy="2146" r="5" fill="#2f9259"/>
+<text x="72" y="2150" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.not</text>
+<text x="358" y="2150" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<rect x="44" y="2156" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2167" r="5" fill="#2f9259"/>
+<text x="72" y="2171" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.or</text>
+<text x="358" y="2171" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<circle cx="58" cy="2188" r="5" fill="#2f9259"/>
+<text x="72" y="2192" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.where</text>
+<text x="358" y="2192" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">expression → narrower query</text>
+<rect x="44" y="2198" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2209" r="5" fill="#2f9259"/>
+<text x="72" y="2213" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">and</text>
+<text x="358" y="2213" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components, expressions → expression</text>
+<circle cx="58" cy="2230" r="5" fill="#2f9259"/>
+<text x="72" y="2234" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">or</text>
+<text x="358" y="2234" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components, expressions → expression</text>
+<rect x="44" y="2240" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2251" r="5" fill="#2f9259"/>
+<text x="72" y="2255" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">not</text>
+<text x="358" y="2255" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component or expression → expression</text>
+<circle cx="58" cy="2272" r="5" fill="#2f9259"/>
+<text x="72" y="2276" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.optional</text>
+<text x="358" y="2276" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → same matches, more to read</text>
+<rect x="44" y="2282" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2293" r="5" fill="#2f9259"/>
+<text x="72" y="2297" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.includeDisabled</text>
+<text x="358" y="2297" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → wider query</text>
+<circle cx="58" cy="2314" r="5" fill="#2f9259"/>
+<text x="72" y="2318" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.andRelation</text>
+<text x="358" y="2318" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relations → narrower query</text>
+<rect x="44" y="2324" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2335" r="5" fill="#2f9259"/>
+<text x="72" y="2339" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.notRelation</text>
+<text x="358" y="2339" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relations → narrower query</text>
+<circle cx="58" cy="2356" r="5" fill="#2f9259"/>
+<text x="72" y="2360" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.hierarchy</text>
+<text x="358" y="2360" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relation, depth → parents come first</text>
+<rect x="44" y="2366" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2377" r="5" fill="#2f9259"/>
+<text x="72" y="2381" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HIERARCHY_UNBOUNDED</text>
+<text x="358" y="2381" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → "any depth"</text>
+<circle cx="58" cy="2398" r="5" fill="#2f9259"/>
+<text x="72" y="2402" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.changed</text>
+<text x="358" y="2402" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → only what changed</text>
+<rect x="44" y="2408" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2419" r="5" fill="#2f9259"/>
+<text x="72" y="2423" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.and</text>
+<text x="358" y="2423" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<circle cx="58" cy="2440" r="5" fill="#2f9259"/>
+<text x="72" y="2444" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.not</text>
+<text x="358" y="2444" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<rect x="44" y="2450" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2461" r="5" fill="#2f9259"/>
+<text x="72" y="2465" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.or</text>
+<text x="358" y="2465" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → narrower query</text>
+<circle cx="58" cy="2482" r="5" fill="#2f9259"/>
+<text x="72" y="2486" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.optional</text>
+<text x="358" y="2486" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → more to read</text>
+<rect x="44" y="2492" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="58" cy="2503" r="5" fill="#c53d3d"/>
+<text x="72" y="2507" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace" text-decoration="line-through">QueryBuilder.and</text>
+<text x="358" y="2507" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components → query</text>
+<text x="826" y="2507" font-size="12" fill="#c53d3d" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.query</text>
+<rect x="870" y="170" width="800" height="526" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 210V180a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V210z" fill="#eef2f8"/>
+<text x="886" y="197" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">8. Walk what was found</text>
+<circle cx="888" cy="226" r="5" fill="#2f9259"/>
+<text x="902" y="230" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.forEachColumns</text>
+<text x="1188" y="230" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → columns, count</text>
+<rect x="874" y="236" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="247" r="5" fill="#2f9259"/>
+<text x="902" y="251" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.forEachEntity</text>
+<text x="1188" y="251" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → one entity at a time</text>
+<circle cx="888" cy="268" r="5" fill="#2f9259"/>
+<text x="902" y="272" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.forEachIds</text>
+<text x="1188" y="272" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → a run of ids, count</text>
+<rect x="874" y="278" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="289" r="5" fill="#2f9259"/>
+<text x="902" y="293" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.forEachArchetype</text>
+<text x="1188" y="293" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → read-only archetype</text>
+<circle cx="888" cy="310" r="5" fill="#2f9259"/>
+<text x="902" y="314" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.forEachRelatedTo</text>
+<text x="1188" y="314" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target, callback → linked entities</text>
+<rect x="874" y="320" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="331" r="5" fill="#2f9259"/>
+<text x="902" y="335" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.some</text>
+<text x="1188" y="335" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → yes or no, stops early</text>
+<circle cx="888" cy="352" r="5" fill="#2f9259"/>
+<text x="902" y="356" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.firstEntity</text>
+<text x="1188" y="356" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → entity or nothing</text>
+<rect x="874" y="362" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="373" r="5" fill="#2f9259"/>
+<text x="902" y="377" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.singleEntity</text>
+<text x="1188" y="377" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the only entity</text>
+<circle cx="888" cy="394" r="5" fill="#2f9259"/>
+<text x="902" y="398" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.entityCount</text>
+<text x="1188" y="398" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="874" y="404" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="415" r="5" fill="#2f9259"/>
+<text x="902" y="419" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.forEachColumns</text>
+<text x="1188" y="419" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → columns, count</text>
+<circle cx="888" cy="436" r="5" fill="#2f9259"/>
+<text x="902" y="440" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangedQuery.forEachArchetype</text>
+<text x="1188" y="440" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → read-only archetype</text>
+<rect x="874" y="446" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="457" r="5" fill="#2f9259"/>
+<text x="902" y="461" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.mut</text>
+<text x="1188" y="461" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → writable arrays</text>
+<circle cx="888" cy="478" r="5" fill="#2f9259"/>
+<text x="902" y="482" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.read</text>
+<text x="1188" y="482" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → arrays to read</text>
+<rect x="874" y="488" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="499" r="5" fill="#2f9259"/>
+<text x="902" y="503" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.getColumnRead</text>
+<text x="1188" y="503" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, field → array</text>
+<circle cx="888" cy="520" r="5" fill="#2f9259"/>
+<text x="902" y="524" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.getColumnsRead</text>
+<text x="1188" y="524" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, fields → arrays</text>
+<rect x="874" y="530" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="541" r="5" fill="#2f9259"/>
+<text x="902" y="545" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.getOptionalColumnRead</text>
+<text x="1188" y="545" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, field → array or nothing</text>
+<circle cx="888" cy="562" r="5" fill="#2f9259"/>
+<text x="902" y="566" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.hasComponent</text>
+<text x="1188" y="566" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → yes or no</text>
+<rect x="874" y="572" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="583" r="5" fill="#2f9259"/>
+<text x="902" y="587" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.id</text>
+<text x="1188" y="587" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → archetype id</text>
+<circle cx="888" cy="604" r="5" fill="#2f9259"/>
+<text x="902" y="608" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.entityIds</text>
+<text x="1188" y="608" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → ids</text>
+<rect x="874" y="614" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="625" r="5" fill="#2f9259"/>
+<text x="902" y="629" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.entityCount</text>
+<text x="1188" y="629" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → rows to walk</text>
+<circle cx="888" cy="646" r="5" fill="#2f9259"/>
+<text x="902" y="650" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.totalCount</text>
+<text x="1188" y="650" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → all rows</text>
+<rect x="874" y="656" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="667" r="5" fill="#2f9259"/>
+<text x="902" y="671" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ArchetypeView.disabledCount</text>
+<text x="1188" y="671" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → disabled rows</text>
+<rect x="870" y="714" width="800" height="295" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 754V724a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V754z" fill="#eef2f8"/>
+<text x="886" y="741" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">9. Notice a change</text>
+<circle cx="888" cy="770" r="5" fill="#2f9259"/>
+<text x="902" y="774" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.observe</text>
+<text x="1188" y="774" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, callbacks → handle</text>
+<rect x="874" y="780" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="791" r="5" fill="#2f9259"/>
+<text x="902" y="795" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ObserverHandle.dispose</text>
+<text x="1188" y="795" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → callbacks stop</text>
+<circle cx="888" cy="812" r="5" fill="#2f9259"/>
+<text x="902" y="816" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.trackRows</text>
+<text x="1188" y="816" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → change is kept per row</text>
+<rect x="874" y="822" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="833" r="5" fill="#2f9259"/>
+<text x="902" y="837" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.ticksMut</text>
+<text x="1188" y="837" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → row ticks to stamp</text>
+<circle cx="888" cy="854" r="5" fill="#2f9259"/>
+<text x="902" y="858" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.ticksRead</text>
+<text x="1188" y="858" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → row ticks to compare</text>
+<rect x="874" y="864" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="875" r="5" fill="#2f9259"/>
+<text x="902" y="879" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.tick</text>
+<text x="1188" y="879" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → stamp for a write</text>
+<circle cx="888" cy="896" r="5" fill="#2f9259"/>
+<text x="902" y="900" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChunkColumns.since</text>
+<text x="1188" y="900" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → stamp of my last run</text>
+<rect x="874" y="906" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="917" r="5" fill="#2f9259"/>
+<text x="902" y="921" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.markChanged</text>
+<text x="1188" y="921" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component → change is noted</text>
+<circle cx="888" cy="938" r="5" fill="#7a4fc4"/>
+<text x="902" y="942" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.sparseChanged</text>
+<text x="1188" y="942" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, entity → yes or no</text>
+<text x="1656" y="942" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">changed(entity, comp)</text>
+<rect x="874" y="948" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="959" r="5" fill="#2f9259"/>
+<text x="902" y="963" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.lastRunTick</text>
+<text x="1188" y="963" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → stamp of my last run</text>
+<circle cx="888" cy="980" r="5" fill="#2f9259"/>
+<text x="902" y="984" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.getChangeTick</text>
+<text x="1188" y="984" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → newest stamp</text>
+<rect x="870" y="1027" width="800" height="547" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 1067V1037a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V1067z" fill="#eef2f8"/>
+<text x="886" y="1054" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">10. Describe a system</text>
+<circle cx="888" cy="1083" r="5" fill="#c98a12"/>
+<text x="902" y="1087" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.registerSystem</text>
+<text x="1188" y="1087" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">config, or a function → system</text>
+<text x="1656" y="1087" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">config only</text>
+<rect x="874" y="1093" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1104" r="5" fill="#2f9259"/>
+<text x="902" y="1108" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.removeSystem</text>
+<text x="1188" y="1108" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">system → it stops running</text>
+<circle cx="888" cy="1125" r="5" fill="#2f9259"/>
+<text x="902" y="1129" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.name</text>
+<text x="1188" y="1129" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">text</text>
+<rect x="874" y="1135" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1146" r="5" fill="#2f9259"/>
+<text x="902" y="1150" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.fn</text>
+<text x="1188" y="1150" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">the code to run</text>
+<circle cx="888" cy="1167" r="5" fill="#c98a12"/>
+<text x="902" y="1171" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.reads</text>
+<text x="1188" y="1171" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components it reads</text>
+<text x="1656" y="1171" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">optional if exclusive</text>
+<rect x="874" y="1177" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1188" r="5" fill="#c98a12"/>
+<text x="902" y="1192" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.writes</text>
+<text x="1188" y="1192" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components it writes</text>
+<text x="1656" y="1192" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">optional if exclusive</text>
+<circle cx="888" cy="1209" r="5" fill="#2f9259"/>
+<text x="902" y="1213" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.spawns</text>
+<text x="1188" y="1213" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component sets it creates</text>
+<rect x="874" y="1219" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1230" r="5" fill="#2f9259"/>
+<text x="902" y="1234" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.removes</text>
+<text x="1188" y="1234" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components it removes</text>
+<circle cx="888" cy="1251" r="5" fill="#2f9259"/>
+<text x="902" y="1255" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.despawns</text>
+<text x="1188" y="1255" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">whether it ends entities</text>
+<rect x="874" y="1261" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1272" r="5" fill="#2f9259"/>
+<text x="902" y="1276" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.transitions</text>
+<text x="1188" y="1276" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">what it adds or removes, and from what</text>
+<circle cx="888" cy="1293" r="5" fill="#2f9259"/>
+<text x="902" y="1297" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.resourceReads</text>
+<text x="1188" y="1297" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">resources it reads</text>
+<rect x="874" y="1303" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1314" r="5" fill="#2f9259"/>
+<text x="902" y="1318" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.resourceWrites</text>
+<text x="1188" y="1318" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">resources it writes</text>
+<circle cx="888" cy="1335" r="5" fill="#2f9259"/>
+<text x="902" y="1339" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.relationReads</text>
+<text x="1188" y="1339" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relations it reads</text>
+<rect x="874" y="1345" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1356" r="5" fill="#2f9259"/>
+<text x="902" y="1360" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.relationWrites</text>
+<text x="1188" y="1360" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relations it writes</text>
+<circle cx="888" cy="1377" r="5" fill="#2f9259"/>
+<text x="902" y="1381" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.domainReads</text>
+<text x="1188" y="1381" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">plugin state it reads</text>
+<rect x="874" y="1387" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1398" r="5" fill="#2f9259"/>
+<text x="902" y="1402" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.domainWrites</text>
+<text x="1188" y="1402" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">plugin state it writes</text>
+<circle cx="888" cy="1419" r="5" fill="#2f9259"/>
+<text x="902" y="1423" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.exclusive</text>
+<text x="1188" y="1423" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">full access, no checks</text>
+<rect x="874" y="1429" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1440" r="5" fill="#2f9259"/>
+<text x="902" y="1444" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.onAdded</text>
+<text x="1188" y="1444" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">code to run at startup</text>
+<circle cx="888" cy="1461" r="5" fill="#2f9259"/>
+<text x="902" y="1465" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.onRemoved</text>
+<text x="1188" y="1465" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">code to run at the end</text>
+<rect x="874" y="1471" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1482" r="5" fill="#c53d3d"/>
+<text x="902" y="1486" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace" text-decoration="line-through">config.dispose</text>
+<text x="1188" y="1486" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">code to run at the end</text>
+<text x="1656" y="1486" font-size="12" fill="#c53d3d" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">onRemoved</text>
+<circle cx="888" cy="1503" r="5" fill="#c53d3d"/>
+<text x="902" y="1507" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace" text-decoration="line-through">config.queries</text>
+<text x="1188" y="1507" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components, a second time</text>
+<text x="1656" y="1507" font-size="12" fill="#c53d3d" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">reads and writes</text>
+<rect x="874" y="1513" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1524" r="5" fill="#c98a12"/>
+<text x="902" y="1528" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.parallel</text>
+<text x="1188" y="1528" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">kernel, columns → runs on workers</text>
+<text x="1656" y="1528" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">query is required</text>
+<circle cx="888" cy="1545" r="5" fill="#2f9259"/>
+<text x="902" y="1549" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">config.backendHandle</text>
+<text x="1188" y="1549" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">handle → runs in WASM</text>
+<rect x="870" y="1592" width="800" height="295" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 1632V1602a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V1632z" fill="#eef2f8"/>
+<text x="886" y="1619" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">11. Decide what runs, and when</text>
+<circle cx="888" cy="1648" r="5" fill="#2f9259"/>
+<text x="902" y="1652" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.addSystems</text>
+<text x="1188" y="1652" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">phase, systems → scheduled</text>
+<rect x="874" y="1658" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1669" r="5" fill="#2f9259"/>
+<text x="902" y="1673" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SCHEDULE</text>
+<text x="1188" y="1673" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the seven phases</text>
+<circle cx="888" cy="1690" r="5" fill="#2f9259"/>
+<text x="902" y="1694" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.addPhase</text>
+<text x="1188" y="1694" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name, loop, order → phase</text>
+<rect x="874" y="1700" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1711" r="5" fill="#2f9259"/>
+<text x="902" y="1715" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">systemSet</text>
+<text x="1188" y="1715" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name → set</text>
+<circle cx="888" cy="1732" r="5" fill="#2f9259"/>
+<text x="902" y="1736" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.configureSet</text>
+<text x="1188" y="1736" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">set, order, condition → configured</text>
+<rect x="874" y="1742" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1753" r="5" fill="#2f9259"/>
+<text x="902" y="1757" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runIfResourceEq</text>
+<text x="1188" y="1757" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, value → condition</text>
+<circle cx="888" cy="1774" r="5" fill="#2f9259"/>
+<text x="902" y="1778" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runEveryNTicks</text>
+<text x="1188" y="1778" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">n, offset → condition</text>
+<rect x="874" y="1784" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1795" r="5" fill="#2f9259"/>
+<text x="902" y="1799" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runIfAnyMatch</text>
+<text x="1188" y="1799" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">query → condition</text>
+<circle cx="888" cy="1816" r="5" fill="#2f9259"/>
+<text x="902" y="1820" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runIfNot</text>
+<text x="1188" y="1820" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">condition → condition</text>
+<rect x="874" y="1826" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1837" r="5" fill="#2f9259"/>
+<text x="902" y="1841" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runIfAll</text>
+<text x="1188" y="1841" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">conditions → condition</text>
+<circle cx="888" cy="1858" r="5" fill="#2f9259"/>
+<text x="902" y="1862" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">runIfAny</text>
+<text x="1188" y="1862" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">conditions → condition</text>
+<rect x="870" y="1905" width="800" height="211" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 1945V1915a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V1945z" fill="#eef2f8"/>
+<text x="886" y="1932" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">12. Move time forward</text>
+<circle cx="888" cy="1961" r="5" fill="#2f9259"/>
+<text x="902" y="1965" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.startup</text>
+<text x="1188" y="1965" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → ready for frame one</text>
+<rect x="874" y="1971" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="1982" r="5" fill="#2f9259"/>
+<text x="902" y="1986" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.update</text>
+<text x="1188" y="1986" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">dt → next frame</text>
+<circle cx="888" cy="2003" r="5" fill="#2f9259"/>
+<text x="902" y="2007" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.transact</text>
+<text x="1188" y="2007" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">dt → next frame, or no change at all</text>
+<rect x="874" y="2013" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2024" r="5" fill="#2f9259"/>
+<text x="902" y="2028" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.onTransact</text>
+<text x="1188" y="2028" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">save function → outside state rolls back</text>
+<circle cx="888" cy="2045" r="5" fill="#2f9259"/>
+<text x="902" y="2049" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.fixedTimestep</text>
+<text x="1188" y="2049" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">seconds → fixed step length</text>
+<rect x="874" y="2055" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2066" r="5" fill="#2f9259"/>
+<text x="902" y="2070" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.fixedAlpha</text>
+<text x="1188" y="2070" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → how far into the next step</text>
+<circle cx="888" cy="2087" r="5" fill="#2f9259"/>
+<text x="902" y="2091" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.ecsTick</text>
+<text x="1188" y="2091" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → frame number</text>
+<rect x="870" y="2134" width="800" height="610" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M870 2174V2144a10 10 0 0 1 10 -10H1660a10 10 0 0 1 10 10V2174z" fill="#eef2f8"/>
+<text x="886" y="2161" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">13. Link entities</text>
+<circle cx="888" cy="2190" r="5" fill="#2f9259"/>
+<text x="902" y="2194" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations</text>
+<text x="1188" y="2194" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<rect x="874" y="2200" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2211" r="5" fill="#2f9259"/>
+<text x="902" y="2215" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.register</text>
+<text x="1188" y="2215" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">one or many, cleanup rule → relation</text>
+<circle cx="888" cy="2232" r="5" fill="#2f9259"/>
+<text x="902" y="2236" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">registerChildOf</text>
+<text x="1188" y="2236" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">world → relation</text>
+<rect x="874" y="2242" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2253" r="5" fill="#2f9259"/>
+<text x="902" y="2257" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">registerIsA</text>
+<text x="1188" y="2257" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">world → relation</text>
+<circle cx="888" cy="2274" r="5" fill="#2f9259"/>
+<text x="902" y="2278" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.add</text>
+<text x="1188" y="2278" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation, target → linked</text>
+<rect x="874" y="2284" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2295" r="5" fill="#2f9259"/>
+<text x="902" y="2299" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.remove</text>
+<text x="1188" y="2299" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation, target → unlinked</text>
+<circle cx="888" cy="2316" r="5" fill="#2f9259"/>
+<text x="902" y="2320" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.has</text>
+<text x="1188" y="2320" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → yes or no</text>
+<rect x="874" y="2326" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2337" r="5" fill="#2f9259"/>
+<text x="902" y="2341" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.targetOf</text>
+<text x="1188" y="2341" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entity</text>
+<circle cx="888" cy="2358" r="5" fill="#2f9259"/>
+<text x="902" y="2362" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.targetsOf</text>
+<text x="1188" y="2362" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entities</text>
+<rect x="874" y="2368" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2379" r="5" fill="#2f9259"/>
+<text x="902" y="2383" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.sourcesOf</text>
+<text x="1188" y="2383" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target, relation → entities</text>
+<circle cx="888" cy="2400" r="5" fill="#2f9259"/>
+<text x="902" y="2404" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.forEachSource</text>
+<text x="1188" y="2404" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target, relation, callback → entities</text>
+<rect x="874" y="2410" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2421" r="5" fill="#2f9259"/>
+<text x="902" y="2425" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.pairsOf</text>
+<text x="1188" y="2425" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relation → every pair</text>
+<circle cx="888" cy="2442" r="5" fill="#2f9259"/>
+<text x="902" y="2446" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.sourcesOfAny</text>
+<text x="1188" y="2446" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target → every pair</text>
+<rect x="874" y="2452" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2463" r="5" fill="#2f9259"/>
+<text x="902" y="2467" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.ancestorsOf</text>
+<text x="1188" y="2467" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entities</text>
+<circle cx="888" cy="2484" r="5" fill="#2f9259"/>
+<text x="902" y="2488" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.rootOf</text>
+<text x="1188" y="2488" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entity</text>
+<rect x="874" y="2494" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2505" r="5" fill="#2f9259"/>
+<text x="902" y="2509" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.cascadeOf</text>
+<text x="1188" y="2509" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">root, relation → entities</text>
+<circle cx="888" cy="2526" r="5" fill="#2f9259"/>
+<text x="902" y="2530" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.count</text>
+<text x="1188" y="2530" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number of relations</text>
+<rect x="874" y="2536" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2547" r="5" fill="#2f9259"/>
+<text x="902" y="2551" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">relations.compact</text>
+<text x="1188" y="2551" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → memory given back</text>
+<circle cx="888" cy="2568" r="5" fill="#2f9259"/>
+<text x="902" y="2572" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ANY_RELATION</text>
+<text x="1188" y="2572" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → "every relation"</text>
+<rect x="874" y="2578" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2589" r="5" fill="#c98a12"/>
+<text x="902" y="2593" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.addRelation</text>
+<text x="1188" y="2593" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation, target → linked</text>
+<text x="1656" y="2593" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.add</text>
+<circle cx="888" cy="2610" r="5" fill="#c98a12"/>
+<text x="902" y="2614" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.removeRelation</text>
+<text x="1188" y="2614" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation, target → unlinked</text>
+<text x="1656" y="2614" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.remove</text>
+<rect x="874" y="2620" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2631" r="5" fill="#c98a12"/>
+<text x="902" y="2635" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.hasRelation</text>
+<text x="1188" y="2635" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → yes or no</text>
+<text x="1656" y="2635" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.has</text>
+<circle cx="888" cy="2652" r="5" fill="#c98a12"/>
+<text x="902" y="2656" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.targetOf</text>
+<text x="1188" y="2656" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entity</text>
+<text x="1656" y="2656" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.targetOf</text>
+<rect x="874" y="2662" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2673" r="5" fill="#c98a12"/>
+<text x="902" y="2677" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.targetsOf</text>
+<text x="1188" y="2677" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">source, relation → entities</text>
+<text x="1656" y="2677" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.targetsOf</text>
+<circle cx="888" cy="2694" r="5" fill="#c98a12"/>
+<text x="902" y="2698" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.sourcesOf</text>
+<text x="1188" y="2698" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target, relation → entities</text>
+<text x="1656" y="2698" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.sourcesOf</text>
+<rect x="874" y="2704" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="888" cy="2715" r="5" fill="#c98a12"/>
+<text x="902" y="2719" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.forEachSource</text>
+<text x="1188" y="2719" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">target, relation, callback → entities</text>
+<text x="1656" y="2719" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.relations.forEach..</text>
+<rect x="1700" y="170" width="800" height="253" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 210V180a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V210z" fill="#eef2f8"/>
+<text x="1716" y="197" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">14. Send a message for one frame</text>
+<circle cx="1718" cy="226" r="5" fill="#2f9259"/>
+<text x="1732" y="230" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">events</text>
+<text x="2018" y="230" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<rect x="1704" y="236" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="247" r="5" fill="#2f9259"/>
+<text x="1732" y="251" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">eventKey</text>
+<text x="2018" y="251" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name → key</text>
+<circle cx="1718" cy="268" r="5" fill="#2f9259"/>
+<text x="1732" y="272" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">signalKey</text>
+<text x="2018" y="272" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name → key, no data</text>
+<rect x="1704" y="278" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="289" r="5" fill="#2f9259"/>
+<text x="1732" y="293" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">events.register</text>
+<text x="2018" y="293" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, fields → channel is open</text>
+<circle cx="1718" cy="310" r="5" fill="#c98a12"/>
+<text x="1732" y="314" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">events.registerSignal</text>
+<text x="2018" y="314" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → channel is open</text>
+<text x="2486" y="314" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">register(key)</text>
+<rect x="1704" y="320" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="331" r="5" fill="#2f9259"/>
+<text x="1732" y="335" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">events.emit</text>
+<text x="2018" y="335" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, values → sent</text>
+<circle cx="1718" cy="352" r="5" fill="#2f9259"/>
+<text x="1732" y="356" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">events.read</text>
+<text x="2018" y="356" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → columns, count</text>
+<rect x="1704" y="362" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="373" r="5" fill="#c98a12"/>
+<text x="1732" y="377" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.emit</text>
+<text x="2018" y="377" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, values → sent</text>
+<text x="2486" y="377" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.events.emit</text>
+<circle cx="1718" cy="394" r="5" fill="#c98a12"/>
+<text x="1732" y="398" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.readEvents</text>
+<text x="2018" y="398" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → columns, count</text>
+<text x="2486" y="398" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.events.read</text>
+<rect x="1700" y="441" width="800" height="274" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 481V451a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V481z" fill="#eef2f8"/>
+<text x="1716" y="468" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">15. Share one value</text>
+<circle cx="1718" cy="497" r="5" fill="#2f9259"/>
+<text x="1732" y="501" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resourceKey</text>
+<text x="2018" y="501" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name → key</text>
+<rect x="1704" y="507" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="518" r="5" fill="#2f9259"/>
+<text x="1732" y="522" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resources.register</text>
+<text x="2018" y="522" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, value → stored</text>
+<circle cx="1718" cy="539" r="5" fill="#2f9259"/>
+<text x="1732" y="543" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resources.get</text>
+<text x="2018" y="543" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → value</text>
+<rect x="1704" y="549" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="560" r="5" fill="#2f9259"/>
+<text x="1732" y="564" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resources.set</text>
+<text x="2018" y="564" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, value → replaced</text>
+<circle cx="1718" cy="581" r="5" fill="#2f9259"/>
+<text x="1732" y="585" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resources.has</text>
+<text x="2018" y="585" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → yes or no</text>
+<rect x="1704" y="591" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="602" r="5" fill="#2f9259"/>
+<text x="1732" y="606" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">resources.remove</text>
+<text x="2018" y="606" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → gone</text>
+<circle cx="1718" cy="623" r="5" fill="#c98a12"/>
+<text x="1732" y="627" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.getResource</text>
+<text x="2018" y="627" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → value</text>
+<text x="2486" y="627" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.resources.get</text>
+<rect x="1704" y="633" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="644" r="5" fill="#c98a12"/>
+<text x="1732" y="648" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.setResource</text>
+<text x="2018" y="648" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key, value → replaced</text>
+<text x="2486" y="648" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.resources.set</text>
+<circle cx="1718" cy="665" r="5" fill="#c98a12"/>
+<text x="1732" y="669" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.hasResource</text>
+<text x="2018" y="669" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → yes or no</text>
+<text x="2486" y="669" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.resources.has</text>
+<rect x="1704" y="675" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="686" r="5" fill="#c98a12"/>
+<text x="1732" y="690" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.removeResource</text>
+<text x="2018" y="690" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">key → gone</text>
+<text x="2486" y="690" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ctx.resources.remove</text>
+<rect x="1700" y="733" width="800" height="400" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 773V743a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V773z" fill="#eef2f8"/>
+<text x="1716" y="760" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">16. Write from outside a frame</text>
+<circle cx="1718" cy="789" r="5" fill="#c98a12"/>
+<text x="1732" y="793" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">installHostCommands</text>
+<text x="2018" y="793" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">world, options → queue</text>
+<text x="2486" y="793" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">hostCommands() plugin</text>
+<rect x="1704" y="799" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="810" r="5" fill="#c98a12"/>
+<text x="1732" y="814" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">uninstallHostCommands</text>
+<text x="2018" y="814" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">world, queue → yes or no</text>
+<text x="2486" y="814" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">the same plugin</text>
+<circle cx="1718" cy="831" r="5" fill="#2f9259"/>
+<text x="1732" y="835" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.spawn</text>
+<text x="2018" y="835" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components with values → entity, by callback</text>
+<rect x="1704" y="841" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="852" r="5" fill="#2f9259"/>
+<text x="1732" y="856" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.despawn</text>
+<text x="2018" y="856" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → queued</text>
+<circle cx="1718" cy="873" r="5" fill="#2f9259"/>
+<text x="1732" y="877" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.add</text>
+<text x="2018" y="877" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → queued</text>
+<rect x="1704" y="883" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="894" r="5" fill="#2f9259"/>
+<text x="1732" y="898" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.remove</text>
+<text x="2018" y="898" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component → queued</text>
+<circle cx="1718" cy="915" r="5" fill="#2f9259"/>
+<text x="1732" y="919" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.setField</text>
+<text x="2018" y="919" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, number → queued</text>
+<rect x="1704" y="925" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="936" r="5" fill="#2f9259"/>
+<text x="1732" y="940" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.disable</text>
+<text x="2018" y="940" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → queued</text>
+<circle cx="1718" cy="957" r="5" fill="#2f9259"/>
+<text x="1732" y="961" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.enable</text>
+<text x="2018" y="961" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → queued</text>
+<rect x="1704" y="967" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="978" r="5" fill="#2f9259"/>
+<text x="1732" y="982" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.push</text>
+<text x="2018" y="982" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">command → queued</text>
+<circle cx="1718" cy="999" r="5" fill="#2f9259"/>
+<text x="1732" y="1003" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.clear</text>
+<text x="2018" y="1003" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → queue is empty</text>
+<rect x="1704" y="1009" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1020" r="5" fill="#2f9259"/>
+<text x="1732" y="1024" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.pendingCount</text>
+<text x="2018" y="1024" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<circle cx="1718" cy="1041" r="5" fill="#7d8696"/>
+<text x="1732" y="1045" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.drain</text>
+<text x="2018" y="1045" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">system context → commands applied</text>
+<text x="2486" y="1045" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="1704" y="1051" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1062" r="5" fill="#7d8696"/>
+<text x="1732" y="1066" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandQueue.save</text>
+<text x="2018" y="1066" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → undo function</text>
+<text x="2486" y="1066" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="1718" cy="1083" r="5" fill="#7d8696"/>
+<text x="1732" y="1087" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">applyHostCommand</text>
+<text x="2018" y="1087" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">system context, command → applied</text>
+<text x="2486" y="1087" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="1704" y="1093" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1104" r="5" fill="#7a4fc4"/>
+<text x="1732" y="1108" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">spawnEntry</text>
+<text x="2018" y="1108" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, every value → entry</text>
+<text x="2486" y="1108" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">Pos({ ... })</text>
+<rect x="1700" y="1151" width="800" height="253" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 1191V1161a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V1191z" fill="#eef2f8"/>
+<text x="1716" y="1178" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">17. Record and replay</text>
+<circle cx="1718" cy="1207" r="5" fill="#2f9259"/>
+<text x="1732" y="1211" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.log</text>
+<text x="2018" y="1211" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → command log</text>
+<rect x="1704" y="1217" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1228" r="5" fill="#2f9259"/>
+<text x="1732" y="1232" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.snapshotLog</text>
+<text x="2018" y="1232" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → command log, a copy</text>
+<circle cx="1718" cy="1249" r="5" fill="#2f9259"/>
+<text x="1732" y="1253" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.seed</text>
+<text x="2018" y="1253" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="1704" y="1259" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1270" r="5" fill="#7d8696"/>
+<text x="1732" y="1274" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.openTick</text>
+<text x="2018" y="1274" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">tick, dt → new entry</text>
+<text x="2486" y="1274" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="1718" cy="1291" r="5" fill="#7d8696"/>
+<text x="1732" y="1295" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.record</text>
+<text x="2018" y="1295" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">command → logged</text>
+<text x="2486" y="1295" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="1704" y="1301" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1312" r="5" fill="#7d8696"/>
+<text x="1732" y="1316" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">HostCommandRecorder.save</text>
+<text x="2018" y="1316" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → undo function</text>
+<text x="2486" y="1316" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="1718" cy="1333" r="5" fill="#2f9259"/>
+<text x="1732" y="1337" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">serializeCommandLog</text>
+<text x="2018" y="1337" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">command log → data to store</text>
+<rect x="1704" y="1343" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1354" r="5" fill="#2f9259"/>
+<text x="1732" y="1358" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">deserializeCommandLog</text>
+<text x="2018" y="1358" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">stored data → command log</text>
+<circle cx="1718" cy="1375" r="5" fill="#2f9259"/>
+<text x="1732" y="1379" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">replayCommandLog</text>
+<text x="2018" y="1379" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">world, queue, command log → hashes</text>
+<rect x="1700" y="1422" width="800" height="232" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 1462V1432a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V1462z" fill="#eef2f8"/>
+<text x="1716" y="1449" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">18. Save and compare a world</text>
+<circle cx="1718" cy="1478" r="5" fill="#2f9259"/>
+<text x="1732" y="1482" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots</text>
+<text x="2018" y="1482" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<rect x="1704" y="1488" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1499" r="5" fill="#2f9259"/>
+<text x="1732" y="1503" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.capture</text>
+<text x="2018" y="1503" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → bytes</text>
+<circle cx="1718" cy="1520" r="5" fill="#2f9259"/>
+<text x="1732" y="1524" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.restore</text>
+<text x="2018" y="1524" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">bytes → world as it was</text>
+<rect x="1704" y="1530" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1541" r="5" fill="#7a4fc4"/>
+<text x="1732" y="1545" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.captureSparse</text>
+<text x="2018" y="1545" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → bytes, part of a world</text>
+<text x="2486" y="1545" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">capture</text>
+<circle cx="1718" cy="1562" r="5" fill="#7a4fc4"/>
+<text x="1732" y="1566" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.restoreSparse</text>
+<text x="2018" y="1566" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">bytes → part of a world</text>
+<text x="2486" y="1566" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">restore</text>
+<rect x="1704" y="1572" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1583" r="5" fill="#2f9259"/>
+<text x="1732" y="1587" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.stateHash</text>
+<text x="2018" y="1587" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<circle cx="1718" cy="1604" r="5" fill="#2f9259"/>
+<text x="1732" y="1608" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">snapshots.deterministic</text>
+<text x="2018" y="1608" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<rect x="1704" y="1614" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1625" r="5" fill="#2f9259"/>
+<text x="1732" y="1629" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ECS_SNAPSHOT_VERSION</text>
+<text x="2018" y="1629" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → format number</text>
+<rect x="1700" y="1672" width="800" height="295" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 1712V1682a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V1712z" fill="#eef2f8"/>
+<text x="1716" y="1699" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">19. Show it in a UI</text>
+<circle cx="1718" cy="1728" r="5" fill="#2f9259"/>
+<text x="1732" y="1732" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">solid</text>
+<text x="2018" y="1732" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<rect x="1704" y="1738" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1749" r="5" fill="#2f9259"/>
+<text x="1732" y="1753" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">solid.component</text>
+<text x="2018" y="1753" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, function → view</text>
+<circle cx="1718" cy="1770" r="5" fill="#2f9259"/>
+<text x="1732" y="1774" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">solid.fields</text>
+<text x="2018" y="1774" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, fields → view</text>
+<rect x="1704" y="1780" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1791" r="5" fill="#2f9259"/>
+<text x="1732" y="1795" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">solid.singleton</text>
+<text x="2018" y="1795" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, entity, fields → view</text>
+<circle cx="1718" cy="1812" r="5" fill="#2f9259"/>
+<text x="1732" y="1816" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SolidComponentView.cell</text>
+<text x="2018" y="1816" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → signal</text>
+<rect x="1704" y="1822" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1833" r="5" fill="#2f9259"/>
+<text x="1732" y="1837" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SolidComponentView.keys</text>
+<text x="2018" y="1837" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → signal of ids</text>
+<circle cx="1718" cy="1854" r="5" fill="#2f9259"/>
+<text x="1732" y="1858" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SolidComponentView.dispose</text>
+<text x="2018" y="1858" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → view is gone</text>
+<rect x="1704" y="1864" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1875" r="5" fill="#2f9259"/>
+<text x="1732" y="1879" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SolidSingletonView.value</text>
+<text x="2018" y="1879" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → Solid store</text>
+<circle cx="1718" cy="1896" r="5" fill="#2f9259"/>
+<text x="1732" y="1900" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SolidSingletonView.dispose</text>
+<text x="2018" y="1900" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → view is gone</text>
+<rect x="1704" y="1906" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="1917" r="5" fill="#2f9259"/>
+<text x="1732" y="1921" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">RowReader.eid</text>
+<text x="2018" y="1921" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → entity</text>
+<circle cx="1718" cy="1938" r="5" fill="#2f9259"/>
+<text x="1732" y="1942" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">RowReader.field</text>
+<text x="2018" y="1942" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">field → number</text>
+<rect x="1700" y="1985" width="800" height="652" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M1700 2025V1995a10 10 0 0 1 10 -10H2490a10 10 0 0 1 10 10V2025z" fill="#eef2f8"/>
+<text x="1716" y="2012" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">20. Edit with undo</text>
+<circle cx="1718" cy="2041" r="5" fill="#2f9259"/>
+<text x="1732" y="2045" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.transaction</text>
+<text x="2018" y="2045" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">function → one undo step</text>
+<rect x="1704" y="2051" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2062" r="5" fill="#2f9259"/>
+<text x="1732" y="2066" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.spawn</text>
+<text x="2018" y="2066" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components with values → undo step</text>
+<circle cx="1718" cy="2083" r="5" fill="#2f9259"/>
+<text x="1732" y="2087" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.despawn</text>
+<text x="2018" y="2087" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, values to restore → undo step</text>
+<rect x="1704" y="2093" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2104" r="5" fill="#2f9259"/>
+<text x="1732" y="2108" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.setField</text>
+<text x="2018" y="2108" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, number → undo step</text>
+<circle cx="1718" cy="2125" r="5" fill="#2f9259"/>
+<text x="1732" y="2129" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.add</text>
+<text x="2018" y="2129" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → undo step</text>
+<rect x="1704" y="2135" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2146" r="5" fill="#2f9259"/>
+<text x="1732" y="2150" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.remove</text>
+<text x="2018" y="2150" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → undo step</text>
+<circle cx="1718" cy="2167" r="5" fill="#2f9259"/>
+<text x="1732" y="2171" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.disable</text>
+<text x="2018" y="2171" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → undo step</text>
+<rect x="1704" y="2177" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2188" r="5" fill="#2f9259"/>
+<text x="1732" y="2192" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.enable</text>
+<text x="2018" y="2192" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → undo step</text>
+<circle cx="1718" cy="2209" r="5" fill="#2f9259"/>
+<text x="1732" y="2213" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.undo</text>
+<text x="2018" y="2213" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<rect x="1704" y="2219" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2230" r="5" fill="#2f9259"/>
+<text x="1732" y="2234" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.redo</text>
+<text x="2018" y="2234" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<circle cx="1718" cy="2251" r="5" fill="#2f9259"/>
+<text x="1732" y="2255" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.canUndo</text>
+<text x="2018" y="2255" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<rect x="1704" y="2261" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2272" r="5" fill="#2f9259"/>
+<text x="1732" y="2276" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.canRedo</text>
+<text x="2018" y="2276" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<circle cx="1718" cy="2293" r="5" fill="#2f9259"/>
+<text x="1732" y="2297" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.depths</text>
+<text x="2018" y="2297" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → stack sizes</text>
+<rect x="1704" y="2303" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2314" r="5" fill="#2f9259"/>
+<text x="1732" y="2318" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.clear</text>
+<text x="2018" y="2318" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → no history</text>
+<circle cx="1718" cy="2335" r="5" fill="#2f9259"/>
+<text x="1732" y="2339" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.onChange</text>
+<text x="2018" y="2339" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → stop function</text>
+<rect x="1704" y="2345" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2356" r="5" fill="#2f9259"/>
+<text x="1732" y="2360" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.committedField</text>
+<text x="2018" y="2360" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number</text>
+<circle cx="1718" cy="2377" r="5" fill="#2f9259"/>
+<text x="1732" y="2381" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Editor.pendingField</text>
+<text x="2018" y="2381" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field → number</text>
+<rect x="1704" y="2387" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2398" r="5" fill="#2f9259"/>
+<text x="1732" y="2402" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.spawn</text>
+<text x="2018" y="2402" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">components with values → in this step</text>
+<circle cx="1718" cy="2419" r="5" fill="#2f9259"/>
+<text x="1732" y="2423" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.despawn</text>
+<text x="2018" y="2423" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, values to restore → in this step</text>
+<rect x="1704" y="2429" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2440" r="5" fill="#2f9259"/>
+<text x="1732" y="2444" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.setField</text>
+<text x="2018" y="2444" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, field, number → in step</text>
+<circle cx="1718" cy="2461" r="5" fill="#2f9259"/>
+<text x="1732" y="2465" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.add</text>
+<text x="2018" y="2465" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → in this step</text>
+<rect x="1704" y="2471" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2482" r="5" fill="#2f9259"/>
+<text x="1732" y="2486" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.remove</text>
+<text x="2018" y="2486" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component, values → in this step</text>
+<circle cx="1718" cy="2503" r="5" fill="#2f9259"/>
+<text x="1732" y="2507" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.disable</text>
+<text x="2018" y="2507" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → in this step</text>
+<rect x="1704" y="2513" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2524" r="5" fill="#2f9259"/>
+<text x="1732" y="2528" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">TransactionBuilder.enable</text>
+<text x="2018" y="2528" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → in this step</text>
+<circle cx="1718" cy="2545" r="5" fill="#2f9259"/>
+<text x="1732" y="2549" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">fieldHandle</text>
+<text x="2018" y="2549" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">editor, entity, component, field → handle</text>
+<rect x="1704" y="2555" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2566" r="5" fill="#2f9259"/>
+<text x="1732" y="2570" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FieldHandle.value</text>
+<text x="2018" y="2570" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<circle cx="1718" cy="2587" r="5" fill="#2f9259"/>
+<text x="1732" y="2591" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FieldHandle.set</text>
+<text x="2018" y="2591" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">number → undo step</text>
+<rect x="1704" y="2597" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="1718" cy="2608" r="5" fill="#2f9259"/>
+<text x="1732" y="2612" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FieldHandle.pending</text>
+<text x="2018" y="2612" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="2530" y="170" width="800" height="295" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M2530 210V180a10 10 0 0 1 10 -10H3320a10 10 0 0 1 10 10V210z" fill="#eef2f8"/>
+<text x="2546" y="197" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">21. Run on workers</text>
+<circle cx="2548" cy="226" r="5" fill="#2f9259"/>
+<text x="2562" y="230" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">workers</text>
+<text x="2848" y="230" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<rect x="2534" y="236" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="247" r="5" fill="#2f9259"/>
+<text x="2562" y="251" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">workers.attach</text>
+<text x="2848" y="251" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">count → pool</text>
+<circle cx="2548" cy="268" r="5" fill="#2f9259"/>
+<text x="2562" y="272" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">workers.detach</text>
+<text x="2848" y="272" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → workers stop</text>
+<rect x="2534" y="278" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="289" r="5" fill="#2f9259"/>
+<text x="2562" y="293" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">workers.pool</text>
+<text x="2848" y="293" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → pool or nothing</text>
+<circle cx="2548" cy="310" r="5" fill="#2f9259"/>
+<text x="2562" y="314" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.count</text>
+<text x="2848" y="314" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="2534" y="320" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="331" r="5" fill="#2f9259"/>
+<text x="2562" y="335" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.settled</text>
+<text x="2848" y="335" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → every kernel is loaded</text>
+<circle cx="2548" cy="352" r="5" fill="#c98a12"/>
+<text x="2562" y="356" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.detach</text>
+<text x="2848" y="356" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → workers stop</text>
+<text x="3316" y="356" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">workers.detach</text>
+<rect x="2534" y="362" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="373" r="5" fill="#7d8696"/>
+<text x="2562" y="377" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.attach</text>
+<text x="2848" y="377" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">engine parts → pool</text>
+<text x="3316" y="377" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="394" r="5" fill="#7d8696"/>
+<text x="2562" y="398" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.register</text>
+<text x="2848" y="398" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">engine parts → kernel is loading</text>
+<text x="3316" y="398" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="404" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="415" r="5" fill="#7d8696"/>
+<text x="2562" y="419" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">WorkerPool.run</text>
+<text x="2848" y="419" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">engine parts → pass is done</text>
+<text x="3316" y="419" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="436" r="5" fill="#2f9259"/>
+<text x="2562" y="440" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">DEFAULT_JOIN_TIMEOUT_MS</text>
+<text x="2848" y="440" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → milliseconds</text>
+<rect x="2530" y="483" width="800" height="400" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M2530 523V493a10 10 0 0 1 10 -10H3320a10 10 0 0 1 10 10V523z" fill="#eef2f8"/>
+<text x="2546" y="510" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">22. Reach the memory (WASM)</text>
+<circle cx="2548" cy="539" r="5" fill="#c98a12"/>
+<text x="2562" y="543" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.memoryPlan</text>
+<text x="2848" y="543" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the sizes chosen</text>
+<text x="3316" y="543" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.plan</text>
+<rect x="2534" y="549" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="560" r="5" fill="#c98a12"/>
+<text x="2562" y="564" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.wasmMemory</text>
+<text x="2848" y="564" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → WebAssembly memory</text>
+<text x="3316" y="564" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.wasm</text>
+<circle cx="2548" cy="581" r="5" fill="#c98a12"/>
+<text x="2562" y="585" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.columnStore</text>
+<text x="2848" y="585" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the raw store</text>
+<text x="3316" y="585" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.columnStore</text>
+<rect x="2534" y="591" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="602" r="5" fill="#c98a12"/>
+<text x="2562" y="606" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.regionOffset</text>
+<text x="2848" y="606" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">region id → byte offset</text>
+<text x="3316" y="606" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.region</text>
+<circle cx="2548" cy="623" r="5" fill="#c98a12"/>
+<text x="2562" y="627" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.regionHandle</text>
+<text x="2848" y="627" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">region id → bytes, offset</text>
+<text x="3316" y="627" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.region</text>
+<rect x="2534" y="633" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="644" r="5" fill="#c98a12"/>
+<text x="2562" y="648" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.regionHandles</text>
+<text x="2848" y="648" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">region ids → bytes, offsets</text>
+<text x="3316" y="648" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.region</text>
+<circle cx="2548" cy="665" r="5" fill="#c98a12"/>
+<text x="2562" y="669" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.subscribeLayout</text>
+<text x="2848" y="669" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">listener → stop function</text>
+<text x="3316" y="669" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.onLayout</text>
+<rect x="2534" y="675" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="686" r="5" fill="#c98a12"/>
+<text x="2562" y="690" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.attachBackend</text>
+<text x="2848" y="690" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">backend → detach function</text>
+<text x="3316" y="690" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.attach..</text>
+<circle cx="2548" cy="707" r="5" fill="#c98a12"/>
+<text x="2562" y="711" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.fieldId</text>
+<text x="2848" y="711" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, field → number</text>
+<text x="3316" y="711" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.fieldId</text>
+<rect x="2534" y="717" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="728" r="5" fill="#c98a12"/>
+<text x="2562" y="732" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.entityIdAtRow</text>
+<text x="2848" y="732" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">archetype, row → entity</text>
+<text x="3316" y="732" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.entityAt</text>
+<circle cx="2548" cy="749" r="5" fill="#c98a12"/>
+<text x="2562" y="753" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.publishRowCounts</text>
+<text x="2848" y="753" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → WASM sees row counts</text>
+<text x="3316" y="753" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">ecs.memory.publish..</text>
+<rect x="2534" y="759" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="770" r="5" fill="#2f9259"/>
+<text x="2562" y="774" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">storeBaseAbove</text>
+<text x="2848" y="774" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">module exports → byte offset</text>
+<circle cx="2548" cy="791" r="5" fill="#2f9259"/>
+<text x="2562" y="795" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">growableSabAllocator</text>
+<text x="2848" y="795" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">max bytes → allocator</text>
+<rect x="2534" y="801" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="812" r="5" fill="#2f9259"/>
+<text x="2562" y="816" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">fixedSabAllocator</text>
+<text x="2848" y="816" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">max bytes → allocator</text>
+<circle cx="2548" cy="833" r="5" fill="#2f9259"/>
+<text x="2562" y="837" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">wasmMemoryAllocator</text>
+<text x="2848" y="837" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">WebAssembly memory → allocator</text>
+<rect x="2534" y="843" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="854" r="5" fill="#2f9259"/>
+<text x="2562" y="858" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">DEFAULT_SAB_ALLOCATOR</text>
+<text x="2848" y="858" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → allocator</text>
+<rect x="2530" y="901" width="800" height="631" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M2530 941V911a10 10 0 0 1 10 -10H3320a10 10 0 0 1 10 10V941z" fill="#eef2f8"/>
+<text x="2546" y="928" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">23. Write a plugin</text>
+<circle cx="2548" cy="957" r="5" fill="#2f9259"/>
+<text x="2562" y="961" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Plugin.name</text>
+<text x="2848" y="961" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">text</text>
+<rect x="2534" y="967" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="978" r="5" fill="#2f9259"/>
+<text x="2562" y="982" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Plugin.requires</text>
+<text x="2848" y="982" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">plugin names it needs</text>
+<circle cx="2548" cy="999" r="5" fill="#2f9259"/>
+<text x="2562" y="1003" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Plugin.install</text>
+<text x="2848" y="1003" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">host → what the world gains</text>
+<rect x="2534" y="1009" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1020" r="5" fill="#2f9259"/>
+<text x="2562" y="1024" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.world</text>
+<text x="2848" y="1024" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → world</text>
+<circle cx="2548" cy="1041" r="5" fill="#7a4fc4"/>
+<text x="2562" y="1045" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.store</text>
+<text x="2848" y="1045" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → the whole engine store</text>
+<text x="3316" y="1045" font-size="12" fill="#7a4fc4" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">named hooks only</text>
+<rect x="2534" y="1051" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1062" r="5" fill="#2f9259"/>
+<text x="2562" y="1066" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.context</text>
+<text x="2848" y="1066" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → system context</text>
+<circle cx="2548" cy="1083" r="5" fill="#2f9259"/>
+<text x="2562" y="1087" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.memory</text>
+<text x="2848" y="1087" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → bytes, offset</text>
+<rect x="2534" y="1093" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1104" r="5" fill="#2f9259"/>
+<text x="2562" y="1108" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.changes</text>
+<text x="2848" y="1108" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → change feed</text>
+<circle cx="2548" cy="1125" r="5" fill="#2f9259"/>
+<text x="2562" y="1129" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.onSettle</text>
+<text x="2848" y="1129" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → runs after each frame</text>
+<rect x="2534" y="1135" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1146" r="5" fill="#2f9259"/>
+<text x="2562" y="1150" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.onPrewarm</text>
+<text x="2848" y="1150" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → archetypes made early</text>
+<circle cx="2548" cy="1167" r="5" fill="#2f9259"/>
+<text x="2562" y="1171" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.onDispose</text>
+<text x="2848" y="1171" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → runs at the end</text>
+<rect x="2534" y="1177" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1188" r="5" fill="#2f9259"/>
+<text x="2562" y="1192" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.installRoute</text>
+<text x="2848" y="1192" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">planner → control</text>
+<circle cx="2548" cy="1209" r="5" fill="#2f9259"/>
+<text x="2562" y="1213" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">PluginHost.registerStorage</text>
+<text x="2848" y="1213" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">provider → saved with the world</text>
+<rect x="2534" y="1219" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1230" r="5" fill="#2f9259"/>
+<text x="2562" y="1234" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">accessDomain</text>
+<text x="2848" y="1234" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">name → a term for reads and writes</text>
+<circle cx="2548" cy="1251" r="5" fill="#2f9259"/>
+<text x="2562" y="1255" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.configureObservation</text>
+<text x="2848" y="1255" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, flags → feed is on</text>
+<rect x="2534" y="1261" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1272" r="5" fill="#2f9259"/>
+<text x="2562" y="1276" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.configureSparseObservation</text>
+<text x="2848" y="1276" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, flags → feed is on</text>
+<circle cx="2548" cy="1293" r="5" fill="#2f9259"/>
+<text x="2562" y="1297" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.drainSet</text>
+<text x="2848" y="1297" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → changed entities</text>
+<rect x="2534" y="1303" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1314" r="5" fill="#2f9259"/>
+<text x="2562" y="1318" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.drainSparseSet</text>
+<text x="2848" y="1318" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → changed entities</text>
+<circle cx="2548" cy="1335" r="5" fill="#2f9259"/>
+<text x="2562" y="1339" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.forEachChangedArchetype</text>
+<text x="2848" y="1339" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component, tick → archetypes</text>
+<rect x="2534" y="1345" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1356" r="5" fill="#2f9259"/>
+<text x="2562" y="1360" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.collectEnabledWith</text>
+<text x="2848" y="1360" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → entities</text>
+<circle cx="2548" cy="1377" r="5" fill="#2f9259"/>
+<text x="2562" y="1381" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.addStructuralHook</text>
+<text x="2848" y="1381" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">callback → adds and removes</text>
+<rect x="2534" y="1387" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1398" r="5" fill="#2f9259"/>
+<text x="2562" y="1402" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.noteScan</text>
+<text x="2848" y="1402" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component → change is noted</text>
+<circle cx="2548" cy="1419" r="5" fill="#2f9259"/>
+<text x="2562" y="1423" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.isAlive</text>
+<text x="2848" y="1423" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<rect x="2534" y="1429" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1440" r="5" fill="#2f9259"/>
+<text x="2562" y="1444" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.isDisabled</text>
+<text x="2848" y="1444" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity → yes or no</text>
+<circle cx="2548" cy="1461" r="5" fill="#2f9259"/>
+<text x="2562" y="1465" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ChangeFeed.hasComponent</text>
+<text x="2848" y="1465" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">entity, component → yes or no</text>
+<rect x="2534" y="1471" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1482" r="5" fill="#2f9259"/>
+<text x="2562" y="1486" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">observers</text>
+<text x="2848" y="1486" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → plugin</text>
+<circle cx="2548" cy="1503" r="5" fill="#7d8696"/>
+<text x="2562" y="1507" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ObserverRegistry</text>
+<text x="2848" y="1507" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">engine parts → the observer engine</text>
+<text x="3316" y="1507" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2530" y="1550" width="800" height="358" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M2530 1590V1560a10 10 0 0 1 10 -10H3320a10 10 0 0 1 10 10V1590z" fill="#eef2f8"/>
+<text x="2546" y="1577" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">24. See what happened</text>
+<circle cx="2548" cy="1606" r="5" fill="#2f9259"/>
+<text x="2562" y="1610" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.setTrace</text>
+<text x="2848" y="1610" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">sink → every event of a frame</text>
+<rect x="2534" y="1616" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1627" r="5" fill="#2f9259"/>
+<text x="2562" y="1631" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameTraceRecorder.frames</text>
+<text x="2848" y="1631" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → recorded frames</text>
+<circle cx="2548" cy="1648" r="5" fill="#2f9259"/>
+<text x="2562" y="1652" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameTraceRecorder.reset</text>
+<text x="2848" y="1652" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → nothing recorded</text>
+<rect x="2534" y="1658" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1669" r="5" fill="#2f9259"/>
+<text x="2562" y="1673" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">FrameTraceRecorder (11 hooks)</text>
+<text x="2848" y="1673" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">called by the engine</text>
+<circle cx="2548" cy="1690" r="5" fill="#2f9259"/>
+<text x="2562" y="1694" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.systemCount</text>
+<text x="2848" y="1694" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="2534" y="1700" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1711" r="5" fill="#2f9259"/>
+<text x="2562" y="1715" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.archetypeCount</text>
+<text x="2848" y="1715" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<circle cx="2548" cy="1732" r="5" fill="#2f9259"/>
+<text x="2562" y="1736" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.archetypeCount</text>
+<text x="2848" y="1736" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<rect x="2534" y="1742" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1753" r="5" fill="#2f9259"/>
+<text x="2562" y="1757" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ECSError</text>
+<text x="2848" y="1757" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">category, message → error</text>
+<circle cx="2548" cy="1774" r="5" fill="#2f9259"/>
+<text x="2562" y="1778" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ECS_ERROR</text>
+<text x="2848" y="1778" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → every category</text>
+<rect x="2534" y="1784" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1795" r="5" fill="#2f9259"/>
+<text x="2562" y="1799" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">isEcsError</text>
+<text x="2848" y="1799" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">anything → yes or no</text>
+<circle cx="2548" cy="1816" r="5" fill="#2f9259"/>
+<text x="2562" y="1820" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ECSRestoreError</text>
+<text x="2848" y="1820" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">thrown by restore</text>
+<rect x="2534" y="1826" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1837" r="5" fill="#c98a12"/>
+<text x="2562" y="1841" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">StoreRestoreError</text>
+<text x="2848" y="1841" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">thrown by restore, not an ECSError</text>
+<text x="3316" y="1841" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">an ECSError</text>
+<circle cx="2548" cy="1858" r="5" fill="#c98a12"/>
+<text x="2562" y="1862" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SparseRestoreError</text>
+<text x="2848" y="1862" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">thrown by restore, not an ECSError</text>
+<text x="3316" y="1862" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">an ECSError</text>
+<rect x="2534" y="1868" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="1879" r="5" fill="#c98a12"/>
+<text x="2562" y="1883" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">SabUnavailableError</text>
+<text x="2848" y="1883" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">no shared memory, not an ECSError</text>
+<text x="3316" y="1883" font-size="12" fill="#c98a12" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">an ECSError</text>
+<rect x="2530" y="1926" width="800" height="421" rx="10" fill="#fff" stroke="#d5dae2" stroke-width="1.5"/>
+<path d="M2530 1966V1936a10 10 0 0 1 10 -10H3320a10 10 0 0 1 10 10V1966z" fill="#eef2f8"/>
+<text x="2546" y="1953" font-size="18" fill="#1c2430" font-weight="700" text-anchor="start">25. Engine parts showing on public classes</text>
+<circle cx="2548" cy="1982" r="5" fill="#7d8696"/>
+<text x="2562" y="1986" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.resolveQuery</text>
+<text x="2848" y="1986" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component masks → query</text>
+<text x="3316" y="1986" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="1992" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2003" r="5" fill="#7d8696"/>
+<text x="2562" y="2007" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.nextQueryId</text>
+<text x="2848" y="2007" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<text x="3316" y="2007" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2024" r="5" fill="#7d8696"/>
+<text x="2562" y="2028" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.getLastRunTick</text>
+<text x="2848" y="2028" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<text x="3316" y="2028" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2034" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2045" r="5" fill="#7d8696"/>
+<text x="2562" y="2049" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.getQueryDirtyEpoch</text>
+<text x="2848" y="2049" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<text x="3316" y="2049" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2066" r="5" fill="#7d8696"/>
+<text x="2562" y="2070" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.noteScan</text>
+<text x="2848" y="2070" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">component id → noted</text>
+<text x="3316" y="2070" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2076" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2087" r="5" fill="#7d8696"/>
+<text x="2562" y="2091" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.forEachSparseMatch</text>
+<text x="2848" y="2091" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">masks, terms → entities</text>
+<text x="3316" y="2091" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2108" r="5" fill="#7d8696"/>
+<text x="2562" y="2112" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.forEachSparseIds</text>
+<text x="2848" y="2112" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">masks, terms → ids</text>
+<text x="3316" y="2112" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2118" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2129" r="5" fill="#7d8696"/>
+<text x="2562" y="2133" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.forEachTargetMatch</text>
+<text x="2848" y="2133" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">masks, terms → entities</text>
+<text x="3316" y="2133" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2150" r="5" fill="#7d8696"/>
+<text x="2562" y="2154" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.forEachHierarchyMatch</text>
+<text x="2848" y="2154" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">masks, terms → entities</text>
+<text x="3316" y="2154" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2160" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2171" r="5" fill="#7d8696"/>
+<text x="2562" y="2175" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ecs.relationBackingSparseId</text>
+<text x="2848" y="2175" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">relation → number</text>
+<text x="3316" y="2175" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2192" r="5" fill="#7d8696"/>
+<text x="2562" y="2196" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.defs</text>
+<text x="2848" y="2196" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → components</text>
+<text x="3316" y="2196" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2202" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2213" r="5" fill="#7d8696"/>
+<text x="2562" y="2217" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.include</text>
+<text x="2848" y="2217" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → component mask</text>
+<text x="3316" y="2217" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2234" r="5" fill="#7d8696"/>
+<text x="2562" y="2238" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.id</text>
+<text x="2848" y="2238" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → number</text>
+<text x="3316" y="2238" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2244" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2255" r="5" fill="#7d8696"/>
+<text x="2562" y="2259" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.terms</text>
+<text x="2848" y="2259" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → term record</text>
+<text x="3316" y="2259" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<circle cx="2548" cy="2276" r="5" fill="#7d8696"/>
+<text x="2562" y="2280" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.includesDisabled</text>
+<text x="2848" y="2280" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → yes or no</text>
+<text x="3316" y="2280" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<rect x="2534" y="2286" width="792" height="21" fill="#f8f9fb"/>
+<circle cx="2548" cy="2297" r="5" fill="#7d8696"/>
+<text x="2562" y="2301" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">Query.archetypes</text>
+<text x="2848" y="2301" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → archetypes</text>
+<text x="3316" y="2301" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">forEachArchetype</text>
+<circle cx="2548" cy="2318" r="5" fill="#7d8696"/>
+<text x="2562" y="2322" font-size="12.5" fill="#1c2430" font-weight="500" text-anchor="start" font-family="Menlo,Consolas,monospace">ctx.trace</text>
+<text x="2848" y="2322" font-size="13" fill="#5a6475" font-weight="400" text-anchor="start">nothing → trace sink</text>
+<text x="3316" y="2322" font-size="12" fill="#7d8696" font-weight="600" text-anchor="end" font-family="Menlo,Consolas,monospace">internal</text>
+<text x="40" y="2780" font-size="15" fill="#5a6475" font-weight="400" text-anchor="start">Not drawn: types, the /primitives and /internal entries, and members already marked internal in the source. See API_CONTRACT.md.</text></svg>

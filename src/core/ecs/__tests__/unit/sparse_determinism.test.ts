@@ -39,6 +39,7 @@ const Hp = { hp: "i32" } as const;
 const Cooldown = { ready_at: "i16", charges: "i32" } as const;
 
 describe("sparse stateHash, canonical ordering", () => {
+	// contract: SPARSE-2
 	it("is independent of sparse insertion order", () => {
 		const a = capStore({ deterministic: true });
 		const b = capStore({ deterministic: true });
@@ -143,23 +144,24 @@ describe("sparse determinism across destroy and generation bump", () => {
 		a.addSparse(a2, Ha, { hp: 30 });
 		a.destroyEntity(a1);
 
-		// World B holds the same two live members (indices 0 and 2) and never
-		// touched index 1. Purge must make these worlds agree.
+		// World B gives out the same ids, and its middle entity never had sparse
+		// data. Purge must make these worlds agree.
 		const b = capStore({ deterministic: true });
 		const Hb = b.registerSparseComponent(Hp);
 		const b0 = b.createEntity();
-		b.createEntity(); // index 1, no sparse data
+		const b1 = b.createEntity(); // index 1, no sparse data
 		const b2 = b.createEntity();
 		b.addSparse(b0, Hb, { hp: 10 });
 		b.addSparse(b2, Hb, { hp: 30 });
+		b.destroyEntity(b1);
 
 		expect(a.stateHash()).toBe(b.stateHash());
 	});
 
 	it("a recycled slot carries fresh data, not the prior occupant's", () => {
 		// Destroy index 0's occupant, recycle it (generation bumps), give the
-		// recycled entity different data. The digest must match a world built
-		// directly with that data, the stale row must not leak in.
+		// recycled entity different data. The digest must match a world whose first
+		// occupant had no data, the stale row must not leak in.
 		const a = capStore({ deterministic: true });
 		const Ha = a.registerSparseComponent(Hp);
 		const a0 = a.createEntity();
@@ -170,6 +172,7 @@ describe("sparse determinism across destroy and generation bump", () => {
 
 		const b = capStore({ deterministic: true });
 		const Hb = b.registerSparseComponent(Hp);
+		b.destroyEntity(b.createEntity());
 		const b0 = b.createEntity();
 		b.addSparse(b0, Hb, { hp: 222 });
 
@@ -207,11 +210,12 @@ describe("sparse snapshot and restore round-trip", () => {
 		const src = build().store;
 		const bytes = src.snapshotSparse();
 
-		// A fresh world with the same registrations restored from the bytes
+		// A second world with the same registrations and entities restored from the bytes
 		// must produce the same digest (membership + every field).
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
 		dst.registerSparseComponent(Cooldown);
+		for (let i = 0; i < 4; i++) dst.createEntity();
 		dst.restoreSparse(bytes);
 
 		expect(dst.stateHash()).toBe(src.stateHash());
@@ -226,6 +230,7 @@ describe("sparse snapshot and restore round-trip", () => {
 		const h = dst.registerSparseComponent(Hp);
 		dst.registerSparseComponent(Cooldown);
 		const e = dst.createEntity();
+		for (let i = 1; i < 4; i++) dst.createEntity();
 		dst.addSparse(e, h, { hp: 9999 }); // stale data, must be wiped
 
 		dst.restoreSparse(bytes);
@@ -286,6 +291,7 @@ describe("sparse restore validation, defensive hardening", () => {
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
 	});
 
+	// contract: SPARSE-4
 	it("rejects a field-type swap with matching name + count", () => {
 		// Same field name + count, different type tag. Field count alone can't tell
 		// {hp:i16} from {hp:i32} apart. The fingerprint folds the type, so it does.
@@ -298,6 +304,7 @@ describe("sparse restore validation, defensive hardening", () => {
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
 	});
 
+	// contract: SPARSE-4
 	it("rejects a field-name swap with matching type + count", () => {
 		// The complement of the type-swap case: same type and count, a different name.
 		// Two single-field user stores of the same integer type isolate the name
@@ -322,6 +329,7 @@ describe("sparse restore validation, defensive hardening", () => {
 
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
+		dst.createEntity();
 		expect(() => dst.restoreSparse(bytes)).not.toThrow();
 		expect(dst.stateHash()).toBe(src.stateHash());
 	});
@@ -384,5 +392,22 @@ describe("sparse restore validation, defensive hardening", () => {
 		const dst = capStore({ deterministic: true });
 		dst.registerSparseComponent(Hp);
 		expect(() => dst.restoreSparse(bytes)).toThrow(SparseRestoreError);
+	});
+});
+
+describe("a refused sparse restore", () => {
+	// contract: SPARSE-4
+	it("leaves every sparse value as it was when one member is gone", () => {
+		const store = capStore({ deterministic: true });
+		const hp = store.registerSparseComponent(Hp);
+		const kept = store.createEntity();
+		const gone = store.createEntity();
+		store.addSparse(kept, hp, { hp: 1 });
+		store.addSparse(gone, hp, { hp: 2 });
+		const bytes = store.snapshotSparse();
+		store.setSparseField(kept, hp, "hp", 9);
+		store.destroyEntity(gone);
+		expect(() => store.restoreSparse(bytes)).toThrow(SparseRestoreError);
+		expect(store.getSparseField(kept, hp, "hp")).toBe(9);
 	});
 });

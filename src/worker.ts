@@ -1,19 +1,12 @@
 /***
- * The engine's worker entry, `@oasys/oecs/worker`.
+ * The worker entry of the package, `@oasys/oecs/worker`.
  *
- * `world.workers.attach` starts this file. It picks the runtime, builds the worker
- * body, and hands every message to it. It exports nothing, because a worker is
- * started and not imported.
- *
- * Node and the node-compatible runtimes take their start payload from
- * `workerData`, which is there before the first message. A browser worker takes
- * it from the first message instead.
- *
- * Every import below names the file with its extension. This entry ships as its
- * own bundle, and the tests load the source through plain node, which resolves
- * a relative specifier by its extension.
+ * The pool in `plugins/workers` starts this file in each thread. It picks the
+ * runtime, Node or a browser, and gives each message of the host to the runtime of
+ * `plugins/workers/worker_loop.ts`. It builds as a bundle of its own.
  ***/
 
+// contract: PACKAGE-6
 import { loadNodeThreads } from "./plugins/workers/node_threads.ts";
 import { createWorkerRuntime, type WorkerRuntime } from "./plugins/workers/worker_loop.ts";
 import type { HostMessage, WorkerReply, WorkerStart } from "./plugins/workers/protocol.ts";
@@ -27,6 +20,7 @@ function startBrowser(): void {
 	const scope = globalThis as unknown as WorkerScope;
 	let runtime: WorkerRuntime | null = null;
 	scope.addEventListener("message", (event: MessageEvent) => {
+		// contract: WORKER-7
 		if (runtime === null) {
 			runtime = createWorkerRuntime(event.data as WorkerStart, (reply) => scope.postMessage(reply));
 			scope.postMessage({ type: "ready" });
@@ -37,13 +31,11 @@ function startBrowser(): void {
 }
 
 function startNode(): void {
-	// Dynamic, and not a top-level await: the CommonJS build has no top-level
-	// await. `loadNodeThreads` hides the specifier from a bundler, which would
-	// otherwise report an externalized node builtin for a branch the browser
-	// never runs.
+	// contract: PACKAGE-7, PACKAGE-8
 	void loadNodeThreads().then((threads) => {
 		const port = threads.parentPort;
 		if (port === null) return;
+		// contract: WORKER-7
 		const runtime = createWorkerRuntime(threads.workerData as WorkerStart, (reply) =>
 			port.postMessage(reply)
 		);

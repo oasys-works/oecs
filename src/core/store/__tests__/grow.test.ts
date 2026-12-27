@@ -8,10 +8,17 @@ import {
 	TYPE_TAG,
 	type ArchetypeSpec
 } from "..";
-import { growableSabAllocator, wasmMemoryAllocator } from "../allocator";
+import {
+	growableSabAllocator,
+	heapArrayBufferAllocator,
+	STORE_MAX_BYTE_OFFSET,
+	wasmMemoryAllocator
+} from "../allocator";
 import { extendColumnStore } from "../extend";
 import { growColumnStore, StoreGrowError } from "../grow";
-import type { ColumnStoreInternal } from "../column_store";
+import { growEntityIndex } from "../grow_index";
+import { STORE_HEADER_OFFSETS } from "../header";
+import { StoreLayoutOverflowError, type ColumnStoreInternal } from "../column_store";
 
 function spec(
 	archetypeId: number,
@@ -71,6 +78,7 @@ describe("growColumnStore", () => {
 		expect(readStoreHeader(gen2.view).viewStamp).toBe(2);
 	});
 
+	// contract: STORE-4
 	it("preserves view_stamp wrap-around at u32 max", () => {
 		const old = createColumnStore([
 			spec(0, 4, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.i32 }])
@@ -258,6 +266,7 @@ describe("growColumnStore in-place fast path (growable allocator)", () => {
 		expect(res.store.archetypes.get(1)!.rowCapacity).toBe(4);
 	});
 
+	// contract: STORE-3
 	it("does not move non-grown archetypes' column byte_offs (regression guard)", () => {
 		const alloc = growableSabAllocator();
 		const old = twoArchWorld(alloc);
@@ -277,6 +286,7 @@ describe("growColumnStore in-place fast path (growable allocator)", () => {
 		expect(next.archetypes.get(1)!.columns.get(columnKey(2, 0))!.byteOff).toBe(before);
 	});
 
+	// contract: STORE-16
 	it("preserves grown archetype live rows at the new capacity", () => {
 		const alloc = growableSabAllocator();
 		const old = twoArchWorld(alloc);
@@ -320,6 +330,7 @@ describe("growColumnStore in-place fast path (growable allocator)", () => {
 		expect(Array.from(ny.subarray(0, 2))).toEqual([7.5, 8.5]);
 	});
 
+	// contract: STORE-4
 	it("bumps view_stamp and updates capacity on the in-place path", () => {
 		const alloc = growableSabAllocator();
 		const old = twoArchWorld(alloc);
@@ -375,6 +386,7 @@ describe("growColumnStore in-place fast path (growable allocator)", () => {
 		expect(res.store.archetypes.get(1)!.columns.get(columnKey(2, 0))!.byteOff).toBe(arch1Off);
 	});
 
+	// contract: STORE-13
 	it("survives repeated in-place grows (doubling ramp)", () => {
 		const alloc = growableSabAllocator();
 		let store = twoArchWorld(alloc);
@@ -404,6 +416,7 @@ describe("growColumnStore in-place fast path (growable allocator)", () => {
 });
 
 describe("growColumnStore, descriptor headroom policy survives", () => {
+	// contract: STORE-14
 	it("an in-place grow carries the reserved-descriptor-bytes policy forward", () => {
 		const alloc = growableSabAllocator(1024 * 1024);
 		const reserved = archetypeDescriptorBytes(1) * 2;
@@ -429,5 +442,48 @@ describe("growColumnStore, descriptor headroom policy survives", () => {
 		// realloc still re-reserves it. Without the carry, an extend→grow→extend
 		// sequence would drop to zero slack on the final realloc.
 		expect((grown.store as ColumnStoreInternal)._reservedDescriptorBytes).toBe(reserved);
+	});
+});
+
+describe("growEntityIndex", () => {
+	const oddColumn = [spec(0, 3, [{ componentId: 1, fieldId: 0, typeTag: TYPE_TAG.u8 }])];
+
+	// contract: STORE-4
+	it("raises the view stamp by one", () => {
+		const old = createColumnStore(oddColumn, growableSabAllocator(1 << 20), {
+			entityIndexCapacity: 4
+		});
+		const next = growEntityIndex(old, 8);
+		expect(readStoreHeader(next.view).viewStamp).toBe(1);
+		expect(next.header.viewStamp).toBe(1);
+	});
+
+	// contract: STORE-10
+	it("puts the index at an aligned byte behind a column that ends at an odd one", () => {
+		const old = createColumnStore(oddColumn, growableSabAllocator(1 << 20), {
+			entityIndexCapacity: 4
+		});
+		expect(old.header.capacity % 4).not.toBe(0);
+		const next = growEntityIndex(old, 8);
+		expect(readStoreHeader(next.view).entityIndexOff).toBeGreaterThanOrEqual(old.header.capacity);
+		expect(readStoreHeader(next.view).entityIndexOff % 16).toBe(0);
+	});
+
+	// contract: STORE-7
+	it("refuses an index that ends past 2³¹ before it asks the allocator", () => {
+		const heap = heapArrayBufferAllocator(1 << 20);
+		const asked: number[] = [];
+		const alloc = Object.assign(
+			(bytes: number) => {
+				asked.push(bytes);
+				return heap(Math.min(bytes, 1 << 20));
+			},
+			{ isInPlace: true as const }
+		);
+		const store = createColumnStore(oddColumn, alloc, { entityIndexCapacity: 4 });
+		store.view.setUint32(STORE_HEADER_OFFSETS.capacity, STORE_MAX_BYTE_OFFSET - 64, true);
+		asked.length = 0;
+		expect(() => growEntityIndex(store, 64)).toThrow(StoreLayoutOverflowError);
+		expect(asked).toEqual([]);
 	});
 });

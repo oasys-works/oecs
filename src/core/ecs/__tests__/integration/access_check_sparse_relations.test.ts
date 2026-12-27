@@ -11,6 +11,7 @@
 // spaces never alias one another.
 
 import { describe, expect, it } from "vitest";
+import { resourceKey } from "../../resource";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import type { SystemContext } from "../../system_context";
@@ -24,7 +25,6 @@ function base(overrides: Partial<SystemConfig>): SystemConfig {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],
@@ -45,7 +45,7 @@ function runOnce(world: ECS, cfg: SystemConfig): () => void {
 describe("Sparse access validation", () => {
 	it("throws when a system adds an undeclared sparse component", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
 
 		const tick = runOnce(
@@ -61,19 +61,19 @@ describe("Sparse access validation", () => {
 		expect(tick).toThrow(/system 'sparse_adder'.*sparse component.*did not declare/);
 	});
 
-	it("permits a sparse add, remove and set when declared in sparseWrites", () => {
+	it("permits a sparse add, remove and set when declared in writes", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
 
 		const tick = runOnce(
 			world,
 			base({
 				name: "sparse_writer",
-				sparseWrites: [Cooldown],
+				writes: [Cooldown],
 				fn(ctx) {
 					ctx.addSparse(e, Cooldown, { ready_at: 5 });
-					ctx.setSparseField(e, Cooldown, "ready_at", 9);
+					ctx.setField(e, Cooldown, "ready_at", 9);
 					ctx.removeSparse(e, Cooldown);
 				}
 			})
@@ -84,9 +84,9 @@ describe("Sparse access validation", () => {
 
 	it("throws when a system removes an undeclared sparse component", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
-		world.addSparse(e, Cooldown, { ready_at: 1 }); // host-side: not checked
+		world.addComponent(e, Cooldown, { ready_at: 1 }); // host-side: not checked
 
 		const tick = runOnce(
 			world,
@@ -103,16 +103,16 @@ describe("Sparse access validation", () => {
 
 	it("throws when a system writes an undeclared sparse field", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
-		world.addSparse(e, Cooldown, { ready_at: 1 });
+		world.addComponent(e, Cooldown, { ready_at: 1 });
 
 		const tick = runOnce(
 			world,
 			base({
 				name: "sparse_field_writer",
 				fn(ctx) {
-					ctx.setSparseField(e, Cooldown, "ready_at", 9);
+					ctx.setField(e, Cooldown, "ready_at", 9);
 				}
 			})
 		);
@@ -122,16 +122,16 @@ describe("Sparse access validation", () => {
 
 	it("throws when a system reads an undeclared sparse field", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
-		world.addSparse(e, Cooldown, { ready_at: 1 });
+		world.addComponent(e, Cooldown, { ready_at: 1 });
 
 		const tick = runOnce(
 			world,
 			base({
 				name: "sparse_reader",
 				fn(ctx) {
-					ctx.getSparseField(e, Cooldown, "ready_at");
+					ctx.getField(e, Cooldown, "ready_at");
 				}
 			})
 		);
@@ -139,11 +139,11 @@ describe("Sparse access validation", () => {
 		expect(tick).toThrow(/system 'sparse_reader'.*sparse component.*did not declare/);
 	});
 
-	it("a declared sparseWrites implicitly authorises reads of the same component", () => {
+	it("a declared write implicitly authorises reads of the same component", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
-		world.addSparse(e, Cooldown, { ready_at: 7 });
+		world.addComponent(e, Cooldown, { ready_at: 7 });
 
 		let observed = -1;
 		const tick = runOnce(
@@ -151,9 +151,9 @@ describe("Sparse access validation", () => {
 			base({
 				// Only declares the write, must still be allowed to read it.
 				name: "sparse_write_implies_read",
-				sparseWrites: [Cooldown],
+				writes: [Cooldown],
 				fn(ctx) {
-					observed = ctx.getSparseField(e, Cooldown, "ready_at");
+					observed = ctx.getField(e, Cooldown, "ready_at");
 				}
 			})
 		);
@@ -162,20 +162,20 @@ describe("Sparse access validation", () => {
 		expect(observed).toBe(7);
 	});
 
-	it("a sparseReads-only declaration permits reads but still blocks writes", () => {
+	it("a reads-only declaration permits reads but still blocks writes", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
-		world.addSparse(e, Cooldown, { ready_at: 7 });
+		world.addComponent(e, Cooldown, { ready_at: 7 });
 
 		const tick = runOnce(
 			world,
 			base({
 				name: "sparse_read_only",
-				sparseReads: [Cooldown],
+				reads: [Cooldown],
 				fn(ctx) {
-					ctx.getSparseField(e, Cooldown, "ready_at"); // ok
-					ctx.setSparseField(e, Cooldown, "ready_at", 9); // not declared as write
+					ctx.getField(e, Cooldown, "ready_at"); // ok
+					ctx.setField(e, Cooldown, "ready_at", 9); // not declared as write
 				}
 			})
 		);
@@ -183,9 +183,10 @@ describe("Sparse access validation", () => {
 		expect(tick).toThrow(/system 'sparse_read_only'.*write.*sparse component.*did not declare/);
 	});
 
+	// contract: ACCESS-9
 	it("hasSparse is a membership probe and is not access-checked", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
 
 		let seen = true;
@@ -265,6 +266,7 @@ describe("Relation access validation", () => {
 		expect(tick).toThrow(/system 'relation_reader'.*relation.*did not declare/);
 	});
 
+	// contract: ACCESS-1
 	it("a declared relationWrites implicitly authorises reads of the same relation", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Targets = world.relations.register();
@@ -288,6 +290,7 @@ describe("Relation access validation", () => {
 		expect(observed).toBe(b);
 	});
 
+	// contract: ACCESS-9
 	it("hasRelation is a membership probe and is not access-checked", () => {
 		const world = ECS.create({ plugins: [relations()] });
 		const Targets = world.relations.register();
@@ -316,7 +319,7 @@ describe("Access id spaces are disjoint", () => {
 		// id 0 in their respective spaces. A single merged set would wrongly let
 		// the declared dense write authorise the sparse add.
 		const Pos = world.registerComponent(["x"] as const);
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const e = world.spawn();
 		world.addComponent(e, Pos, { x: 1 });
 
@@ -336,7 +339,7 @@ describe("Access id spaces are disjoint", () => {
 
 	it("a sparse write declaration does not authorise a same-numbered relation", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const Targets = world.relations.register();
 		const a = world.spawn();
 		const b = world.spawn();
@@ -345,7 +348,7 @@ describe("Access id spaces are disjoint", () => {
 			world,
 			base({
 				name: "sparse_writer_touching_relation",
-				sparseWrites: [Cooldown], // sparse id 0 declared...
+				writes: [Cooldown], // sparse id 0 declared...
 				fn(ctx) {
 					ctx.addRelation(a, Targets, b); // ...relation id 0 must still throw
 				}
@@ -359,20 +362,71 @@ describe("Access id spaces are disjoint", () => {
 describe("Sparse and relation access outside any system", () => {
 	it("host-side sparse + relation mutations are never access-checked", () => {
 		const world = ECS.create({ plugins: [relations()] });
-		const Cooldown = world.registerSparseComponent(["ready_at"] as const);
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
 		const Targets = world.relations.register();
 		const a = world.spawn();
 		const b = world.spawn();
 
 		// No active system → accessCheck is a no-op for all of these.
 		expect(() => {
-			world.addSparse(a, Cooldown, { ready_at: 3 });
-			world.setSparseField(a, Cooldown, "ready_at", 4);
-			world.getSparseField(a, Cooldown, "ready_at");
-			world.removeSparse(a, Cooldown);
+			world.addComponent(a, Cooldown, { ready_at: 3 });
+			world.setField(a, Cooldown, "ready_at", 4);
+			world.getField(a, Cooldown, "ready_at");
+			world.removeComponent(a, Cooldown);
 			world.relations.add(a, Targets, b);
 			world.relations.targetOf(a, Targets);
 			world.relations.remove(a, Targets, b);
 		}).not.toThrow();
+	});
+});
+
+describe("a question to the world itself, inside a system", () => {
+	// contract: ACCESS-9
+	it("needs no declaration either", () => {
+		const world = ECS.create({ plugins: [relations()] });
+		const Cooldown = world.registerComponent(["ready_at"] as const, { storage: "sparse" });
+		const Pos = world.registerComponent(["x"] as const);
+		const Score = resourceKey<number>("Score");
+		world.resources.register(Score, 1);
+		const e = world.spawnBundle(Pos, Cooldown);
+		let seen: boolean[] = [];
+		const tick = runOnce(
+			world,
+			base({
+				name: "world_prober",
+				fn() {
+					seen = [
+						world.hasComponent(e, Pos),
+						world.hasSparse(e, Cooldown),
+						world.resources.has(Score)
+					];
+				}
+			})
+		);
+		expect(tick).not.toThrow();
+		expect(seen).toEqual([true, true, true]);
+	});
+});
+
+describe("the access check after a startup", () => {
+	// contract: ACCESS-3
+	it("is over for the host, also after an onAdded hook that throws", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x"] as const);
+		const e = world.spawnBundle(Pos({ x: 4 }));
+		let bad = true;
+		const system = base({
+			name: "hooked",
+			fn() {},
+			onAdded() {
+				if (bad) throw new Error("bad");
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, world.registerSystem(system));
+		expect(() => world.startup()).toThrow("bad");
+		expect(world.getField(e, Pos, "x")).toBe(4);
+		bad = false;
+		world.startup();
+		expect(world.getField(e, Pos, "x")).toBe(4);
 	});
 });

@@ -17,6 +17,7 @@
  * Requires `pnpm build` first (the probe imports `dist/index.js`, the artifact
  * a user receives, not a bundle of `src/`).
  */
+import "../record-probe.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

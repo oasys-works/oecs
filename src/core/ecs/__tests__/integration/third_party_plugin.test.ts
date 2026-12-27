@@ -26,7 +26,9 @@ import { ECS } from "../../ecs";
 import { ECSError, ECS_ERROR } from "../../utils/error";
 import type { ComponentDef } from "../../component";
 import type { EntityID } from "../../entity";
+import { storeOnlyHost } from "../../plugin";
 import type { ChangeFeed, Plugin, PluginHost, RouteControl } from "../../plugin";
+import { Store } from "../../store";
 import type { SystemConfig } from "../../system";
 import { SCHEDULE } from "../../phase";
 import { relations } from "../../../../plugins/relations";
@@ -104,6 +106,7 @@ interface DetourPlugin {
 class Detour {
 	public ran = 0;
 	public disposed = 0;
+	public readonly released: object[] = [];
 	public control: RouteControl | null = null;
 
 	/** The registration seam. `undefined` leaves the system on its own `fn`. */
@@ -111,6 +114,11 @@ class Detour {
 		const name = config.name;
 		if (name === undefined || !name.startsWith("detour.")) return undefined;
 		return { label: name };
+	}
+
+	/** The removal seam. It gets the plan that `plan` made. */
+	public release(plan: object): void {
+		this.released.push(plan);
 	}
 
 	/** The dispatch seam. True means this route ran the body. */
@@ -192,6 +200,7 @@ describe("a plugin written outside this package", () => {
 		expect(world.audit.runs[2]).toBeGreaterThan(world.audit.runs[1]);
 	});
 
+	// contract: BACKEND-1, PLUGIN-5
 	it("lets a plugin outside this package claim a system body", () => {
 		const world = ECS.create({ plugins: [detour()] });
 		const route = world.detour;
@@ -239,6 +248,23 @@ describe("a plugin written outside this package", () => {
 		expect(plain).toBe(3);
 	});
 
+	// contract: PLUGIN-5
+	it("tells a route once when a system it claims is removed", () => {
+		const world = ECS.create({ plugins: [detour()] });
+		const route = world.detour;
+		const body = { reads: [], writes: [], fn: () => {} };
+		const claimed = world.registerSystem({ ...body, name: "detour.claimed" });
+		const stays = world.registerSystem({ ...body, name: "detour.stays" });
+		const kept = world.registerSystem({ ...body, name: "kept" });
+		world.addSystems(SCHEDULE.UPDATE, claimed, stays, kept);
+		world.removeSystem(kept);
+		expect(route.released).toEqual([]);
+		world.removeSystem(claimed);
+		expect(route.released).toEqual([{ label: "detour.claimed" }]);
+		world.dispose();
+		expect(route.released.length).toBe(1);
+	});
+
 	it("runs a plugin's dispose hook when the world goes away", () => {
 		const world = ECS.create({ plugins: [detour()] });
 		const route = world.detour;
@@ -247,6 +273,7 @@ describe("a plugin written outside this package", () => {
 		expect(route.disposed).toBe(1);
 	});
 
+	// contract: PLUGIN-5
 	it("refuses a second system dispatch route", () => {
 		const err = thrown(() => ECS.create({ plugins: [detour(), { ...detour(), name: "second" }] }));
 		expect(err.category).toBe(ECS_ERROR.PLUGIN_ALREADY_INSTALLED);
@@ -259,6 +286,7 @@ describe("a plugin written outside this package", () => {
 		expect(err.message).toContain("audit");
 	});
 
+	// contract: PLUGIN-1
 	it("refuses a plugin whose requires is not installed yet", () => {
 		// The list is walked in order, so a dependency has to come first.
 		const err = thrown(() => ECS.create({ plugins: [audit(), relations()] }));
@@ -280,11 +308,175 @@ describe("a plugin written outside this package", () => {
 		expect(err.message).toContain("spawn");
 	});
 
+	// contract: PLUGIN-3
 	it("lets a plugin fill a reserved slot, which is what the first-party ones do", () => {
 		// `observe` is a reserved slot: a bare world declares it so it can name
 		// the missing plugin, and the plugin that fills it is meant to replace
 		// it. The collision check has to skip exactly those.
 		const world = ECS.create({ plugins: [observers()] });
 		expect(typeof world.observe).toBe("function");
+	});
+
+	// contract: PLUGIN-1
+	it("sees the facades of the plugins before it in the list, and no other", () => {
+		const seen: string[][] = [];
+		const names = ["first", "second", "third"];
+		const plugin = (name: string): Plugin<object> => ({
+			name,
+			install(host: PluginHost): object {
+				seen.push(names.filter((member) => member in host.world));
+				return { [name]: 1 };
+			}
+		});
+		ECS.create({ plugins: names.map(plugin) });
+		expect(seen).toEqual([[], ["first"], ["first", "second"]]);
+	});
+
+	// contract: PLUGIN-7
+	it("runs the settle hooks of the others when one throws, and the update throws the first error", () => {
+		const ran: string[] = [];
+		const settles = (name: string, throws: boolean): Plugin<object> => ({
+			name,
+			install(host: PluginHost): object {
+				host.onSettle(() => {
+					ran.push(name);
+					if (throws) throw new Error(name);
+				});
+				return {};
+			}
+		});
+		const world = ECS.create({
+			plugins: [settles("a", true), settles("b", true), settles("c", false)]
+		});
+		world.startup();
+		expect(() => world.update(0)).toThrow(/^a$/);
+		expect(ran).toEqual(["a", "b", "c"]);
+	});
+
+	// contract: PLUGIN-6
+	it("gets the WebAssembly.Memory itself, which outlives the buffer that a growth replaces", () => {
+		let host: PluginHost | undefined;
+		const reader: Plugin<object> = {
+			name: "reader",
+			install(given: PluginHost): object {
+				host = given;
+				return {};
+			}
+		};
+		const world = ECS.create({
+			memory: { entities: 1 << 18, backing: { wasm: { maximumPages: 1024 } } },
+			plugins: [reader]
+		});
+		const P = world.registerComponent({ x: "i32" });
+		const { backing } = host!.memory;
+		const before = world.columnStore.buffer;
+		world.spawnMany(world.template(P), 200_000);
+		expect(world.columnStore.buffer).not.toBe(before);
+		expect(host!.memory.backing).toBe(backing);
+		expect((backing as WebAssembly.Memory).buffer).toBe(world.columnStore.buffer);
+
+		ECS.create({ memory: { backing: "heap", maxBytes: 1 << 22 }, plugins: [reader] });
+		expect(host!.memory.backing).toBeNull();
+		const shared = ECS.create({
+			memory: { backing: "shared", maxBytes: 1 << 22 },
+			plugins: [reader]
+		});
+		expect(host!.memory.backing).toBe(shared.columnStore.buffer);
+	});
+
+	// contract: PLUGIN-8
+	it("gets the store and a named refusal for all else when it is installed on a bare store", () => {
+		const store = new Store();
+		const host = storeOnlyHost(store);
+		expect(host.store).toBe(store);
+		expect(host.changes).toBe(store);
+		const wanted: Record<string, () => unknown> = {
+			world: () => host.world,
+			context: () => host.context,
+			onSettle: () => host.onSettle(() => {}),
+			onPrewarm: () => host.onPrewarm(() => []),
+			onDispose: () => host.onDispose(() => {}),
+			memory: () => host.memory,
+			installRoute: () => host.installRoute({ plan: () => undefined })
+		};
+		for (const use of Object.values(wanted)) {
+			const err = thrown(use);
+			expect(err.category).toBe(ECS_ERROR.PLUGIN_NOT_INSTALLED);
+			expect(err.message).toContain("bare store");
+		}
+	});
+});
+
+describe("ECS.create with a plugin that can't install", () => {
+	const fault = new Error("no install");
+	const world = () => {
+		const log: string[] = [];
+		const holds = (name: string, more: Partial<Plugin<object>> = {}): Plugin<object> => ({
+			name,
+			install(host: PluginHost): object {
+				host.onDispose(() => void log.push(name));
+				return {};
+			},
+			...more
+		});
+		const breaks: Plugin<object> = {
+			name: "breaks",
+			install(host: PluginHost): object {
+				host.onDispose(() => void log.push("breaks"));
+				throw fault;
+			}
+		};
+		const create = (...plugins: Plugin<object>[]): unknown => {
+			try {
+				return ECS.create({ memory: { maxBytes: 1 << 22 }, plugins });
+			} catch (error) {
+				return error;
+			}
+		};
+		return { log, holds, breaks, create };
+	};
+
+	// contract: PLUGIN-12
+	it("ends what the plugins before it hold, and its own, and gives its error", () => {
+		const { log, holds, breaks, create } = world();
+		expect(create(holds("a"), holds("b"), breaks, holds("c"))).toBe(fault);
+		expect(log).toEqual(["a", "b", "breaks"]);
+	});
+
+	// contract: PLUGIN-12
+	it("ends them too when the list itself is refused", () => {
+		const refusals = [
+			(w: ReturnType<typeof world>) => w.create(w.holds("a"), w.holds("a")),
+			(w: ReturnType<typeof world>) => w.create(w.holds("a"), w.holds("b", { requires: ["c"] }))
+		];
+		for (const refusal of refusals) {
+			const w = world();
+			expect(refusal(w)).toBeInstanceOf(ECSError);
+			expect(w.log).toEqual(["a"]);
+		}
+	});
+
+	// contract: PLUGIN-12
+	it("gives the error of the install, also when a dispose hook throws", () => {
+		const { log, holds, breaks, create } = world();
+		const bad = holds("bad", {
+			install(host: PluginHost): object {
+				host.onDispose(() => {
+					log.push("bad");
+					throw new Error("a hook");
+				});
+				return {};
+			}
+		});
+		expect(create(bad, holds("b"), breaks)).toBe(fault);
+		expect(log).toEqual(["bad", "b", "breaks"]);
+	});
+
+	it("control: a list that installs keeps its hooks for the end of the world", () => {
+		const { log, holds, create } = world();
+		const ecs = create(holds("a"), holds("b")) as ECS;
+		expect(log).toEqual([]);
+		ecs.dispose();
+		expect(log).toEqual(["a", "b"]);
 	});
 });

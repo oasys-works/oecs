@@ -1,8 +1,5 @@
 /**
- * `@oasys/oecs/solid`, the SolidJS plugin.
- *
- * `solid()` reads the store's change feed and writes Solid signals and stores
- * directly. Nothing sits between the store and Solid.
+ * The entry `@oasys/oecs/solid`. It names what the package exports of `solid.ts`.
  */
 export {
 	solid,
@@ -10,7 +7,7 @@ export {
 	type RowReader,
 	type SolidPlugin,
 	type SolidComponentView,
-	type SolidGrain,
+	type SolidGranularity,
 	type SolidSingletonView,
 	type SolidViewOptions
 } from "./solid";

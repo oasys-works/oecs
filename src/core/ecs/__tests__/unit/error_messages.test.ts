@@ -35,7 +35,6 @@ describe("component debug names", () => {
 			reads: [Pos],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -68,6 +67,30 @@ describe("component debug names", () => {
 		world.addComponent(e, Pos, { x: 1, y: 2 });
 		const stale = ((e as number) + (1 << 20)) as never;
 		expect(() => world.getField(stale, Pos, "x")).toThrow(/'Pos' \(component 0\)/);
+	});
+
+	// contract: TRACE-6
+	it("keeps the names of two worlds apart when their ids are equal", () => {
+		const nameOf = (name: string) => {
+			const world = new ECS();
+			const Def = world.registerComponent({ x: "f64" }, { name });
+			world.addSystems(
+				SCHEDULE.UPDATE,
+				world.registerSystem({
+					reads: [],
+					writes: [],
+					fn: (ctx: SystemContext) => void ctx.getField(e, Def as never, "x" as never)
+				})
+			);
+			const e = world.spawnBundle(Def({ x: 1 }));
+			world.startup();
+			return { id: Def.id, run: () => world.update(0) };
+		};
+		const first = nameOf("First");
+		const second = nameOf("Second");
+		expect(second.id).toBe(first.id);
+		expect(first.run).toThrow("'First'");
+		expect(second.run).toThrow("'Second'");
 	});
 });
 

@@ -1,0 +1,504 @@
+RELATION-1:
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			this._unlinkReverse(unsafeCast<EntityID>(prev), src);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      		this._unlinkReverse(unsafeCast<EntityID>(cur), src);
+      		this._store.remove(idx);
+    to: "\t\tthis._store.remove(idx);"
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      		if (cur !== undefined) this._unlinkReverse(unsafeCast<EntityID>(cur), src);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      	protected _dropForward(index: number): void {
+      		this._store.remove(index);
+    to: |-
+      	protected _dropForward(index: number): void {
+      		void index;
+  - file: src/plugins/relations/relation_store.ts
+    from: if (this._forward.delete(index, tgt as number)) this._store.remove(index);
+    to: this._forward.delete(index, tgt as number);
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      this._store.setRow(idx, EMPTY_TAG_VALUES);
+      		this._linkReverse(tgt, src);
+    to: this._store.setRow(idx, EMPTY_TAG_VALUES);
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      			set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
+      			this._store.remove(idx);
+    to: "\t\t\tthis._store.remove(idx);"
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      this._store.touch();
+      		set.forEach((t) => this._unlinkReverse(unsafeCast<EntityID>(t), src));
+    to: this._store.touch();
+  - file: src/plugins/relations/relation_store.ts
+    from: if (emptied) this._store.remove(idx);
+    to: ""
+RELATION-2:
+  - file: src/plugins/relations/relation_store.ts
+    from: if (this._reverse.add(tgt as number, src as number))
+    to: if (this._reverse.add(getEntityIndex(tgt), src as number))
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      const set = this._reverse.of(tgt as number);
+      		if (set.size === 0) return [];
+    to: |-
+      const set = [...this._reverse.entries()].find(([t]) => getEntityIndex(t as EntityID) === getEntityIndex(tgt as EntityID))?.[1];
+      		if (set === undefined) return [];
+RELATION-3:
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      		if (rs.exclusive) {
+      			perRelation[r] = null;
+      			continue;
+      		}
+    to: |
+      		if (rs.exclusive || total > 0) {
+      			perRelation[r] = null;
+      			if (!rs.exclusive) total += 4, (perRelation[r] = []);
+      			continue;
+      		}
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\tthis._store.setRow(idx, { [RELATION_TARGET_FIELD]: tgt as number });"
+    to: "\t\tthis._store.setRow(idx, { [RELATION_TARGET_FIELD]: 0 });"
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\tconst sourceCount = forward.size;"
+    to: "\t\tconst sourceCount = 0;"
+RELATION-4:
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\tconst idxs = this._store.canonicalIndices();"
+    to: "\t\tconst idxs = this._store.indices;"
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      		sortPrefix(sources, sourceCount);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			sortPrefix(targets, t);
+    to: ""
+RELATION-5:
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      			out[i++] = unsafeCast<EntityID>(s);
+      		});
+      		// contract: RELATION-5
+      		return sortIds(out);
+    to: |-
+      			out[i++] = unsafeCast<EntityID>(s);
+      		});
+      		return out;
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      			out[i++] = unsafeCast<EntityID>(t);
+      		});
+      		// contract: RELATION-5
+      		return sortIds(out);
+    to: |-
+      			out[i++] = unsafeCast<EntityID>(t);
+      		});
+      		return out;
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      		for (const src of set) {
+      			cb(
+    to: |-
+      		for (const src of [...set].sort((a, b) => a - b)) {
+      			cb(
+  - file: src/plugins/relations/relation_store.ts
+    from: if (set.size > 1) out.push(
+    to: if (set.size > 99) out.push(
+  - file: src/plugins/relations/relation_store.ts
+    from: if (ids.every((id) => set.has(id))) this._reverse.order(target, ordered);
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: if (order !== null) rels[r].applySourceOrder(order.sources[r]);
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: "sources: this._host.relationStores().map((rel) => rel.sourceOrder())"
+    to: "sources: this._host.relationStores().map(() => [])"
+  - file: src/plugins/relations/link_sets.ts
+    from: this._sets.set(key, new Set(members));
+    to: this._sets.set(key, new Set(members.toReversed()));
+  - file: src/plugins/relations/link_sets.ts
+    from: this._before.set(key, listOf(set));
+    to: this._before.set(key, listOf(set).sort());
+RELATION-6:
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			if (--left === 0) return;
+    to: |
+      			if (--left === -1e4) throw new Error('no end');
+RELATION-7:
+  - file: src/plugins/relations/relation_service.ts
+    from: opts?.onDeleteTarget ?? DEFAULT_ON_DELETE_TARGET
+    to: opts?.onDeleteTarget ?? "keep"
+  - file: src/plugins/relations/relation_service.ts
+    from: '			if (rs.onDeleteTarget === "keep") continue;'
+    to: |-
+      			if (rs.onDeleteTarget === "keep") {
+      				rs.clearTarget(targetId);
+      				continue;
+      			}
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      				rs.clearTarget(targetId);
+      				continue;
+    to: |-
+      				rs.clearTarget(targetId);
+      				break;
+  - file: src/plugins/relations/relation_service.ts
+    from: opts?.onDeleteTarget ?? DEFAULT_ON_DELETE_TARGET
+    to: 'opts?.onDeleteTarget === "delete" ? "delete" : DEFAULT_ON_DELETE_TARGET'
+  - file: src/plugins/relations/relation_service.ts
+    from: for (let i = 0; i < sources.length; i++) cascade.push(sources[i]);
+    to: if (sources.length > 9) cascade.push(sources[0]);
+  - file: src/core/ecs/relation.ts
+    from: '"clear" satisfies OnDeleteTarget'
+    to: '"keep" satisfies OnDeleteTarget'
+RELATION-8:
+  - file: src/plugins/relations/relation_store.ts
+    from: if (this._reverse.add(tgt as number, src as number)) this._mark(tgt as number);
+    to: this._reverse.add(tgt as number, src as number);
+  - file: src/plugins/relations/relation_store.ts
+    from: 'onDeleteTarget === "keep" ? null : marks'
+    to: 'onDeleteTarget !== "delete" ? null : marks'
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			grown.set(this._bytes);
+    to: ""
+  - file: src/plugins/relations/relation_store.ts
+    from: new Uint8Array(Math.max(index + 1, this._bytes.length * 2))
+    to: new Uint8Array(this._bytes.length * 2)
+  - file: src/plugins/relations/relation_service.ts
+    from: if (onDeleteTarget !== "keep") this._hasTargetCleanup = true;
+    to: if (onDeleteTarget === "delete") this._hasTargetCleanup = true;
+RELATION-9:
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			if (!isAlive(id)) this.clearTarget(id);
+    to: |
+      			void isAlive(id);
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      		if (this._marks === null) return;
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: rels[r].dropDeadTargets(this._host.isAlive);
+    to: ""
+RELATION-10:
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      				this._reverse.drop(tgt);
+    to: |
+      				this.clearTarget(unsafeCast<EntityID>(tgt));
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\t\tif (!isAlive(unsafeCast<EntityID>(tgt))) {"
+    to: "\t\t\tif (isAlive(unsafeCast<EntityID>(tgt))) {"
+RELATION-11:
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\t\tif (idx > MAX_INDEX) {"
+    to: "\t\t\tif (idx > MAX_INDEX && idx < 0) {"
+  - file: src/plugins/relations/relation_store.ts
+    from: if (!Number.isInteger(tgt) || tgt < 0 || tgt > MAX_ENTITY_ID) {
+    to: if (tgt < -1e300) {
+  - file: src/plugins/relations/relation_store.ts
+    from: "\tif (off !== end) {"
+    to: "\tif (off > end) {"
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\tif (off + n > end) {"
+    to: "\t\tif (off > end) {"
+  - file: src/plugins/relations/relation_store.ts
+    from: "\tif (relationCount !== relations.length) {"
+    to: "\tif (relationCount < 0) {"
+  - file: src/plugins/relations/relation_store.ts
+    from: "\t\tif ((isMulti === 1) === exclusive) {"
+    to: "\t\tif (isMulti > 1) {"
+  - file: src/plugins/relations/relation_store.ts
+    from: if (relationCount !== relations.length) {
+    to: if (relationCount < 0) {
+  - file: src/plugins/relations/relation_store.ts
+    from: if ((isMulti === 1) === exclusive) {
+    to: if (isMulti < 0) {
+RELATION-12:
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      		this._reverse.clear();
+      		this._resetForward();
+    to: "\t\tthis._resetForward();"
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      this._store.touch();
+      		this._forward.clear();
+    to: this._store.touch();
+  - file: src/plugins/relations/relation_store.ts
+    from: |-
+      this._forward.add(index, tgt as number);
+      		this._linkReverse(tgt, src);
+    to: this._forward.add(index, tgt as number);
+  - file: src/plugins/relations/relation_store.ts
+    from: |
+      			this._linkReverse(unsafeCast<EntityID>(this._store.getField(idx, 0)!), createId(idx));
+    to: ""
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: |-
+      		restoreSparseStores(stores, checked.sparse);
+      		if (order !== null)
+    to: |-
+      		if (order === null) this._rebuildRelationIndices(checked.relations, order);
+      		restoreSparseStores(stores, checked.sparse);
+      		if (order === null) return;
+      		if (order !== null)
+  - file: src/plugins/snapshots/snapshot_service.ts
+    from: rels[r].rebuildReverse(createId);
+    to: ""
+RELATION-13:
+  - file: src/plugins/relations/relation_service.ts
+    from: |
+      		if (!this._host.isAlive(tgt)) {
+    to: |
+      		if (DEV && !this._host.isAlive(tgt) && src === tgt) {
+  - file: src/plugins/relations/relation_service.ts
+    from: |
+      		if (!this._host.isAlive(tgt)) {
+    to: |
+      		if (DEV && !this._host.isAlive(tgt)) {
+  - file: src/plugins/relations/relation_service.ts
+    from: |
+      		if (DEV && tgt !== undefined) assertEntityId("removeRelation target", tgt);
+    to: |
+      		if (tgt !== undefined && !this._host.isAlive(tgt as EntityID)) return;
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      		if (!this._host.isAlive(src)) {
+      			if (DEV) throw entityNotAliveError("addRelation"
+    to: |-
+      		if (src < 0) {
+      			if (DEV) throw entityNotAliveError("addRelation"
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      		if (!this._host.isAlive(src)) {
+      			if (DEV) {
+      				throw entityNotAliveError("removeRelation"
+    to: |-
+      		if (src < 0) {
+      			if (DEV) {
+      				throw entityNotAliveError("removeRelation"
+RELATION-14:
+  - file: src/plugins/relations/relation_service.ts
+    from: |
+      			if (!this._host.isAlive(nextId)) {
+      				out.push(nextId);
+      				break;
+      			}
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "if (this._host.isAlive(nextId)) parent = "
+    to: "parent = "
+RELATION-15:
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      			if (seen.has(nextIdx)) {
+      				if (DEV) {
+    to: |-
+      			if (seen.has(nextIdx)) {
+      				if (!DEV) {
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      				if (seen.has(childIdx)) {
+      					if (DEV) {
+    to: |-
+      				if (seen.has(childIdx)) {
+      					if (!DEV) {
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |-
+      			if (depth[parent] === base - 1) {
+      				if (DEV) {
+    to: |-
+      			if (depth[parent] === base - 1) {
+      				if (!DEV) {
+  - file: src/plugins/relations/relation_service.ts
+    build: production
+    from: |-
+      			if (seen.has(nextIdx)) {
+      				if (DEV) {
+    to: |-
+      			if (seen.has(nextIdx)) {
+      				if (!DEV) {
+  - file: src/plugins/relations/relation_service.ts
+    build: production
+    from: |-
+      					continue;
+      				}
+      				seen.add(childIdx);
+    to: |-
+      					out.push(child);
+      					return out;
+      				}
+      				seen.add(childIdx);
+  - file: src/plugins/relations/hierarchy_walk.ts
+    build: production
+    from: |-
+      				stop = depth[cur] = base;
+      				break;
+      			}
+      			path[n++] = cur;
+    to: |-
+      				stop = depth[parent];
+      				break;
+      			}
+      			path[n++] = cur;
+RELATION-16:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: if (!rising) {
+    to: if (false) {
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: depth[path[--n]] = ++stop;
+    to: depth[path[--n]] = stop;
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |-
+      for (let i = 0; i < count; i++) {
+      			const d = depths[i];
+    to: |-
+      for (let i = count - 1; i >= 0; i--) {
+      			const d = depths[i];
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: const d = this._depthOf(getEntityIndex(sorted[i] as EntityID), store, base);
+    to: |-
+      const up = store.getField(getEntityIndex(sorted[i] as EntityID), 0);
+      			const d = up === undefined || !sorted.includes(up) ? 0 : this._depthOf(getEntityIndex(sorted[i] as EntityID), store, base);
+RELATION-17:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: for (let i = 0; i < orderCount; i++) cb(order[i] as EntityID);
+    to: for (let i = 0; i < orderCount; i++) if (this._host.isAlive(order[i] as EntityID)) cb(order[i] as EntityID);
+  - file: src/core/ecs/store.ts
+    from: |-
+      			maxDepth,
+      			cb
+      		);
+    to: |-
+      			maxDepth,
+      			(id) => this._walkGuard!.walk([], () => this._walkGuard!.each(cb)(id))
+      		);
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "kept.walks > 0 ? new Uint32Array(end) : roomFor(kept.order, end)"
+    to: roomFor(kept.order, end)
+RELATION-18:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      			this._depth.fill(0);
+    to: |
+      			this._depth.fill(9);
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      		this._depthBase = base + span + 1;
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      		this._depthBase = base + span + 1;
+    to: |
+      		this._depthBase = base + 1;
+RELATION-19:
+  - file: src/plugins/relations/relation_service.ts
+    from: Array.from(seen).sort((a, b) => a - b)
+    to: Array.from(seen)
+  - file: src/plugins/relations/relation_service.ts
+    from: "\t\tconst out = Array.from(seen).sort((a, b) => a - b);"
+    to: "\t\tconst out = rels.flatMap((rs) => rs.sourcesOf(target)).sort((a, b) => a - b);"
+  - file: src/plugins/relations/relation_service.ts
+    from: if (!this._host.isAlive(id)) continue;
+    to: if (archId === UNASSIGNED) continue;
+  - file: src/plugins/relations/relation_service.ts
+    from: |-
+      if (!this._host.isAlive(id)) continue;
+      			const arch = archetypes[archId];
+      			// contract: QUERY-16
+      			if (!filter.admits(arch)) continue;
+    to: |-
+      if (!this._host.isAlive(id)) continue;
+      			const arch = archetypes[archId];
+  - file: src/core/ecs/store.ts
+    from: .forEachTargetMatch(target, filter, cb);
+    to: .forEachTargetMatch(target, filter, (id) => this._walkGuard!.walk([], () => this._walkGuard!.each(cb)(id)));
+RELATION-20:
+  - file: src/plugins/relations/relation_service.ts
+    from: |
+      		for (const id of doomed) {
+    to: |
+      		for (const id of [root]) {
+  - file: src/plugins/relations/relation_service.ts
+    from: if (rs.onDeleteTarget !== "delete") continue;
+    to: if (rs.onDeleteTarget === "keep") continue;
+  - file: src/plugins/relations/relation_service.ts
+    from: if (rs.onDeleteTarget !== "delete") continue;
+    to: if (rs.onDeleteTarget !== "delete" || !rs.exclusive) continue;
+  - file: src/plugins/editor/editor.ts
+    from: const doomed = world.doomedWith(root);
+    to: const doomed = [root];
+RELATION-21:
+  - file: src/plugins/relations/facade.ts
+    from: '	public register<P extends OnDeleteTarget = "clear">(opts?: {'
+    to: '	public register<P extends OnDeleteTarget = "keep">(opts?: {'
+  - file: src/plugins/relations/facade.ts
+    from: '	}): RelationDef<"multi", TargetUnder<P>>;'
+    to: '	}): RelationDef<"exclusive", TargetUnder<P>>;'
+  - file: src/plugins/relations/builtin_relations.ts
+    from: '		onDeleteTarget: opts?.onDeleteTarget ?? "clear"'
+    to: '		onDeleteTarget: opts?.onDeleteTarget ?? "keep"'
+  - file: src/plugins/relations/builtin_relations.ts
+    from: '		onDeleteTarget: opts?.onDeleteTarget ?? "delete"'
+    to: '		onDeleteTarget: opts?.onDeleteTarget ?? "clear"'
+  - file: src/core/ecs/relation.ts
+    from: |
+      	readonly [__relationCardinality]?: [C];
+    to: ""
+  - file: src/core/ecs/relation.ts
+    from: "D extends RelationDef<RelationCardinality, infer T> ? T : StoredEntity;"
+    to: "D extends RelationDef<RelationCardinality, infer _T> ? EntityID : EntityID;"
+  - file: src/core/ecs/relation.ts
+    from: extends ["clear" | "delete"]
+    to: extends ["delete"]
+RELATION-22:
+  - file: src/plugins/relations/facade.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("relations.remove");
+    to: if (tgt === undefined) throw undefinedTargetError("relations.remove");
+  - file: src/plugins/relations/facade.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("relations.remove");
+    to: ""
+  - file: src/core/ecs/system_context.ts
+    from: if (tgt === undefined && arguments.length > 2) throw undefinedTargetError("ctx.removeRelation");
+    to: ""
+RELATION-23:
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      			kept.linkTick !== store.stateTick ||
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: |
+      			kept.slots !== slots ||
+    to: ""
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "!this._matchesAgain(kept, count)"
+    to: "false"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "store.stateTick < this._host.changeTick() ? store.stateTick : NO_TICK"
+    to: store.stateTick
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "store.stateTick < this._host.changeTick() ? store.stateTick : NO_TICK"
+    to: NO_TICK
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "deadParents ? this._host.slotsVersion() : 0"
+    to: "0"
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: "kept.walks > 0 ? new Uint32Array(end) : roomFor(kept.order, end)"
+    to: roomFor(kept.order, end)
+  - file: src/plugins/relations/hierarchy_walk.ts
+    from: let kept = this._orders.get(filter);
+    to: |-
+      let kept = this._orders.get(this as never);
+      		if (kept === undefined) this._orders.set(this as never, (kept = new KeptOrder()));

@@ -38,6 +38,7 @@ const pairNums = (pairs: readonly (readonly [EntityID, EntityID])[]): [number, n
 	pairs.map(([s, t]) => [s as number, t as number]);
 
 describe("relations canonical fold, single source of truth", () => {
+	// contract: RELATION-4
 	it("stateHash + pairsOf are insertion-order-independent for a multi relation", () => {
 		// World A and B hold identical logical content reached by different
 		// add orders. The canonical fold must make them hash + enumerate the same.
@@ -123,10 +124,11 @@ describe("relations canonical fold, single source of truth", () => {
 		]);
 	});
 
+	// contract: RELATION-10
 	it("compactRelations reclaims dead-target reverse entries without changing stateHash or pairsOf", () => {
 		const store = capStore({ deterministic: true });
-		const Likes = store.relations.registerRelation({ multi: true }); // default orphan policy
-		const Targets = store.relations.registerRelation({ exclusive: true }); // default orphan policy
+		const Likes = store.relations.registerRelation({ multi: true, onDeleteTarget: "keep" });
+		const Targets = store.relations.registerRelation({ exclusive: true, onDeleteTarget: "keep" });
 		const s0 = store.createEntity();
 		const s1 = store.createEntity();
 		const victim = store.createEntity();
@@ -136,7 +138,7 @@ describe("relations canonical fold, single source of truth", () => {
 		store.relations.addRelation(s0, Likes, survivor);
 		store.relations.addRelation(s1, Targets, victim);
 
-		// Destroy the shared target. Under `orphan` (the default), the forward
+		// Destroy the shared target. Under `keep` (the default), the forward
 		// links + reverse entries are left dangling. This is the accumulation
 		// `compactRelations` exists to reclaim.
 		store.destroyEntity(victim);

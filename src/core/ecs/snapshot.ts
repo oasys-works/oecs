@@ -1,90 +1,93 @@
 /***
- * The snapshot seam. The host-side state a capture carries, the record `Store`
- * hands the service, and what the world calls on a service it did not build.
+ * The snapshot seam. The state outside the columns that a save carries, and the two
+ * interfaces between the world and the snapshots plugin.
  *
- * The framing, the serialization and the fail-closed validation live in the
- * snapshots plugin. The core keeps this file because `Store` rebuilds its own
- * rows from a `HostState`, hands out a `SnapshotHost`, and reports the frame
- * version to a caller that never installs the plugin.
- *
- * Cold path. Every member here belongs to a capture or a mount.
+ * `store.ts` implements `SnapshotHost`, and the service in
+ * `src/plugins/snapshots` implements `SnapshotHooks`. The plugin also holds the
+ * layout of the bytes.
  ***/
 
-import type { Archetype } from "./archetype";
+import type { EntityID } from "./entity";
+import type { Archetype, ArchetypeColumnLayout } from "./archetype";
+import type { ArchetypeID } from "./archetype_types";
 import type { RelationStoreView } from "./relation";
 import type { SparseComponentStore } from "./sparse_store";
-import type { ColumnStore, InPlaceBufferAllocator } from "../store";
+import type { StorageProvider } from "./storage_provider";
+import type { BufferAllocator, ColumnStore } from "../store";
+import type { BitSet } from "../../type_primitives";
+import type { SaveState } from "./saved_state";
+import type { SavedEvents } from "./event";
 
 /** Combined-frame format version. Bumped if the section framing or host-state
  * layout changes. Independent of `SIM_ABI_VERSION` (which gates the dense
- * bytes). */
-export const ECS_SNAPSHOT_VERSION = 1;
+ * bytes). Version 2 adds the plugin storage section. A restore still reads
+ * version 1. Version 3 adds the frame clock to the host state, and a restore
+ * still reads version 2. Version 4 adds the visit order of the sparse stores and
+ * the relations, and a restore still reads version 3. Version 5 adds the waiting
+ * events and the position of each reader, and a restore still reads version 4.
+ * Version 6 adds the count of the fixed steps and what a reader did not read of its
+ * own flush, and a restore still reads version 5. Version 7 holds only the rows and
+ * the entity slots in use, and a restore still reads version 6. */
+// contract: SAVE-5
+export const ECS_SNAPSHOT_VERSION = 7;
 
-/** Per-archetype host-side row bookkeeping the SAB doesn't carry authoritatively. */
+export interface FrameClock {
+	nextTick: number;
+	accumulator: number;
+	nextStep: number;
+}
+
 export interface ArchetypeRowState {
 	readonly archetypeId: number;
-	/** Total live rows (enabled + disabled). */
 	readonly length: number;
-	/** Enabled-row partition boundary: rows `[0, enabledCount)` enabled. */
 	readonly enabledCount: number;
 }
 
-/** The host-side state a snapshot captures alongside the dense + sparse bytes. */
 export interface HostState {
-	/** World tick at snapshot time (`Store.tick`). */
 	readonly tick: number;
-	/** Entity-index high-water (count of slots ever issued). Also mirrored in the
-	 * SAB region's `length` header. Carried here for a cross-check on restore. */
 	readonly entityHighWater: number;
-	/** Live entity count. */
 	readonly entityAliveCount: number;
-	/** Recycle free-list in live order (LIFO: the last element is the next slot
-	 * `createEntity` hands out). */
 	readonly freeIndices: readonly number[];
-	/** Per-archetype row state, one entry per SAB-backed archetype. */
 	readonly archetypeRows: readonly ArchetypeRowState[];
+	readonly clock: Readonly<FrameClock>;
 }
 
-/** What the snapshot and resume orchestration needs from `Store`, closure-
- * injected (the `RelationServiceHost` style). Accessors re-read live fields
- * per call (the column store and the entity-index views are replaced on
- * restore). The three mutation members keep Store-owned state transitions on
- * the Store side. All cold-path. */
 export interface SnapshotHost {
 	readonly sparseStores: () => readonly SparseComponentStore[];
-	/** The relation stores, narrowed to what the codec folds and rebuilds. A
-	 * world without the relations plugin answers with an empty list. */
 	readonly relationStores: () => readonly RelationStoreView[];
-	/** Live SAB generations view (replanted on restore), for rebuilding
-	 * relation ids from entity indices. */
+	readonly isAlive: (id: EntityID) => boolean;
+	readonly storages: () => readonly StorageProvider[];
 	readonly generations: () => Int32Array;
 	readonly archetypes: () => readonly Archetype[];
-	readonly columnStore: () => ColumnStore;
-	readonly bufferAllocator: () => InPlaceBufferAllocator;
-	readonly entityIndexCapacity: () => number;
+	readonly packColumns: (allocate: BufferAllocator, at: number) => void;
+	readonly entityLimit: () => number;
 	readonly tick: () => number;
+	readonly advanceChangeTick: () => number;
+	readonly componentLabel: (cid: number) => string;
 	readonly setTick: (tick: number) => void;
-	/** Stamp live row counts into the dense descriptors so a bare dense
-	 * reader of the snapshot sees self-consistent counts. */
+	readonly frameClock: () => FrameClock;
 	readonly publishRowCounts: () => void;
-	/** Adopt a restored dense store: swap the live backing, refresh archetype
-	 * views, recover the allocator high-water from the restored region, and
-	 * republish (the grow tail). Owned by Store, see `_mountRestoredDense`. */
-	readonly mountRestoredDense: (restored: ColumnStore) => void;
-	/** Rebuild each archetype's host-side `length` and `enabledCount`/entity-id
-	 * back-references from the restored entity-index region + captured host
-	 * state. Owned by Store, see `_reconstructHostRows`. */
-	readonly reconstructHostRows: (host: HostState) => void;
-	/** Every archetype's membership only changed, bump the query epoch and
-	 * force the next descriptor publish. */
+	readonly layoutsFor: (mask: BitSet) => ArchetypeColumnLayout[] | null;
+	readonly archetypesFor: (
+		masks: readonly BitSet[],
+		rows: readonly number[],
+		slots: number
+	) => ArchetypeID[];
 	readonly invalidateCaches: () => void;
+	readonly entityArchetypes: () => Int32Array;
+	readonly entityRows: () => Int32Array;
+	readonly regionBytes: (
+		store?: Pick<ColumnStore, "buffer" | "view" | "storeBase">
+	) => Uint8Array[];
+	readonly rowCapacities: (into: number[]) => void;
+	readonly shrinkColumns: (rowCapacities: readonly number[]) => boolean;
+	readonly notifyLayoutMoved: () => void;
+	readonly captureEvents: () => SavedEvents | null;
+	readonly restoreEvents: (saved: SavedEvents | null) => void;
+	readonly saveScheduling: SaveState;
+	readonly savers: () => readonly SaveState[];
 }
 
-/** What the world calls into a snapshot service it did not build.
- *
- * `Store` keeps the `DETERMINISM_DISABLED` gate and delegates the four
- * captures and mounts through this. A world without the plugin holds `null`
- * here and answers a reach with the fault that names the import. */
 export interface SnapshotHooks {
 	snapshot(): Uint8Array;
 	restore(bytes: Uint8Array): void;

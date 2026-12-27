@@ -104,6 +104,7 @@ describe("Archetype.refreshViews", () => {
 		expect(() => heap.refreshViews(columnStore)).toThrow(/is not SAB-backed/);
 	});
 
+	// contract: ROW-6
 	it("refresh repoints columns at the new SAB and preserves data", () => {
 		const layouts = [makeLayout(1, ["x"], "i32")];
 		const columnStore = createColumnStore([specFromLayouts(0, 4, layouts)]);

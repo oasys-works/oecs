@@ -12,7 +12,6 @@ function makeConfig(overrides?: Partial<SystemConfig>): SystemConfig {
 		reads: [],
 		writes: [],
 		spawns: [],
-		despawns: [],
 		transitions: [],
 		resourceReads: [],
 		resourceWrites: [],
@@ -103,8 +102,9 @@ describe("ECS system registration", () => {
 		const onAddedB = vi.fn();
 
 		const world = new ECS();
-		world.registerSystem(makeConfig({ onAdded: onAddedA }));
-		world.registerSystem(makeConfig({ onAdded: onAddedB }));
+		const a = world.registerSystem(makeConfig({ onAdded: onAddedA }));
+		const b = world.registerSystem(makeConfig({ onAdded: onAddedB }));
+		world.addSystems(SCHEDULE.UPDATE, a, b);
 
 		world.startup();
 
@@ -160,6 +160,7 @@ describe("ECS system registration", () => {
 		expect(descriptor.fn).toBe(fn);
 	});
 
+	// contract: ACCESS-9
 	it("ctx exposes isAlive and hasComponent as shims for Store", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -295,6 +296,7 @@ describe("ECS fixed timestep", () => {
 		expect(receivedDt).toBeCloseTo(fixedDt);
 	});
 
+	// contract: WORLD-3
 	it("clamps accumulator to prevent spiral of death", () => {
 		const world = new ECS({ fixedTimestep: 1 / 60, maxFixedSteps: 4 });
 		let tickCount = 0;
@@ -404,7 +406,7 @@ describe("ECS fixed timestep", () => {
 // declare.
 // ============================================================================
 describe("SystemConfig access declarations", () => {
-	it("descriptor preserves declared reads, writes, spawns, despawns, transitions and resources", () => {
+	it("descriptor preserves declared reads, writes, spawns, removes, despawns, transitions and resources", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["x"] as const);
 		const B = world.registerComponent(["y"] as const);
@@ -415,7 +417,8 @@ describe("SystemConfig access declarations", () => {
 			reads: [A],
 			writes: [B],
 			spawns: [[A, B]],
-			despawns: [C],
+			removes: [C],
+			despawns: true,
 			transitions: [{ whenHas: [A], add: [B], remove: [C] }],
 			resourceReads: [SomeRes],
 			resourceWrites: [],
@@ -425,7 +428,8 @@ describe("SystemConfig access declarations", () => {
 		expect(descriptor.reads).toEqual([A]);
 		expect(descriptor.writes).toEqual([B]);
 		expect(descriptor.spawns).toEqual([[A, B]]);
-		expect(descriptor.despawns).toEqual([C]);
+		expect(descriptor.removes).toEqual([C]);
+		expect(descriptor.despawns).toBe(true);
 		expect(descriptor.transitions).toEqual([{ whenHas: [A], add: [B], remove: [C] }]);
 		expect(descriptor.resourceReads).toEqual([SomeRes]);
 		expect(descriptor.resourceWrites).toEqual([]);
@@ -438,7 +442,8 @@ describe("SystemConfig access declarations", () => {
 		expect(descriptor.reads).toEqual([]);
 		expect(descriptor.writes).toEqual([]);
 		expect(descriptor.spawns).toEqual([]);
-		expect(descriptor.despawns).toEqual([]);
+		expect(descriptor.removes).toEqual([]);
+		expect(descriptor.despawns).toBe(false);
 		expect(descriptor.transitions).toEqual([]);
 		expect(descriptor.resourceReads).toEqual([]);
 		expect(descriptor.resourceWrites).toEqual([]);
@@ -463,7 +468,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -490,7 +494,6 @@ describe("Runtime access validation", () => {
 			reads: [Pos],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -518,7 +521,6 @@ describe("Runtime access validation", () => {
 			reads: [Pos],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -547,7 +549,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -563,7 +564,7 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).toThrow(/system 'remover'.*removeComponent/);
 	});
 
-	it("throws when system destroys an entity without declaring any despawns", () => {
+	it("throws when system destroys an entity without declaring despawns", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
 		const e = world.spawn();
@@ -574,7 +575,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -590,6 +590,46 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).toThrow(/system 'killer'.*despawn/);
 	});
 
+	it("a removes declaration does not authorise despawn", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x", "y"] as const);
+		const e = world.spawnBundle(Pos);
+
+		const sys = world.registerSystem({
+			name: "remove_only",
+			reads: [],
+			writes: [],
+			removes: [Pos],
+			fn(ctx: SystemContext) {
+				ctx.commands.despawn(e);
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, sys);
+		world.startup();
+
+		expect(() => world.update(0)).toThrow(/system 'remove_only'.*despawn.*'despawns: true'/);
+	});
+
+	it("a despawns declaration does not authorise removeComponent", () => {
+		const world = new ECS();
+		const Pos = world.registerComponent(["x", "y"] as const);
+		const e = world.spawnBundle(Pos);
+
+		const sys = world.registerSystem({
+			name: "despawn_only",
+			reads: [],
+			writes: [],
+			despawns: true,
+			fn(ctx: SystemContext) {
+				ctx.commands.remove(e, Pos);
+			}
+		});
+		world.addSystems(SCHEDULE.UPDATE, sys);
+		world.startup();
+
+		expect(() => world.update(0)).toThrow(/system 'despawn_only'.*removeComponent.*removes/);
+	});
+
 	it("throws when system reads an undeclared resource", () => {
 		const world = new ECS();
 		const Res = Symbol("R") as unknown as import("../../resource").ResourceKey<{ v: number }>;
@@ -600,7 +640,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -626,7 +665,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [Res],
 			resourceWrites: [],
@@ -642,6 +680,7 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).toThrow(/system 'res_writer'.*resource write/);
 	});
 
+	// contract: ACCESS-2
 	it("validation does not fire for accesses outside any system (setup and teardown)", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -662,6 +701,7 @@ describe("Runtime access validation", () => {
 		}).not.toThrow();
 	});
 
+	// contract: ACCESS-1
 	it("declared writes implicitly cover reads of the same component", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -676,7 +716,6 @@ describe("Runtime access validation", () => {
 			// every write implies a read.
 			writes: [Pos],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -692,6 +731,7 @@ describe("Runtime access validation", () => {
 		expect(world.getField(e, Pos, "x")).toBe(6);
 	});
 
+	// contract: ACCESS-1
 	it("declared spawns let the system addComponent for the spawned-archetype members", () => {
 		const world = new ECS();
 		const A = world.registerComponent(["x"] as const);
@@ -702,7 +742,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [[A, B]],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],
@@ -717,6 +756,7 @@ describe("Runtime access validation", () => {
 		expect(() => world.update(0)).not.toThrow();
 	});
 
+	// contract: ACCESS-1
 	it("transitions declare add and remove component allowances", () => {
 		const world = new ECS();
 		const Pos = world.registerComponent(["x", "y"] as const);
@@ -729,7 +769,6 @@ describe("Runtime access validation", () => {
 			reads: [Pos],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [{ whenHas: [Pos], add: [Tag], remove: [Tag] }],
 			resourceReads: [],
 			resourceWrites: [],
@@ -754,7 +793,6 @@ describe("Runtime access validation", () => {
 			reads: [],
 			writes: [],
 			spawns: [],
-			despawns: [],
 			transitions: [],
 			resourceReads: [],
 			resourceWrites: [],

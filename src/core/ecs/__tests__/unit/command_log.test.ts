@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ECS } from "../../ecs";
 import { SCHEDULE } from "../../phase";
 import {
-	installHostCommandSeam,
+	installHostCommands,
 	spawnEntry,
 	HostCommandDispatcher,
 	ringSetFieldCodec,
@@ -50,7 +50,7 @@ interface Built {
  * `undefined` if none. */
 function firstEntity(world: ECS, def: ComponentDef): EntityID | undefined {
 	let found: EntityID | undefined;
-	world.query(def).forEach((arch) => {
+	world.query(def).forEachArchetype((arch) => {
 		if (found === undefined && arch.entityCount > 0) found = arch.entityIds[0];
 	});
 	return found;
@@ -66,7 +66,7 @@ function buildWorld(recorder?: HostCommandSink): Built {
 	const world = new ECS({ deterministic: true });
 	const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 	const Clock = world.registerComponent({ ms: "i32" }) as ClockDef;
-	const commands = installHostCommandSeam(world, recorder ? { recorder } : undefined);
+	const commands = installHostCommands(world, recorder ? { recorder } : undefined);
 	// A system whose output depends on dt: if dt weren't recorded + replayed, the
 	// clock would diverge even with an identical command stream.
 	const clocks = world.query(Clock);
@@ -77,7 +77,7 @@ function buildWorld(recorder?: HostCommandSink): Built {
 		fn: (ctx, dt) => {
 			const step = Math.round(dt * 1000);
 			if (step === 0) return;
-			clocks.forEach((arch) => {
+			clocks.forEachArchetype((arch) => {
 				const ids = arch.entityIds;
 				for (let i = 0; i < arch.entityCount; i++) {
 					ctx.updateField(ids[i], Clock, "ms", (v) => v + step);
@@ -171,6 +171,7 @@ describe("command log, recorder buckets startup vs ticks", () => {
 		expect(log.ticks[0].tick).not.toBe(log.ticks[1].tick);
 	});
 
+	// contract: COMMAND-30
 	it("strips the non-serializable onSpawned callback at record time", () => {
 		const recorder = new HostCommandRecorder();
 		const { world, Cell, commands } = buildWorld(recorder);
@@ -192,6 +193,7 @@ describe("command log, recorder buckets startup vs ticks", () => {
 });
 
 describe("command log, serialize ↔ deserialize round-trips", () => {
+	// contract: COMMAND-27
 	it("a recorded log survives JSON serialize → deserialize unchanged", () => {
 		const { recorder } = recordSession();
 		const log = recorder.log();
@@ -229,6 +231,7 @@ describe("command log, serialize ↔ deserialize round-trips", () => {
 	// values map into a `ComponentDef`, dropping the data. Field names are arbitrary
 	// strings, so this is reachable, the serializer must refuse the collision
 	// rather than emit a log that corrupts on parse.
+	// contract: COMMAND-27
 	it("refuses to serialize a log whose values field name collides with the def tag", () => {
 		const DEF_TAG = "__component_def";
 		const Weird = createComponentDef<{ [DEF_TAG]: "f64"; ok: "f64" }>(asComponentId(3));
@@ -322,10 +325,10 @@ describe("command log, replay reaches the same state", () => {
 		};
 
 		const fresh = buildWorld();
-		const result = replayCommandLog(fresh.world, fresh.commands, tampered);
-
-		expect(result.stateHashes).not.toEqual(original);
-		expect(result.stateHashes[0]).not.toBe(original[0]);
+		expect(() => replayCommandLog(fresh.world, fresh.commands, tampered)).toThrow(
+			expect.objectContaining({ category: ECS_ERROR.REPLAY_DIVERGED })
+		);
+		expect(fresh.world.snapshots.stateHash()).not.toBe(original[0]);
 	});
 });
 
@@ -337,7 +340,7 @@ describe("command log, both transports land in one log", () => {
 		const world = new ECS({ deterministic: true });
 		const Cell = world.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
 		const ring = new HostCommandDispatcher().onCommand(OP_SET, ringSetFieldCodec(Cell, "x"));
-		const commands = installHostCommandSeam(world, { ring, recorder });
+		const commands = installHostCommands(world, { ring, recorder });
 		world.startup();
 
 		let cell: EntityID | undefined;
@@ -376,7 +379,7 @@ describe("command log, both transports land in one log", () => {
 		const replayLog = deserializeCommandLog(serializeCommandLog(log));
 		const fresh = new ECS({ deterministic: true });
 		const FreshCell = fresh.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-		const freshQueue = installHostCommandSeam(fresh);
+		const freshQueue = installHostCommands(fresh);
 		const result = replayCommandLog(fresh, freshQueue, replayLog);
 
 		const replayedCell = firstEntity(fresh, FreshCell);
@@ -401,17 +404,58 @@ describe("command log, replay without determinism", () => {
 		world.update(1 / 60);
 		const log = deserializeCommandLog(serializeCommandLog(recorder.log()));
 
-		// ...but replay into a non-deterministic world. stateHash would throw, so
-		// the driver skips it (hash defaults to the world's `deterministic` flag).
+		// ...but replay into a non-deterministic world. It cannot hash, and the log
+		// holds hashes, so the replay needs `hash: false`.
 		const fresh = new ECS(); // deterministic: false (default)
 		const FreshCell = fresh.registerComponent({ x: "i32", heat: "i32" }) as CellDef;
-		const freshQueue = installHostCommandSeam(fresh);
-		const result = replayCommandLog(fresh, freshQueue, log);
+		const freshQueue = installHostCommands(fresh);
+		const result = replayCommandLog(fresh, freshQueue, log, { hash: false });
 
 		expect(result.stateHashes).toHaveLength(0);
 		// State is still reproduced, replay doesn't depend on hashing.
 		const cell = firstEntity(fresh, FreshCell);
 		expect(fresh.getField(cell!, FreshCell, "x")).toBe(3);
 		expect(fresh.getField(cell!, FreshCell, "heat")).toBe(4);
+	});
+});
+
+describe("the recorder behind a sink that opens no update", () => {
+	// contract: COMMAND-29
+	it("openTick with the tick of the last entry goes on in that entry", () => {
+		const recorder = new HostCommandRecorder();
+		for (const tick of [1, 1, 2]) {
+			recorder.openTick(tick, 0.1);
+			recorder.record({ kind: "despawn", eid: tick as EntityID });
+		}
+		expect(recorder.log().ticks.map((t) => [t.tick, t.commands.length])).toEqual([
+			[1, 2],
+			[2, 1]
+		]);
+	});
+
+	// contract: COMMAND-29
+	it("openTick opens no entry in an update that openUpdate opened", () => {
+		const recorder = new HostCommandRecorder();
+		recorder.openUpdate(1, 0.1, undefined);
+		recorder.openTick(2, 0.1);
+		recorder.record({ kind: "despawn", eid: 1 as EntityID });
+		recorder.closeUpdate(false, undefined);
+		expect(recorder.log().ticks.map((t) => [t.tick, t.commands.length])).toEqual([[1, 1]]);
+	});
+
+	// contract: COMMAND-12
+	it("save() takes back the commands and the entries that came after it", () => {
+		const recorder = new HostCommandRecorder();
+		const despawn = (id: number) => recorder.record({ kind: "despawn", eid: id as EntityID });
+		recorder.openTick(1, 0.1);
+		despawn(1);
+		const back = recorder.save();
+		despawn(2);
+		recorder.openTick(2, 0.2);
+		despawn(3);
+		back();
+		despawn(4);
+		const ids = recorder.log().ticks.map((t) => t.commands.map((c) => "eid" in c && c.eid));
+		expect(ids).toEqual([[1, 4]]);
 	});
 });

@@ -126,6 +126,7 @@ describe("multi-world isolation", () => {
 	// intact, and correctly attributed to A's system, after B's tick.
 	// ────────────────────────────────────────────────────────────────────────
 	describe("accessCheck survives a cross-world re-entrant tick", () => {
+		// contract: ACCESS-3
 		it("a system that ticks a second world keeps (and is attributed) its own span", () => {
 			// World B: a trivial world ticked from inside A's system.
 			const worldB = new ECS();
@@ -188,6 +189,7 @@ describe("multi-world isolation", () => {
 			expect(worldB.getField(eB, PosB, "x")).toBe(1);
 		});
 
+		// contract: WORLD-1
 		it("a system may host-despawn in a second world, the in-system despawn guard is per-world", () => {
 			// World B is not mid-iteration when A's system mutates it, so B's
 			// immediate host despawn is safe and must not trip the dev guard that

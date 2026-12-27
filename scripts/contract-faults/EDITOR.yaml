@@ -1,0 +1,112 @@
+EDITOR-1:
+  - file: src/plugins/editor/editor.ts
+    from: if (this.inverse !== null) return;
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      this.inverse = null;
+      		for (const op of inverse)
+    to: for (const op of inverse)
+  - file: src/plugins/editor/editor.ts
+    from: "return world.isDisabled(eid) ? [] :"
+    to: return
+  - file: src/plugins/editor/editor.ts
+    from: 'return world.isDisabled(eid) ? [{ kind: "disable", ref }] : [];'
+    to: 'return [{ kind: "disable", ref }];'
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      values === undefined
+      						? { kind: "remove_component", ref, def }
+      						: { kind: "add_component", ref, def, values }
+    to: '{ kind: "remove_component", ref, def }'
+  - file: src/plugins/editor/editor.ts
+    from: |
+      const values = world.valuesOf(eid, def);
+      				if (values === undefined) return [];
+    to: |
+      const values = world.valuesOf(eid, def) ?? {};
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      const { inverse } = this;
+      		// contract: EDITOR-1
+      		if (inverse === null) return;
+    to: const inverse = this.inverse ?? [this.forward];
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      for (const step of txn.steps) {
+      			this._queue.push(step.redo);
+    to: |-
+      for (const step of txn.steps) {
+      			const { forward: f, redo } = step;
+      			const now = f.kind === "set_field" ? this._readField(f.ref.id as EntityID, f.def, f.field) : undefined;
+      			const run = redo.run;
+      			(redo as any).run = (world: HostEditWorld) => {
+      				run(world);
+      				if (now !== undefined && step.inverse?.[0]) (step.inverse[0] as any).value = now;
+      			};
+      			this._queue.push(redo);
+EDITOR-2:
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      ref.id = id;
+      		this._byId.set(id, ref);
+      	}
+
+      	// contract
+    to: |-
+      ref.id ??= id;
+      		this._byId.set(id, ref);
+      	}
+
+      	// contract
+  - file: src/plugins/editor/editor.ts
+    from: this._refs.bind(op.ref, id);
+    to: op.ref.id ??= id;
+EDITOR-3:
+  - file: src/plugins/editor/editor.ts
+    from: 'if (world.isDisabled(id)) toggles.push({ kind: "disable", ref });'
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: return [...spawns, ...links, ...toggles];
+    to: return [...links, ...spawns, ...toggles];
+EDITOR-4:
+  - file: src/plugins/editor/editor.ts
+    from: if (op.exclusive && world.targetsOf(eid, relation).length > 0) return;
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      if (was !== target && world.targetsOf(eid, relation).includes(was))
+      			world.apply({ kind: "remove_relation", eid, relation, target: was });
+    to: ""
+EDITOR-5:
+  - file: src/plugins/editor/editor.ts
+    from: committed === undefined ||
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: (pending.seen !== undefined && !Object.is(committed, pending.seen));
+    to: false;
+  - file: src/plugins/editor/editor.ts
+    from: "else this._shadow.set(key, { step, value: stored, seen });"
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: if (this._shadow.get(key)?.step !== step) return;
+    to: ""
+  - file: src/plugins/editor/editor.ts
+    from: const drop = () => this._onDone(this, undefined);
+    to: const drop = () => {};
+EDITOR-6:
+  - file: src/plugins/editor/editor.ts
+    from: |-
+      build(builder);
+      		return this._commit(txns.get(builder)!);
+    to: |-
+      try {
+      			build(builder);
+      		} finally {
+      			this._commit(txns.get(builder)!);
+      		}
+      		return txns.get(builder)!;
+EDITOR-7:
+  - file: src/plugins/editor/editor.ts
+    from: if (txn.steps.length === 0) return txn;
+    to: ""

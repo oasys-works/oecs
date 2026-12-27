@@ -171,6 +171,7 @@ describe("BitSet", () => {
 		expect(a.equals(b)).toBe(false);
 	});
 
+	// contract: PRIMITIVE-2
 	it("equals handles different-sized backing arrays", () => {
 		const a = new BitSet();
 		a.set(1);
@@ -257,6 +258,7 @@ describe("BitSet", () => {
 		expect(a.hash()).not.toBe(b.hash());
 	});
 
+	// contract: PRIMITIVE-2
 	it("hash is consistent regardless of trailing zeros from different-length arrays", () => {
 		const a = new BitSet();
 		a.set(1);

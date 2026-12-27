@@ -1,0 +1,55 @@
+TRACE-1:
+  - file: src/core/ecs/schedule.ts
+    from: |
+      		if (DEV) ctx.trace?.phaseBoundary(phase.name);
+    to: ""
+  - file: src/core/ecs/schedule.ts
+    from: |
+      		// contract: DEFER-1
+      		ctx.flush();
+    to: |
+      		if (DEV) ctx.trace?.phaseBoundary(phase.name);
+      		// contract: DEFER-1
+      		ctx.flush();
+TRACE-2:
+  - file: src/core/ecs/system_context.ts
+    from: store.trace?.commandQueued("add", e, bundleDef(items[i]).id);
+    to: ;
+TRACE-3:
+  - file: src/core/ecs/frame_trace.ts
+    from: |-
+      private readonly _frames: FrameTrace[] = [];
+      	// contract: TRACE-3
+      	private _current: FrameTrace | null = null;
+    to: |-
+      private readonly _frames: FrameTrace[] = [{ tick: 0, dt: 0, events: [] }];
+      	private _current: FrameTrace | null = this._frames[0];
+  - file: src/core/ecs/frame_trace.ts
+    from: |-
+      tickEnd(_tick: number): void {
+      		this._current = null;
+    to: "tickEnd(_tick: number): void {"
+TRACE-4:
+  - file: src/core/ecs/dispatch_trace.ts
+    from: '["/oecs/src/", "/@oasys/oecs/"]'
+    to: '["/oecs/src/"]'
+  - file: src/core/ecs/dispatch_trace.ts
+    from: '["/oecs/src/", "/@oasys/oecs/"]'
+    to: '["/@oasys/oecs/"]'
+TRACE-5:
+  - file: src/core/ecs/dispatch_trace.ts
+    from: proc?.env?.VISUAL_INTEL_TRACE
+    to: proc!.env!.VISUAL_INTEL_TRACE
+  - file: src/core/ecs/dispatch_trace.ts
+    from: return (this._repoRootCache = proc?.cwd?.() ?? "");
+    to: return (this._repoRootCache = proc!.cwd!());
+TRACE-6:
+  - file: src/core/ecs/debug_names.ts
+    from: const componentNames = new WeakMap<object, string>();
+    to: |-
+      const byId = new Map<number, string>();
+      const componentNames = { get: (k: object) => byId.get((k as { id: number }).id), set: (k: object, v: string) => byId.set((k as { id: number }).id, v), has: (k: object) => byId.has((k as { id: number }).id) };
+TRACE-7:
+  - file: src/plugins/observers/observer_registry.ts
+    from: observerFired("set", obs.cid, -1, obs.descriptor)
+    to: observerFired("set", obs.cid, 0, obs.descriptor)

@@ -13,6 +13,7 @@
  * something the world already carries.
  */
 
+import { sparseIdOf } from "../../component";
 import { describe, expect, it, vi } from "vitest";
 import { Store } from "../../store";
 import { ECS } from "../../ecs";
@@ -45,6 +46,7 @@ function thrown(fn: () => unknown): ECSError {
 }
 
 describe("the observation flags merge across consumers", () => {
+	// contract: CHANGE-15
 	it("keeps a flag one consumer asked for while another drops its own", () => {
 		const store = new Store();
 		const Pos = store.registerComponent({ x: "f64" });
@@ -82,6 +84,7 @@ describe("the observation flags merge across consumers", () => {
 });
 
 describe("a drain runs once per run", () => {
+	// contract: CHANGE-9
 	it("gives the second dense consumer of one run the rows the first one got", () => {
 		const store = new Store();
 		const Pos = store.registerComponent({ x: "f64" });
@@ -102,10 +105,11 @@ describe("a drain runs once per run", () => {
 		expect(store.drainSet(cid, store.advanceChangeTick()).listed).toEqual([]);
 	});
 
+	// contract: CHANGE-9
 	it("gives the second sparse consumer of one run the members the first one got", () => {
 		const store = new Store();
 		const Cool = store.registerSparseComponent({ v: "f64" });
-		const sid = Cool as unknown as number;
+		const sid = sparseIdOf(Cool);
 		store.configureSparseObservation("a", sid, true);
 		const e = store.createEntity();
 		store.addSparse(e, Cool, { v: 0 });
@@ -139,6 +143,7 @@ describe("the hook lists", () => {
 		expect(seen).toEqual([`first:${e}:1`, `second:${e}:1`]);
 	});
 
+	// contract: PLUGIN-7
 	it("runs every settle hook once per update, in install order, with one run tick", () => {
 		const log: [string, number][] = [];
 		const settleCap = (name: string): Plugin<object> => ({
@@ -178,6 +183,7 @@ describe("the hook lists", () => {
 describe("ECS.create checks the plugin list", () => {
 	const alpha: Plugin<object> = { name: "alpha", install: () => ({}) };
 
+	// contract: PLUGIN-1
 	it("names a dependency the list never installed", () => {
 		const beta: Plugin<object> = {
 			name: "beta",
@@ -194,12 +200,14 @@ describe("ECS.create checks the plugin list", () => {
 		expect(() => ECS.create({ plugins: [beta, alpha] })).toThrow(ECSError);
 	});
 
+	// contract: PLUGIN-1
 	it("names a plugin the list installs twice", () => {
 		const err = thrown(() => ECS.create({ plugins: [alpha, alpha] }));
 		expect(err.category).toBe(ECS_ERROR.PLUGIN_ALREADY_INSTALLED);
 		expect(err.message).toContain("alpha");
 	});
 
+	// contract: PLUGIN-3
 	it("names a facade member that would overwrite a world member", () => {
 		const clash: Plugin<object> = {
 			name: "gamma",
@@ -219,6 +227,7 @@ describe("ECS.create checks the plugin list", () => {
 });
 
 describe("the host a plugin installs through", () => {
+	// contract: PLUGIN-7
 	it("hands over the world, and settles after every system of the frame", () => {
 		const order: string[] = [];
 		let handed: unknown = null;
@@ -245,5 +254,157 @@ describe("the host a plugin installs through", () => {
 		world.startup();
 		world.update(0);
 		expect(order).toEqual(["system", "settle"]);
+	});
+});
+
+describe("the observation flags of a sparse component", () => {
+	// contract: CHANGE-15
+	it("keeps the records while one consumer still asks for them", () => {
+		const store = new Store();
+		const Cool = store.registerSparseComponent({ v: "f64" });
+		const sid = sparseIdOf(Cool);
+		store.configureSparseObservation("a", sid, true);
+		store.configureSparseObservation("b", sid, true);
+		const e = store.createEntity();
+		store.addSparse(e, Cool, { v: 0 });
+		store.drainSparseSet(sid, store.advanceChangeTick());
+		store.setSparseField(e, Cool, "v", 1);
+		store.configureSparseObservation("a", sid, false);
+		expect(store.drainSparseSet(sid, store.advanceChangeTick())).toEqual([e]);
+	});
+});
+
+describe("a write after the drain and before the next change tick", () => {
+	// contract: CHANGE-9, CHANGE-19
+	it("goes to the next drain, one time", () => {
+		const store = new Store();
+		const Pos = store.registerComponent({ x: "f64" });
+		const cid = Pos.id as number;
+		store.configureObservation("a", cid, { ...NOTHING, set: true });
+		const e = store.createEntity();
+		store.addComponent(e, Pos, { x: 0 });
+		store.drainSet(cid, store.advanceChangeTick());
+		store.noteSetEntity(Pos, e);
+		store.noteSetEntity(Pos, e);
+		expect(store.drainSet(cid, store.advanceChangeTick()).listed).toEqual([e]);
+	});
+});
+
+describe("the structural hooks of one round", () => {
+	const twoHooks = (first: (store: Store, e: EntityID) => void, second: () => void = () => {}) => {
+		const store = new Store();
+		const Pos = store.registerComponent({ x: "f64" });
+		const heard: string[] = [];
+		const e = store.createEntity();
+		let rounds = 0;
+		store.addStructuralHook((ev) => {
+			heard.push(`first:${ev.addLen}`);
+			if (rounds++ === 0) first(store, e);
+		});
+		store.addStructuralHook((ev) => {
+			heard.push(`second:${ev.addLen}`);
+			second();
+		});
+		store.configureObservation("a", Pos.id as number, { ...NOTHING, add: true });
+		store.addComponentDeferred(e, Pos, { x: 1 });
+		return { store, Pos, e, heard };
+	};
+
+	// contract: DEFER-12
+	it("a flush inside a hook does nothing, and the next hook still hears the round", () => {
+		const alive: boolean[] = [];
+		const { store, e, heard } = twoHooks((s, entity) => {
+			s.destroyEntityDeferred(entity);
+			s.flushDestroys();
+			alive.push(s.isAlive(entity));
+			s.flushStructural();
+			alive.push(s.isAlive(entity));
+		});
+		store.flushStructural();
+		expect(alive).toEqual([true, true]);
+		expect(heard.slice(0, 2)).toEqual(["first:1", "second:1"]);
+		expect(store.isAlive(e)).toBe(false);
+	});
+
+	// contract: DEFER-16
+	it("every hook runs when each one throws, and the first error comes out", () => {
+		const { store, heard } = twoHooks(
+			() => {
+				throw new Error("first error");
+			},
+			() => {
+				throw new Error("second error");
+			}
+		);
+		expect(() => store.flushStructural()).toThrow("first error");
+		expect(heard).toEqual(["first:1", "second:1"]);
+	});
+});
+
+describe("a call on the world that takes effect at once", () => {
+	// contract: DEFER-20
+	it.each([
+		"addComponent",
+		"addComponents",
+		"removeComponent",
+		"removeComponents",
+		"destroyEntity",
+		"disableEntity",
+		"enableEntity",
+		"batchAddComponent",
+		"batchRemoveComponent",
+		"spawn"
+	] as const)("%s tells no observer, and the next flush neither", (call) => {
+		const store = new Store();
+		const Pos = store.registerComponent({ x: "f64" });
+		const Vel = store.registerComponent({ v: "f64" });
+		const e = store.createEntity();
+		store.addComponent(e, Pos, { x: 0 });
+		if (call === "enableEntity") store.disableEntity(e);
+		let heard = 0;
+		store.addStructuralHook(() => void heard++);
+		const all = { add: true, remove: true, disable: true, enable: true, set: false };
+		for (const def of [Pos, Vel]) store.configureObservation("a", def.id as number, all);
+		const src = store.getEntityArchetype(e).id;
+		const calls: Record<typeof call, () => unknown> = {
+			addComponent: () => store.addComponent(e, Vel, { v: 1 }),
+			addComponents: () => store.addComponents(e, [{ def: Vel, values: { v: 1 } }]),
+			removeComponent: () => store.removeComponent(e, Pos),
+			removeComponents: () => store.removeComponents(e, [Pos]),
+			destroyEntity: () => store.destroyEntity(e),
+			disableEntity: () => store.disableEntity(e),
+			enableEntity: () => store.enableEntity(e),
+			batchAddComponent: () => store.batchAddComponent(src, Vel, { v: 1 }),
+			batchRemoveComponent: () => store.batchRemoveComponent(src, Pos),
+			spawn: () => store.spawn(store.createTemplate([{ def: Pos, values: { x: 1 } }]))
+		};
+		calls[call]();
+		store.flushStructural();
+		expect(heard).toBe(0);
+		store.addComponentDeferred(store.createEntity(), Pos, { x: 1 });
+		store.flushStructural();
+		expect(heard).toBe(1);
+	});
+});
+
+describe("a despawn flush that throws", () => {
+	// contract: DEFER-9
+	it("drops the despawns that it did not reach", () => {
+		const store = new Store();
+		const [a, b] = [store.createEntity(), store.createEntity()];
+		let bad = true;
+		store.registerStorage({
+			name: "bad",
+			purge: () => {
+				if (!bad) return;
+				bad = false;
+				throw new Error("purge failed");
+			}
+		});
+		store.destroyEntityDeferred(a);
+		store.destroyEntityDeferred(b);
+		expect(() => store.flushDestroys()).toThrow("purge failed");
+		store.flushDestroys();
+		expect(store.isAlive(b)).toBe(true);
 	});
 });

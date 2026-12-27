@@ -137,7 +137,7 @@ function runOne(seed) {
 		} else if (op === 4) {
 			const e = live[pick(live.length)];
 			const m = model.get(e);
-			if (m.comps.size > 0 && !m.disabled) {
+			if (!m.disabled) {
 				ecs.disable(e);
 				m.disabled = true;
 			}
@@ -191,11 +191,6 @@ function runOne(seed) {
 				live.push(e);
 			}
 		}
-
-		// A component-less entity occupies no archetype row, so it cannot carry
-		// the enabled and disabled partition, dropping the last component silently
-		// clears `disabled`, and re-adding one does not restore it. Mirror that.
-		for (const m of model.values()) if (m.comps.size === 0) m.disabled = false;
 
 		if (step % 25 !== 0 && step !== STEPS - 1) continue;
 

@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1900 1338" width="1900" height="1338" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif"><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#4a5568"/></marker></defs><rect width="1900" height="1338" fill="#fff"/><text x="50" y="60" font-size="32" fill="#1c2430" font-weight="750" text-anchor="start">oecs: how everything connects</text>
+<text x="50" y="92" font-size="17" fill="#5a6475" font-weight="400" text-anchor="start">Boxes are what you hold. Arrows are calls. Follow a colour: the same colour is the same thing, wherever it turns up. Names are the proposed ones.</text>
+<rect x="30" y="117" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="159" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Start</text>
+<rect x="270" y="130" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="159" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Options, plugins</text>
+<rect x="700" y="130" width="220" height="46" rx="10" fill="#e8e4f7" stroke="#6d57bd" stroke-width="2"/>
+<text x="810" y="159" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">World</text>
+<path d="M490 153L694 153" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="145" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">ECS.create</text>
+<text x="50" y="231" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Describe data</text>
+<rect x="270" y="202" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="231" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Schema</text>
+<rect x="700" y="202" width="220" height="46" rx="10" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="810" y="231" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Component</text>
+<path d="M490 225L694 225" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="217" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">registerComponent</text>
+<rect x="1130" y="202" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="231" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Bundle</text>
+<path d="M920 225L1124 225" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="217" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">Pos({ ... })</text>
+<rect x="1560" y="202" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1670" y="231" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Template</text>
+<path d="M1350 225L1554 225" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="217" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">template</text>
+<rect x="30" y="261" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="303" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Make entities</text>
+<rect x="270" y="274" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="303" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Bundle or template</text>
+<rect x="700" y="274" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="810" y="303" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Entity</text>
+<path d="M490 297L694 297" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="289" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">spawn</text>
+<rect x="1130" y="274" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="1240" y="303" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Entity, changed</text>
+<path d="M920 297L1124 297" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="289" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">add / remove</text>
+<rect x="1560" y="274" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1670" y="303" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Gone</text>
+<path d="M1350 297L1554 297" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="289" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">despawn</text>
+<text x="50" y="375" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Touch one</text>
+<rect x="270" y="346" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="380" y="375" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Entity + component</text>
+<rect x="700" y="346" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="375" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Number</text>
+<path d="M490 369L694 369" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="361" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">getField / setField</text>
+<rect x="30" y="405" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="447" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Touch some, by id</text>
+<rect x="270" y="418" width="220" height="46" rx="10" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="380" y="447" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Component</text>
+<rect x="700" y="418" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="447" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Cursor</text>
+<path d="M490 441L694 441" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="433" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">cursor</text>
+<rect x="1130" y="418" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="447" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Fields of one entity</text>
+<path d="M920 441L1124 441" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="433" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">at(entity)</text>
+<text x="50" y="519" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Touch many</text>
+<rect x="270" y="490" width="220" height="46" rx="10" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="380" y="519" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Components</text>
+<rect x="700" y="490" width="220" height="46" rx="10" fill="#dcebff" stroke="#3b74d1" stroke-width="2"/>
+<text x="810" y="519" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Query</text>
+<path d="M490 513L694 513" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="505" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">query</text>
+<rect x="1130" y="490" width="220" height="46" rx="10" fill="#dcebff" stroke="#3b74d1" stroke-width="2"/>
+<text x="1240" y="519" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Narrower query</text>
+<path d="M920 513L1124 513" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="505" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">and / or / not</text>
+<rect x="1560" y="490" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1670" y="519" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Columns</text>
+<path d="M1350 513L1554 513" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="505" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">forEachColumns</text>
+<rect x="30" y="549" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="591" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Run code</text>
+<rect x="270" y="562" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="591" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Function + access</text>
+<rect x="700" y="562" width="220" height="46" rx="10" fill="#ffe3dc" stroke="#cc5a3c" stroke-width="2"/>
+<text x="810" y="591" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">System</text>
+<path d="M490 585L694 585" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="577" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">registerSystem</text>
+<rect x="1130" y="562" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="591" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Phase</text>
+<path d="M920 585L1124 585" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="577" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">addSystems</text>
+<rect x="1560" y="562" width="220" height="46" rx="10" fill="#d9f3f3" stroke="#23868a" stroke-width="2"/>
+<text x="1670" y="591" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Next frame</text>
+<path d="M1350 585L1554 585" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="577" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">update(dt)</text>
+<text x="50" y="663" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Change from a system</text>
+<rect x="270" y="634" width="220" height="46" rx="10" fill="#ffe3dc" stroke="#cc5a3c" stroke-width="2"/>
+<text x="380" y="663" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">System</text>
+<rect x="700" y="634" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="663" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Queued change</text>
+<path d="M490 657L694 657" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="649" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">ctx.commands</text>
+<rect x="1130" y="634" width="220" height="46" rx="10" fill="#d9f3f3" stroke="#23868a" stroke-width="2"/>
+<text x="1240" y="663" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Lands at the flush</text>
+<path d="M920 657L1124 657" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="649" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">end of phase</text>
+<rect x="30" y="693" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="735" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Link entities</text>
+<rect x="270" y="706" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="380" y="735" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Two entities</text>
+<rect x="700" y="706" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="735" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Link</text>
+<path d="M490 729L694 729" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="721" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">relations.add</text>
+<rect x="1130" y="706" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="1240" y="735" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Linked entities</text>
+<path d="M920 729L1124 729" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="721" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">targetOf / sourcesOf</text>
+<text x="50" y="807" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Send a message</text>
+<rect x="270" y="778" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="807" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Event key</text>
+<rect x="700" y="778" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="807" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Message</text>
+<path d="M490 801L694 801" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="793" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">events.emit</text>
+<rect x="1130" y="778" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="807" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Columns, this frame</text>
+<path d="M920 801L1124 801" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="793" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">events.read</text>
+<rect x="30" y="837" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="879" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Share a value</text>
+<rect x="270" y="850" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="879" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Resource key</text>
+<rect x="700" y="850" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="879" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Resource</text>
+<path d="M490 873L694 873" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="865" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">resources.register</text>
+<rect x="1130" y="850" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="879" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Value</text>
+<path d="M920 873L1124 873" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="865" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">get / set</text>
+<text x="50" y="951" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Notice a change</text>
+<rect x="270" y="922" width="220" height="46" rx="10" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="380" y="951" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Component</text>
+<rect x="700" y="922" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="951" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Observer</text>
+<path d="M490 945L694 945" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="937" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">observe</text>
+<rect x="1130" y="922" width="220" height="46" rx="10" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="1240" y="951" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Changed entity</text>
+<path d="M920 945L1124 945" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="937" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">onAdd / onSet ...</text>
+<rect x="30" y="981" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="1023" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Write from outside</text>
+<rect x="270" y="994" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="1023" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">UI, network, tool</text>
+<rect x="700" y="994" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="1023" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Queue</text>
+<path d="M490 1017L694 1017" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="1009" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">queue.add / spawn</text>
+<rect x="1130" y="994" width="220" height="46" rx="10" fill="#d9f3f3" stroke="#23868a" stroke-width="2"/>
+<text x="1240" y="1023" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Next frame</text>
+<path d="M920 1017L1124 1017" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="1009" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">update(dt)</text>
+<rect x="1560" y="994" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1670" y="1023" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Command log</text>
+<path d="M1350 1017L1554 1017" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="1009" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">recorder.log</text>
+<text x="50" y="1095" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Save</text>
+<rect x="270" y="1066" width="220" height="46" rx="10" fill="#e8e4f7" stroke="#6d57bd" stroke-width="2"/>
+<text x="380" y="1095" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">World</text>
+<rect x="700" y="1066" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="1095" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Bytes</text>
+<path d="M490 1089L694 1089" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="1081" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">capture</text>
+<rect x="1130" y="1066" width="220" height="46" rx="10" fill="#e8e4f7" stroke="#6d57bd" stroke-width="2"/>
+<text x="1240" y="1095" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">World, as it was</text>
+<path d="M920 1089L1124 1089" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="1081" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">restore</text>
+<rect x="30" y="1125" width="1840" height="72" fill="#fafbfc"/>
+<text x="50" y="1167" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Show in a UI</text>
+<rect x="270" y="1138" width="220" height="46" rx="10" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="380" y="1167" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Component</text>
+<rect x="700" y="1138" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="810" y="1167" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">View</text>
+<path d="M490 1161L694 1161" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="1153" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">solid.component</text>
+<rect x="1130" y="1138" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="1167" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Solid signal</text>
+<path d="M920 1161L1124 1161" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="1153" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">cell(entity)</text>
+<text x="50" y="1239" font-size="17" fill="#1c2430" font-weight="700" text-anchor="start">Use many cores</text>
+<rect x="270" y="1210" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="380" y="1239" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Kernel</text>
+<rect x="700" y="1210" width="220" height="46" rx="10" fill="#ffe3dc" stroke="#cc5a3c" stroke-width="2"/>
+<text x="810" y="1239" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">System</text>
+<path d="M490 1233L694 1233" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="595" y="1225" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">config.parallel</text>
+<rect x="1130" y="1210" width="220" height="46" rx="10" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1240" y="1239" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Worker pool</text>
+<path d="M920 1233L1124 1233" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1025" y="1225" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">workers.attach</text>
+<rect x="1560" y="1210" width="220" height="46" rx="10" fill="#d9f3f3" stroke="#23868a" stroke-width="2"/>
+<text x="1670" y="1239" font-size="16" fill="#1c2430" font-weight="600" text-anchor="middle">Next frame</text>
+<path d="M1350 1233L1554 1233" stroke="#4a5568" stroke-width="2" marker-end="url(#a)"/>
+<text x="1455" y="1225" font-size="12.5" fill="#1c2430" font-weight="600" text-anchor="middle" font-family="Menlo,Consolas,monospace">update(dt)</text>
+<rect x="50" y="1294" width="20" height="20" rx="5" fill="#e8e4f7" stroke="#6d57bd" stroke-width="2"/>
+<text x="78" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">World</text>
+<rect x="220" y="1294" width="20" height="20" rx="5" fill="#fff0cf" stroke="#c98a12" stroke-width="2"/>
+<text x="248" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">Component</text>
+<rect x="390" y="1294" width="20" height="20" rx="5" fill="#dff5e6" stroke="#2f9259" stroke-width="2"/>
+<text x="418" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">Entity</text>
+<rect x="560" y="1294" width="20" height="20" rx="5" fill="#dcebff" stroke="#3b74d1" stroke-width="2"/>
+<text x="588" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">Query</text>
+<rect x="730" y="1294" width="20" height="20" rx="5" fill="#ffe3dc" stroke="#cc5a3c" stroke-width="2"/>
+<text x="758" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">System</text>
+<rect x="900" y="1294" width="20" height="20" rx="5" fill="#d9f3f3" stroke="#23868a" stroke-width="2"/>
+<text x="928" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">Frame</text>
+<rect x="1070" y="1294" width="20" height="20" rx="5" fill="#f3f4f6" stroke="#9aa3b2" stroke-width="2"/>
+<text x="1098" y="1310" font-size="15" fill="#1c2430" font-weight="400" text-anchor="start">everything else</text></svg>
